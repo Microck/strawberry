@@ -1275,3 +1275,54 @@ fn free_dash_exit_keeps_half_gravity_near_the_apex_without_jump_input() {
         assert!((run.actor.vertical.speed - old - 7.5).abs() < 0.001);
     }
 }
+
+#[test]
+fn horizontal_tile_contact_keeps_the_dash_until_its_scheduled_exit() {
+    use strawberry_parity::room_run::GripInput;
+    let m = dash_block_room(true, true);
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-57, 120)).unwrap();
+    run.enable_ordinary_dash();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let left = RoomInput::from_code(b'4').unwrap();
+    for age in 0..15 {
+        let row = run
+            .step_with_dash(
+                if age < 6 { right } else { left },
+                GripInput::default(),
+                age == 0,
+            )
+            .unwrap();
+        assert_eq!(row.motion.blocked_x, age >= 5);
+        if age >= 5 {
+            assert_eq!(run.actor.horizontal.position(), -52);
+            assert_eq!(run.actor.horizontal_speed, 0.0);
+        }
+    }
+    run.step_with_dash(left, GripInput::default(), false)
+        .unwrap();
+    assert!(run.actor.horizontal_speed < 0.0);
+}
+
+#[test]
+fn a_diagonal_dash_resumes_lateral_motion_after_clearing_a_tile_corner() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+    let m = dash_block_room(true, true);
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-55, 116)).unwrap();
+    run.enable_ordinary_dash();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let up = GripInput {
+        motion: ClimbMotion::Up,
+        ..GripInput::default()
+    };
+    for age in 0..=6 {
+        let row = run.step_with_dash(right, up, age == 0).unwrap();
+        assert_eq!(row.motion.blocked_x, age == 5);
+        if age == 5 {
+            assert_eq!(run.actor.horizontal.position(), -52);
+            assert_eq!(run.actor.horizontal_speed, 0.0);
+        }
+    }
+    assert!(run.actor.horizontal.position() > -52);
+    assert!(run.actor.horizontal_speed > 169.0);
+    assert!(run.actor.vertical.speed < -169.0);
+}

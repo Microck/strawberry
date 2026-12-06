@@ -345,6 +345,15 @@ impl RoomCollision {
                         && p.left < right
                 }))
     }
+    pub(crate) fn tile_blocks_standing(&self, x: i32, y: i32) -> bool {
+        let (Some(left), Some(top), Some(right)) =
+            (x.checked_sub(4), y.checked_sub(11), x.checked_add(4))
+        else {
+            return false;
+        };
+        self.terrain.overlaps(left, top, right, y)
+    }
+
     fn other_solid_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
         self.terrain.overlaps(left, top, right, bottom)
             || self

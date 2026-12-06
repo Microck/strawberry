@@ -6,17 +6,18 @@ current digital aim; changing aim after launch does not redirect the burst.
 Neutral aim uses facing. The actor moves for ten ticks at 240 px/s, followed by
 an exit step at 160 px/s with a 0.75 multiplier on upward speed.
 
-This slice covers the unobstructed digital dash and a preview-only stop on
-stationary collision. It does not cover refill objects, collision correction,
-pre-dash momentum, special jumps, moving platforms, assistance, or full
-Forsaken City play.
+This slice covers the unobstructed digital dash and scoped contact with
+stationary foreground tiles. It does not cover all collision corrections,
+pre-dash momentum, special jumps, moving-solid dash effects, assistance, or
+full Forsaken City play.
 
 In either Linux SDL preview command, add `--ordinary-dash` and press **X**
 while holding the arrow keys for the desired direction. The option supplies
 one initial charge and refills it on stable ground. It is mutually exclusive
 with `--story-content` and leaves the prologue launcher unchanged. While
 enabled, this mode stops at room bounds instead of using the prologue-only
-fall checkpoint. Dash contact skips advanced wall and floor responses.
+fall checkpoint. Vertical and special collision responses remain outside
+the preview scope.
 
 ## Reference check
 
@@ -35,7 +36,7 @@ graphics, use `strawberry-parity play-city-preview <content-dir>`.
 
 After an unobstructed dash ends, automatic jump remains active until landing
 or a new jump or dash. Near the apex, gravity remains reduced even if Jump
-is not held. It does not change the preview's ordinary solid-contact exit.
+is not held.
 
 Native Linux CelesteTAS up and up-right runs without Jump agreed with 110
 Rust position and velocity samples from press through subsequent movement:
@@ -46,6 +47,21 @@ seventh-room route to 99 samples. The route later diverged in the original.
 A separate Linux SDL input replay with local graphics crossed from the
 seventh City preview room's authored left checkpoint into the eighth.
 It started directly in room seven, not at the chapter arrival.
+
+## Horizontal contact with foreground tiles
+
+A horizontal-only collision with a tile stops that component for the
+current update without ending the dash. An up-right or up-left burst can
+resume lateral motion when it clears the corner. Reversing the direction
+during a horizontal burst does not let the actor move away from the wall
+until normal movement resumes. Pure vertical and simultaneous-axis
+collisions, special corrections and entity-contact rules are separate.
+
+Two native Linux CelesteTAS wall contacts at different approach distances
+agreed with all 66 Rust position and velocity samples, with maximum error
+below 0.000005. A separate seventh-room up-right trace matched a transient
+corner contact and resumed motion within a 99-update matching prefix.
+Neither check establishes full-room native parity.
 
 ## Upward room handoff
 
