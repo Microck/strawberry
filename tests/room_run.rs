@@ -690,3 +690,51 @@ fn upward_handoff_requires_preview_mode_and_locks_input_during_crossing() {
     assert_eq!(above.actor.vertical.axis.position(), 1);
     assert!(above.actor.horizontal_speed > 0.0);
 }
+
+#[test]
+fn spike_contact_reloads_the_unique_spawn_after_the_native_lock_windows() {
+    use strawberry_parity::room_run::{GripInput, LifecycleEvent};
+
+    let mut m = map();
+    m.root.children[0].children[0].children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![
+            Node {
+                name: "player",
+                attributes: vec![("x", Value::Byte(4)), ("y", Value::Byte(16))],
+                children: vec![],
+            },
+            Node {
+                name: "spikesUp",
+                attributes: vec![("x", Value::Byte(16)), ("y", Value::Byte(16))],
+                children: vec![],
+            },
+        ],
+    });
+    let mut r = RoomRun::load(&m, "lvl_test", checkpoint(-14, 24)).unwrap();
+    r.enable_ordinary_dash();
+    r.enable_spike_respawn(&m).unwrap();
+    assert_eq!(
+        r.spike_rectangles().collect::<Vec<_>>(),
+        vec![[-16, 21, -8, 24]]
+    );
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let mut next = || {
+        r.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+            .unwrap()
+            .1
+    };
+    assert_eq!(next(), LifecycleEvent::Died);
+    for _ in 0..94 {
+        assert_eq!(next(), LifecycleEvent::Absent);
+    }
+    assert_eq!(next(), LifecycleEvent::Spawned);
+    for _ in 0..35 {
+        assert_eq!(next(), LifecycleEvent::Recovering);
+    }
+    assert_eq!(next(), LifecycleEvent::ControlsReady);
+    assert_eq!(next(), LifecycleEvent::Active);
+    assert_eq!(r.actor.horizontal.position(), -28);
+    assert_eq!(r.actor.vertical.axis.position(), 24);
+}

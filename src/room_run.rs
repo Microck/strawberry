@@ -8,6 +8,7 @@ use crate::{
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
     room_collision::{coord, BridgeSimulation, RoomCollision},
+    spikes::SpikeField,
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
     terrain::TerrainError,
     vertical::{JumpInput, NormalVertical},
@@ -15,6 +16,7 @@ use crate::{
 
 pub const REFERENCE_DT: f32 = 0.0166667;
 const DEATH_RELOAD_TICKS: u8 = 67;
+const SPIKE_RELOAD_TICKS: u8 = 95;
 const RESPAWN_LOCK_TICKS: u8 = 35;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +147,7 @@ pub enum LifecycleEvent {
 #[derive(Clone, Copy)]
 enum Recovery {
     Active,
-    Absent(u8),
+    Absent(u8, [i32; 2]),
     Recovering(u8),
 }
 
@@ -186,6 +188,11 @@ struct UpHandoff {
     remaining: u8,
 }
 
+struct SpikeCheckpoint {
+    spawn: [i32; 2],
+    field: SpikeField,
+}
+
 pub struct RoomRun {
     pub name: String,
     pub bounds: Bounds,
@@ -196,6 +203,7 @@ pub struct RoomRun {
     bridge_simulation: Option<BridgeSimulation>,
     lifecycle_enabled: bool,
     fall_checkpoint: Option<FallCheckpoint>,
+    spike_checkpoint: Option<SpikeCheckpoint>,
     recovery: Recovery,
     grip: GripState,
     encounter: Option<Encounter>,
@@ -305,6 +313,7 @@ impl RoomRun {
             bridge_simulation: None,
             lifecycle_enabled: false,
             fall_checkpoint: None,
+            spike_checkpoint: None,
             recovery: Recovery::Active,
             grip: GripState::default(),
             encounter: Encounter::load(room, bounds.left, bounds.top),
@@ -549,6 +558,53 @@ impl RoomRun {
         }
     }
 
+    /// Enable stationary spikes in supported rooms with an unambiguous checkpoint.
+    pub fn enable_spike_respawn(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        self.spike_checkpoint = None;
+        let level = map
+            .root
+            .children
+            .iter()
+            .filter(|n| n.name == "levels")
+            .flat_map(|n| &n.children)
+            .find(|n| room_name(n) == Ok(self.name.as_str()))
+            .ok_or(TerrainError("missing spike room"))?;
+        if level
+            .children
+            .iter()
+            .filter(|n| n.name == "triggers")
+            .flat_map(|n| &n.children)
+            .any(|n| matches!(n.name, "respawnTargetTrigger" | "changeRespawnTrigger"))
+        {
+            return Ok(());
+        }
+        if let Some(spawn) = authored_spawn(level, self.bounds) {
+            self.spike_checkpoint = Some(SpikeCheckpoint {
+                spawn,
+                field: SpikeField::from_room(level)?,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn spike_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        self.spike_checkpoint
+            .iter()
+            .flat_map(|p| p.field.rectangles())
+    }
+
+    pub fn step_with_dash_lifecycle(
+        &mut self,
+        map: &Map<'_>,
+        input: RoomInput,
+        grip: GripInput,
+        dash_pressed: bool,
+    ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
+        self.advance_lifecycle(map, input, grip, |runner, input, grip| {
+            runner.step_with_dash(input, grip, dash_pressed)
+        })
+    }
+
     pub fn has_fall_lifecycle(&self) -> bool {
         self.fall_checkpoint.is_some()
     }
@@ -684,29 +740,34 @@ impl RoomRun {
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
         let event = match self.recovery {
             Recovery::Active => {
+                let handing_off = self.up_handoff.is_some();
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
+                let spike_death = self
+                    .spike_checkpoint
+                    .as_ref()
+                    .filter(|p| !handing_off && p.field.touches(self.actor, self.grip.crouched));
                 let x = self.actor.horizontal.position();
-                if row.left_bounds
-                    && x >= self.bounds.left
-                    && x < self.bounds.right
-                    && self.fall_checkpoint.is_some_and(|p| {
-                        p.passed(self.actor.vertical.axis.position(), self.collider_height())
-                    })
-                {
+                let fall_death = self.fall_checkpoint.filter(|p| {
+                    row.left_bounds
+                        && x >= self.bounds.left
+                        && x < self.bounds.right
+                        && p.passed(self.actor.vertical.axis.position(), self.collider_height())
+                });
+                let death = spike_death
+                    .map(|p| (SPIKE_RELOAD_TICKS, p.spawn))
+                    .or_else(|| fall_death.map(|p| (DEATH_RELOAD_TICKS, p.spawn)));
+                if let Some((ticks, spawn)) = death {
                     self.actor.horizontal_speed = 0.0;
                     self.actor.vertical.speed = 0.0;
-                    self.recovery = Recovery::Absent(DEATH_RELOAD_TICKS);
+                    self.recovery = Recovery::Absent(ticks, spawn);
                     row.left_bounds = false;
+                    row.side_exit = None;
                     return Ok((row, LifecycleEvent::Died));
                 }
                 return Ok((row, LifecycleEvent::Active));
             }
-            Recovery::Absent(1) => {
-                let [x, y] = self
-                    .fall_checkpoint
-                    .ok_or(TerrainError("missing respawn target"))?
-                    .spawn;
+            Recovery::Absent(1, [x, y]) => {
                 let mut fresh = Self::load(
                     map,
                     &self.name,
@@ -716,7 +777,15 @@ impl RoomRun {
                         vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
                     },
                 )?;
-                fresh.enable_fall_lifecycle(map);
+                if self.ordinary_dash.is_some() {
+                    fresh.enable_ordinary_dash();
+                }
+                if self.spike_checkpoint.is_some() {
+                    fresh.enable_spike_respawn(map)?;
+                }
+                if self.lifecycle_enabled {
+                    fresh.enable_fall_lifecycle(map);
+                }
                 if self.bridge_simulation.is_some() {
                     fresh.enable_bridge_collapse()?;
                 }
@@ -728,8 +797,8 @@ impl RoomRun {
                 *self = fresh;
                 LifecycleEvent::Spawned
             }
-            Recovery::Absent(remaining) => {
-                self.recovery = Recovery::Absent(remaining - 1);
+            Recovery::Absent(remaining, spawn) => {
+                self.recovery = Recovery::Absent(remaining - 1, spawn);
                 LifecycleEvent::Absent
             }
             Recovery::Recovering(0) => {

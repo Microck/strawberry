@@ -485,6 +485,23 @@ impl Renderer {
                 self.fill(left - camera_x, top - camera_y, right - left, 5)?;
             }
         }
+        let origin_x = i64::from(room.bounds.left) + i64::from(camera_x);
+        let origin_y = i64::from(room.bounds.top) + i64::from(camera_y);
+        for [left, top, right, bottom] in room.spike_rectangles() {
+            let left = (left - origin_x).max(0);
+            let top = (top - origin_y).max(0);
+            let right = (right - origin_x).min(i64::from(WIDTH));
+            let bottom = (bottom - origin_y).min(i64::from(HEIGHT));
+            if left < right && top < bottom {
+                self.color((244, 98, 91))?;
+                self.fill(
+                    left as i32,
+                    top as i32,
+                    (right - left) as i32,
+                    (bottom - top) as i32,
+                )?;
+            }
+        }
         let x = x.saturating_sub(camera_x);
         let y = y.saturating_sub(camera_y);
         if player_visible {
@@ -781,7 +798,10 @@ pub fn play(
                     }
                 }
             } else if !ended {
-                let (row, phase) = if room.has_fall_lifecycle() {
+                let (row, phase) = if room.has_ordinary_dash() {
+                    room.step_with_dash_lifecycle(map, input, keys.grip(), dash_edge)
+                        .map_err(|e| e.to_string())?
+                } else if room.has_fall_lifecycle() {
                     let (row, phase, dt) = if scene.is_some() {
                         room.step_prologue_bridge(map, input, keys.grip())
                             .map_err(|e| e.to_string())?
@@ -805,7 +825,7 @@ pub fn play(
                     (row, LifecycleEvent::Active)
                 } else {
                     (
-                        room.step_with_dash(input, keys.grip(), dash_edge)
+                        room.step_with_grip(input, keys.grip())
                             .ok_or("invalid room motion")?,
                         LifecycleEvent::Active,
                     )
@@ -819,7 +839,12 @@ pub fn play(
                         room.actor.vertical.speed,
                     ),
                     LifecycleEvent::Died => unsafe {
-                        SDL_SetWindowTitle(window.0.as_ptr(), c"Strawberry debug | Fell".as_ptr());
+                        let death = if room.has_ordinary_dash() {
+                            c"Strawberry debug | Spikes"
+                        } else {
+                            c"Strawberry debug | Fell"
+                        };
+                        SDL_SetWindowTitle(window.0.as_ptr(), death.as_ptr());
                     },
                     LifecycleEvent::Spawned => {
                         animation = Animation::default();

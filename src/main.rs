@@ -485,6 +485,9 @@ fn play_viewport(
             viewport.enable_buffered_jump();
             if options.ordinary_dash {
                 viewport.enable_ordinary_dash();
+                viewport
+                    .enable_spike_respawn(map)
+                    .map_err(|e| e.to_string())?;
             } else {
                 viewport.enable_fall_lifecycle(map);
             }
@@ -498,6 +501,9 @@ fn play_viewport(
         |room, side| {
             if options.follow {
                 let mut next = room.enter_side_room(map, side).map_err(|e| e.to_string())?;
+                if options.ordinary_dash {
+                    next.enable_spike_respawn(map).map_err(|e| e.to_string())?;
+                }
                 if next.has_fall_lifecycle() {
                     next.enable_bridge_collapse().map_err(|e| e.to_string())?;
                 }

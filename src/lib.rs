@@ -292,3 +292,5 @@ pub mod tileset;
 pub mod vertical;
 
 pub mod dash;
+
+pub mod spikes;
