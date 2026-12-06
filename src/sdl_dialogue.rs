@@ -1,9 +1,12 @@
 //! Interactive preview of the first English prologue conversation.
 
-use std::path::Path;
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    path::Path,
+};
 
 use strawberry_parity::{
-    atlas::Sprite,
+    atlas::{Atlas, Sprite, Texture},
     dialogue::{
         compile_reveal_page, plan_portrait_dialogue, tokenize_section, DialogueToken, PortraitStep,
         RevealClock, RevealPart,
@@ -14,11 +17,18 @@ use strawberry_parity::{
 
 use super::{FrameTexture, GameplayAssets, Rect, Renderer, WIDTH};
 
-const TEXT_X: i32 = 18;
-const TEXT_Y: i32 = 14;
-const TEXT_SCALE: i32 = 5;
-const LINE_LIMIT: i32 = (WIDTH - 2 * TEXT_X) * TEXT_SCALE;
-const BOX_HEIGHT: i32 = 78;
+// The local GUI uses a 1920 × 1080 layout; the debug viewport is 320 × 180.
+const HUD_SCALE: f32 = 6.0;
+const BOX_MARGIN: f32 = 116.0;
+const BOX_WIDTH: f32 = 1688.0;
+const BOX_HEIGHT: f32 = 272.0;
+const BOX_TOP: f32 = BOX_MARGIN / 2.0;
+const PORTRAIT_SIZE: f32 = 240.0;
+const PORTRAIT_PAD: f32 = 16.0;
+const TEXT_LINE_HEIGHT: i32 = 63;
+const TEXT_LINES: i32 = 3;
+const TEXT_PAD: f32 = (BOX_HEIGHT - (TEXT_LINE_HEIGHT * TEXT_LINES) as f32) / 2.0;
+const LINE_LIMIT: i32 = (BOX_WIDTH - TEXT_PAD * 2.0 - PORTRAIT_SIZE - 2.0 * PORTRAIT_PAD) as i32;
 const EASE_STEP: f32 = REFERENCE_DT / 0.4;
 
 struct Glyph {
@@ -28,7 +38,54 @@ struct Glyph {
     color: [u8; 3],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Speaker {
+    Madeline,
+    Granny,
+}
+
+impl Speaker {
+    fn directory(self) -> &'static str {
+        match self {
+            Self::Madeline => "madeline",
+            Self::Granny => "granny",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+fn portrait_tag(tag: &str) -> Result<(Speaker, Side, &str), String> {
+    let bad = "unsupported prologue portrait tag";
+    let mut fields = tag.split_ascii_whitespace();
+    let speaker = match fields.next() {
+        Some("MADELINE") => Speaker::Madeline,
+        Some("GRANNY") => Speaker::Granny,
+        _ => return Err(bad.into()),
+    };
+    let side = match fields.next() {
+        Some("left") => Side::Left,
+        Some("right") => Side::Right,
+        _ => return Err(bad.into()),
+    };
+    let expression = fields
+        .next()
+        .filter(|v| !v.is_empty() && v.len() <= 24 && v.bytes().all(|c| c.is_ascii_alphanumeric()))
+        .ok_or(bad)?;
+    if fields.next().is_some() {
+        return Err(bad.into());
+    }
+    Ok((speaker, side, expression))
+}
+
 struct Page {
+    speaker: Speaker,
+    side: Side,
+    portrait: String,
     parts: Vec<RevealPart>,
     glyphs: Vec<Glyph>,
 }
@@ -40,6 +97,9 @@ enum Step {
 
 pub(super) struct DialogueAssets<'a> {
     texture: FrameTexture<'a>,
+    button: FrameTexture<'a>,
+    skins: BTreeMap<Speaker, FrameTexture<'a>>,
+    portraits: BTreeMap<String, FrameTexture<'a>>,
     steps: Vec<Step>,
 }
 
@@ -74,7 +134,8 @@ impl<'a> DialogueAssets<'a> {
             .filter(|p| *p == "renogare64_0")
             .ok_or("unsupported English dialogue font page")?;
         let dir = content.join("Graphics/Atlases");
-        let texture = GameplayAssets::open_named(&dir, "Gui")?.upload(renderer, key, |sprite| {
+        let mut gui = GameplayAssets::open_named(&dir, "Gui")?;
+        let texture = gui.upload(renderer, key, |sprite| {
             sprite.untrimmed_size == font.page_size
                 && sprite
                     .draw_offset
@@ -89,15 +150,57 @@ impl<'a> DialogueAssets<'a> {
         if plan.opening_markup != ["anchor top"] {
             return Err("unsupported prologue dialogue anchor".into());
         }
+        let button = gui.upload(renderer, "textboxbutton", |sprite| {
+            sprite.untrimmed_size == [40, 40]
+        })?;
+        let portrait_atlas = Atlas::decode(&crate::read_limit(
+            &dir.join("Portraits.meta"),
+            4 * 1024 * 1024,
+            "portrait atlas metadata",
+        )?)
+        .map_err(|e| e.to_string())?;
+        if portrait_atlas.page_stems != ["Portraits"] {
+            return Err("unsupported portrait atlas layout".into());
+        }
+        let portrait_dir = dir.join("Portraits");
         let mut moves = 0;
         let mut steps = Vec::new();
+        let mut portraits = BTreeMap::new();
+        let mut skins = BTreeMap::new();
         for step in plan.steps {
             steps.push(match step {
-                PortraitStep::Page { tokens, .. } => {
+                PortraitStep::Page { portrait, tokens } => {
+                    let (speaker, side, expression) = portrait_tag(portrait)?;
+                    let directory = speaker.directory();
+                    let portrait = format!("{directory}/{expression}00");
+                    if let Entry::Vacant(slot) = portraits.entry(portrait.clone()) {
+                        slot.insert(upload_portrait(
+                            renderer,
+                            &portrait_atlas,
+                            &portrait_dir,
+                            &portrait,
+                            [160, 160],
+                        )?);
+                    }
+                    if let Entry::Vacant(slot) = skins.entry(speaker) {
+                        slot.insert(upload_portrait(
+                            renderer,
+                            &portrait_atlas,
+                            &portrait_dir,
+                            &format!("textbox/{directory}"),
+                            [1800, 400],
+                        )?);
+                    }
                     let parts = compile_reveal_page(&text, &tokens).map_err(|e| e.to_string())?;
                     RevealClock::new(&parts).map_err(|e| e.to_string())?;
                     let glyphs = layout(&font, texture.sprite, &parts)?;
-                    Step::Page(Page { parts, glyphs })
+                    Step::Page(Page {
+                        speaker,
+                        side,
+                        portrait,
+                        parts,
+                        glyphs,
+                    })
                 }
                 PortraitStep::Cue { id, silent } => {
                     if id < 2 {
@@ -115,7 +218,13 @@ impl<'a> DialogueAssets<'a> {
         if moves != 2 {
             return Err("missing prologue movement cues".into());
         }
-        Ok(Self { texture, steps })
+        Ok(Self {
+            texture,
+            button,
+            skins,
+            portraits,
+            steps,
+        })
     }
 
     pub(super) fn draw(&self, scene: &DialogueScene<'_>) -> Result<(), String> {
@@ -125,27 +234,145 @@ impl<'a> DialogueAssets<'a> {
         let Step::Page(page) = &self.steps[index] else {
             return Ok(());
         };
-        let slide = -((1.0 - scene.ease) * (BOX_HEIGHT as f32 + 8.0)).round() as i32;
-        let renderer = self.texture.renderer;
-        renderer.color((65, 53, 87))?;
-        renderer.fill(8, 6 + slide, WIDTH - 16, BOX_HEIGHT)?;
-        renderer.color((28, 22, 39))?;
-        renderer.fill(10, 8 + slide, WIDTH - 20, BOX_HEIGHT - 4)?;
+        let ease = cube_in_out(scene.ease);
+        if ease < 0.05 {
+            return Ok(());
+        }
+        let right = page.side == Side::Right;
+        let top = BOX_TOP + (BOX_HEIGHT * 0.5 * (1.0 - ease)).floor();
+        let center = [
+            WIDTH as f32 * HUD_SCALE / 2.0,
+            top + BOX_HEIGHT * ease * 0.5,
+        ];
+        let skin = &self.skins[&page.speaker];
+        let skin_rect = trimmed_rect(skin.sprite, center, [1.0, ease], false);
+        skin.draw_scaled(&skin_rect, false)?;
+        let portrait = &self.portraits[&page.portrait];
+        let offset = PORTRAIT_PAD + PORTRAIT_SIZE * 0.5;
+        let x = BOX_MARGIN + if right { BOX_WIDTH - offset } else { offset };
+        let portrait_scale = [
+            PORTRAIT_SIZE / 160.0 * 0.9,
+            ((BOX_HEIGHT * ease - 2.0 * PORTRAIT_PAD) / 160.0 * 0.9).max(0.0),
+        ];
+        if portrait_scale[1] > 0.05 {
+            let rect = trimmed_rect(portrait.sprite, [x, center[1]], portrait_scale, right);
+            portrait.draw_scaled(&rect, right)?;
+        }
+        let text_x = BOX_MARGIN
+            + if right {
+                0.0
+            } else {
+                PORTRAIT_SIZE + PORTRAIT_PAD
+            };
+        let text_x = text_x + TEXT_PAD;
+        let text_y = center[1] - (TEXT_LINE_HEIGHT * TEXT_LINES) as f32 * ease * 0.5;
         for glyph in page.glyphs.iter().take_while(|glyph| glyph.part < shown) {
             let [r, g, b] = glyph.color;
-            let dest = Rect {
-                y: glyph.dest.y + slide,
-                ..glyph.dest
-            };
-            self.texture.draw_region(&glyph.source, &dest, (r, g, b))?;
+            let rect = hud_rect(
+                [
+                    text_x + glyph.dest.x as f32,
+                    text_y + glyph.dest.y as f32 * ease,
+                ],
+                [glyph.dest.w as f32, glyph.dest.h as f32 * ease],
+            );
+            self.texture.draw_region(&glyph.source, &rect, (r, g, b))?;
         }
         if matches!(scene.phase, Phase::Ready { gate } if gate <= 0.0) {
-            renderer.color((247, 226, 149))?;
-            renderer.fill(WIDTH - 25, BOX_HEIGHT - 6, 6, 3)?;
-            renderer.fill(WIDTH - 23, BOX_HEIGHT - 3, 2, 2)?;
+            let inset = if right {
+                PORTRAIT_SIZE + PORTRAIT_PAD
+            } else {
+                0.0
+            };
+            let rect = trimmed_rect(
+                self.button.sprite,
+                [
+                    BOX_MARGIN + BOX_WIDTH - inset - 48.0,
+                    top + BOX_HEIGHT - 40.0,
+                ],
+                [1.0, 1.0],
+                false,
+            );
+            self.button.draw_scaled(&rect, false)?;
         }
         Ok(())
     }
+}
+
+fn upload_portrait<'a>(
+    renderer: &'a Renderer,
+    atlas: &Atlas,
+    dir: &Path,
+    key: &str,
+    size: [u16; 2],
+) -> Result<FrameTexture<'a>, String> {
+    // All keys consist of an authored category and a checked alphanumeric
+    // expression. The metadata never chooses the filesystem path.
+    let sprite = *atlas
+        .sprites
+        .get(key)
+        .ok_or_else(|| format!("missing portrait asset: {key}"))?;
+    let [x, y] = sprite.draw_offset;
+    if sprite.page != 0
+        || sprite.rect.x != 0
+        || sprite.rect.y != 0
+        || sprite.untrimmed_size != size
+        || x < 0
+        || y < 0
+        || x + i32::from(sprite.rect.width) > i32::from(size[0])
+        || y + i32::from(sprite.rect.height) > i32::from(size[1])
+    {
+        return Err(format!("invalid portrait asset bounds: {key}"));
+    }
+    let bytes = crate::read_limit(
+        &dir.join(format!("{key}.data")),
+        4 * 1024 * 1024,
+        "portrait asset",
+    )?;
+    let texture = Texture::decode(&bytes).map_err(|e| e.to_string())?;
+    if texture.width != u32::from(sprite.rect.width)
+        || texture.height != u32::from(sprite.rect.height)
+    {
+        return Err(format!(
+            "portrait asset size does not match metadata: {key}"
+        ));
+    }
+    renderer.upload(sprite, &texture.pixels)
+}
+
+fn cube_in_out(value: f32) -> f32 {
+    if value < 0.5 {
+        4.0 * value * value * value
+    } else {
+        let t = 1.0 - value;
+        1.0 - 4.0 * t * t * t
+    }
+}
+
+fn hud_rect(origin: [f32; 2], size: [f32; 2]) -> Rect {
+    let [x, y] = origin.map(|p| (p / HUD_SCALE).round() as i32);
+    let [r, b] =
+        std::array::from_fn::<_, 2, _>(|i| ((origin[i] + size[i]) / HUD_SCALE).round() as i32);
+    Rect {
+        x,
+        y,
+        w: (r - x).max(1),
+        h: (b - y).max(1),
+    }
+}
+
+fn trimmed_rect(sprite: Sprite, center: [f32; 2], scale: [f32; 2], flip: bool) -> Rect {
+    let [width, height] = sprite.untrimmed_size.map(f32::from);
+    let [x, y] = sprite.draw_offset.map(|v| v as f32);
+    let w = f32::from(sprite.rect.width);
+    let h = f32::from(sprite.rect.height);
+    let x = if flip { width - x - w } else { x };
+    hud_rect(
+        [
+            center[0] + (x - width * 0.5) * scale[0],
+            center[1] + (y - height * 0.5) * scale[1],
+        ],
+        [w * scale[0], h * scale[1]],
+    )
 }
 
 /// Map an untrimmed font cell into the uploaded trimmed surface. Spaces and
@@ -167,10 +394,10 @@ fn glyph_rect(sprite: Sprite, metric: GlyphMetrics, pen: [i32; 2]) -> Option<(Re
         h: bottom - top,
     };
     let dest = Rect {
-        x: TEXT_X + (pen[0] + i32::from(metric.offset[0]) + left - x).div_euclid(TEXT_SCALE),
-        y: TEXT_Y + (pen[1] + i32::from(metric.offset[1]) + top - y).div_euclid(TEXT_SCALE),
-        w: (source.w + TEXT_SCALE - 1) / TEXT_SCALE,
-        h: (source.h + TEXT_SCALE - 1) / TEXT_SCALE,
+        x: pen[0] + i32::from(metric.offset[0]) + left - x,
+        y: pen[1] + i32::from(metric.offset[1]) + top - y,
+        w: source.w,
+        h: source.h,
     };
     Some((source, dest))
 }
@@ -183,7 +410,7 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
     // displayed text never jumps when the next character arrives.
     let mut start = 0;
     while start < parts.len() {
-        let line = i32::from(font.line_height);
+        let line = TEXT_LINE_HEIGHT;
         let (end, word) = match parts[start] {
             RevealPart::LineBreak => {
                 pen = [0, pen[1] + line];
@@ -239,10 +466,10 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
                 pen[0] = (pen[0] + kern).max(0);
             }
             if let Some((source, dest)) = glyph_rect(sprite, metric, pen) {
-                if dest.x < 10
-                    || dest.y < 8
-                    || dest.x + dest.w > WIDTH - 10
-                    || dest.y + dest.h > BOX_HEIGHT - 9
+                if dest.x < -(PORTRAIT_PAD as i32)
+                    || dest.y < -(PORTRAIT_PAD as i32)
+                    || dest.x + dest.w > LINE_LIMIT + PORTRAIT_PAD as i32
+                    || dest.y + dest.h > TEXT_LINE_HEIGHT * TEXT_LINES + PORTRAIT_PAD as i32
                 {
                     return Err("English dialogue does not fit preview textbox".into());
                 }
@@ -335,6 +562,14 @@ impl<'a> DialogueScene<'a> {
         loop {
             match self.steps.get(self.index) {
                 Some(Step::Page(page)) => {
+                    if self.ease > 0.0
+                        && self.visible.is_some_and(|(previous, _)| {
+                            matches!(&self.steps[previous], Step::Page(old) if
+                            old.speaker != page.speaker || old.side != page.side)
+                        })
+                    {
+                        return Ok(Phase::Closing);
+                    }
                     self.visible = Some((self.index, 0));
                     return RevealClock::new(&page.parts)
                         .map(Phase::Reveal)
@@ -371,6 +606,41 @@ mod tests {
     use strawberry_parity::atlas::SpriteRect;
 
     #[test]
+    fn portrait_tags_reject_paths_and_unknown_layouts() {
+        assert!(matches!(
+            portrait_tag("GRANNY right calm"),
+            Ok((Speaker::Granny, Side::Right, "calm"))
+        ));
+        for tag in [
+            "GRANNY right ../face",
+            "GRANNY middle calm",
+            "OTHER left calm",
+            "GRANNY left calm extra",
+        ] {
+            assert!(portrait_tag(tag).is_err());
+        }
+    }
+
+    #[test]
+    fn portrait_trim_mirrors_around_the_untrimmed_center() {
+        let sprite = Sprite {
+            page: 0,
+            rect: SpriteRect {
+                x: 0,
+                y: 0,
+                width: 48,
+                height: 48,
+            },
+            draw_offset: [6, 12],
+            untrimmed_size: [96, 96],
+        };
+        let left = trimmed_rect(sprite, [600.0, 300.0], [1.0, 1.0], false);
+        let right = trimmed_rect(sprite, [600.0, 300.0], [1.0, 1.0], true);
+        assert_eq!((left.x, right.x, left.w, right.w), (93, 99, 8, 8));
+        assert_eq!((left.y, right.y, left.h, right.h), (44, 44, 8, 8));
+    }
+
+    #[test]
     fn glyph_crops_to_trim_and_offsets_destination() {
         let sprite = Sprite {
             page: 0,
@@ -391,7 +661,7 @@ mod tests {
         };
         let (src, dst) = glyph_rect(sprite, metric, [0, 0]).unwrap();
         assert_eq!((src.x, src.y, src.w, src.h), (0, 0, 15, 15));
-        assert_eq!((dst.x, dst.y, dst.w, dst.h), (TEXT_X + 1, TEXT_Y + 1, 3, 3));
+        assert_eq!((dst.x, dst.y, dst.w, dst.h), (5, 5, 15, 15));
         assert!(glyph_rect(
             sprite,
             GlyphMetrics {

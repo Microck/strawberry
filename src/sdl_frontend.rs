@@ -202,6 +202,20 @@ impl FrameTexture<'_> {
         })
     }
 
+    fn draw_scaled(&self, dest: &Rect, flip: bool) -> Result<(), String> {
+        check(unsafe {
+            SDL_RenderCopyEx(
+                self.renderer.0.as_ptr(),
+                self.handle.as_ptr(),
+                std::ptr::null(),
+                dest,
+                0.0,
+                std::ptr::null(),
+                if flip { FLIP_HORIZONTAL } else { 0 },
+            )
+        })
+    }
+
     fn draw(&self, x: i32, y: i32, left: bool) -> Result<(), String> {
         let [dx, dy] = frame_offset(self.sprite, left);
         let dest = Rect {
