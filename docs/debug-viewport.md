@@ -50,3 +50,12 @@ normal state and ordinary static ledge hops are experimental.
 Space can launch an ordinary stationary-wall jump while airborne
 and not grabbing. Jumping while attached, moving walls and a separate
 climb sprite are not implemented.
+
+Both interactive commands buffer a held Space press for up to 0.08 seconds
+for supported jumps, as in [buffered replay](room-replay.md). Releasing Space
+cancels a pending press. Older edge-injected replay commands are unchanged.
+Private SDL keyboard-queue tests repeated a 230-update prologue route in each
+interactive command and matched every rendered actor position against buffered
+replay from the same integer checkpoint, including a wall jump one update
+after pressing Space. The previous edge-only build missed that jump. Reset
+and quit were checked in both commands, plus one side handoff in `play-route`.
