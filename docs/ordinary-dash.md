@@ -47,14 +47,21 @@ outside this comparison.
 ## Stationary spikes
 
 The ordinary-dash preview renders simple red collision markers for static
-spike strips in rooms with one authored respawn point and no redirect trigger.
+spike strips in rooms with authored respawn points and no redirect trigger.
 It checks the player's hurtbox and the approach direction after movement.
 Two consecutive native deaths on the first upward strip agreed with the two
 Rust replays: 182 present actor samples matched at f32 precision, including
 both death ticks. Respawn took 95 raw ticks, then 35 more locked ticks
-before control became available on the following tick. Other spike directions have synthetic geometry tests; timed spikes,
-spawn selection, invincibility, death presentation, and general fall
-recovery are outside this scope.
+before control became available on the following tick. Other spike directions
+have synthetic geometry tests; timed spikes, invincibility, death presentation,
+and general fall recovery are outside this scope.
+
+When a room has several authored spawns, the preview chooses the closest to
+entry (first authored spawn breaks a tie) and keeps that checkpoint until the
+next room. The choice agreed with four native CelesteTAS entrances into the
+sixth City preview room: two from below, one from the left, and one from the
+right. Two actual SDL death/respawn checks used different spawn points in
+that room. Checkpoint redirect triggers remain outside the preview scope.
 
 
 ## Floor springs

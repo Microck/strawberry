@@ -201,6 +201,7 @@ pub struct RoomRun {
     pub bounds: Bounds,
     pub collision: RoomCollision,
     pub actor: NormalLocomotion,
+    entry: [f32; 2],
     previous_jump_held: bool,
     jump_buffer: Option<f32>,
     bridge_simulation: Option<BridgeSimulation>,
@@ -272,20 +273,36 @@ fn room_bounds(room: &Node<'_>) -> Result<Bounds, TerrainError> {
     })
 }
 
-fn authored_spawn(room: &Node<'_>, bounds: Bounds) -> Option<[i32; 2]> {
-    let mut spawns = room
-        .children
+fn authored_spawns(room: &Node<'_>, bounds: Bounds) -> Option<Vec<[i32; 2]>> {
+    room.children
         .iter()
         .filter(|n| n.name == "entities")
         .flat_map(|n| &n.children)
-        .filter(|n| n.name == "player");
-    let spawn = spawns.next()?;
-    if spawns.next().is_some() {
-        return None;
+        .filter(|n| n.name == "player")
+        .map(|spawn| {
+            let x = bounds.left.checked_add(coord(spawn, "x")?)?;
+            let y = bounds.top.checked_add(coord(spawn, "y")?)?;
+            bounds.contains(x, y).then_some([x, y])
+        })
+        .collect()
+}
+
+fn authored_spawn(room: &Node<'_>, bounds: Bounds) -> Option<[i32; 2]> {
+    match authored_spawns(room, bounds)?.as_slice() {
+        [one] => Some(*one),
+        _ => None,
     }
-    let x = bounds.left.checked_add(coord(spawn, "x")?)?;
-    let y = bounds.top.checked_add(coord(spawn, "y")?)?;
-    bounds.contains(x, y).then_some([x, y])
+}
+
+fn nearest_spawn(room: &Node<'_>, bounds: Bounds, entry: [f32; 2]) -> Option<[i32; 2]> {
+    let squared_distance = |point: [i32; 2]| {
+        let dx = point[0] as f32 - entry[0];
+        let dy = point[1] as f32 - entry[1];
+        dx * dx + dy * dy
+    };
+    authored_spawns(room, bounds)?
+        .into_iter()
+        .min_by(|&a, &b| squared_distance(a).total_cmp(&squared_distance(b)))
 }
 
 impl RoomRun {
@@ -334,6 +351,10 @@ impl RoomRun {
             bounds,
             collision,
             actor,
+            entry: [
+                actor.horizontal.position() as f32 + actor.horizontal.remainder(),
+                actor.vertical.axis.position() as f32 + actor.vertical.axis.remainder(),
+            ],
             previous_jump_held: false,
             jump_buffer: None,
             bridge_simulation: None,
@@ -587,7 +608,8 @@ impl RoomRun {
         }
     }
 
-    /// Enable spike respawns in rooms with an unambiguous checkpoint.
+    /// Choose the closest authored spike checkpoint to room entry.
+    /// Rooms with checkpoint redirect triggers remain outside the preview scope.
     pub fn enable_spike_respawn(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
         self.spike_checkpoint = None;
         let level = map
@@ -607,13 +629,17 @@ impl RoomRun {
         {
             return Ok(());
         }
-        if let Some(spawn) = authored_spawn(level, self.bounds) {
+        if let Some(spawn) = nearest_spawn(level, self.bounds, self.entry) {
             self.spike_checkpoint = Some(SpikeCheckpoint {
                 spawn,
                 field: SpikeField::from_room(level)?,
             });
         }
         Ok(())
+    }
+
+    pub fn spike_respawn_point(&self) -> Option<[i32; 2]> {
+        self.spike_checkpoint.as_ref().map(|p| p.spawn)
     }
 
     pub fn enable_floor_springs(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
