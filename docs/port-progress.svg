@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="444" height="138" viewBox="0 0 444 138" role="img" aria-labelledby="title description">
+  <title id="title">Strawberry port progress</title>
+  <desc id="description">Verified: map import. In progress: prologue, movement, graphics, and dialogue. Not started: audio and saves. Tiles are not weighted.</desc>
+  <rect width="444" height="138" rx="8" fill="#0d1117"/>
+  <g font-family="system-ui, sans-serif" fill="#fff" font-size="16" font-weight="600">
+    <rect x="8" y="8" width="140" height="48" rx="4" fill="#17643a"/>
+    <text x="78" y="38" text-anchor="middle">Map import</text>
+    <rect x="152" y="8" width="140" height="48" rx="4" fill="#174b80"/>
+    <text x="222" y="38" text-anchor="middle">Prologue</text>
+    <rect x="296" y="8" width="140" height="48" rx="4" fill="#174b80"/>
+    <text x="366" y="38" text-anchor="middle">Movement</text>
+    <rect x="8" y="60" width="140" height="48" rx="4" fill="#174b80"/>
+    <text x="78" y="90" text-anchor="middle">Graphics</text>
+    <rect x="152" y="60" width="140" height="48" rx="4" fill="#174b80"/>
+    <text x="222" y="90" text-anchor="middle">Dialogue</text>
+    <rect x="296" y="60" width="140" height="48" rx="4" fill="#303844"/>
+    <text x="366" y="90" text-anchor="middle">Audio &amp; saves</text>
+  </g>
+  <g font-family="system-ui, sans-serif" fill="#d0d7de" font-size="13">
+    <rect x="75" y="118" width="10" height="10" rx="2" fill="#3fb950"/>
+    <text x="91" y="128">Verified</text>
+    <rect x="173" y="118" width="10" height="10" rx="2" fill="#58a6ff"/>
+    <text x="189" y="128">In progress</text>
+    <rect x="292" y="118" width="10" height="10" rx="2" fill="#8b949e"/>
+    <text x="308" y="128">Not started</text>
+  </g>
+</svg>

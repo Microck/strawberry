@@ -9,29 +9,11 @@ and [room replays](docs/room-replay.md) for what works and what is missing.
 
 ## Port progress
 
-Target: Celeste 1.4.0.0 on Linux. Strawberry is a Rust reimplementation,
-so progress measures tested behavior, not matching source code or binaries.
+![Port status: Map import verified. Prologue, movement, graphics, and dialogue in progress. Audio and saves not started.](docs/port-progress.svg)
 
-| What we measure | Verified so far |
-| --- | --- |
-| [Original maps decoded](docs/map-import.md) | `██████████` **27 / 27 (100%)** · 824 room records |
-| [Maps played start to finish](docs/parity.md) | `░░░░░░░░░░` **0 / 27 (0%)** · Prologue is the first target |
+[27/27 maps decoded](docs/map-import.md) · [0/27 verified end to end](docs/parity.md)
 
-A decoded map is not a playable map. A map earns end-to-end credit after
-it can be played from entry to completion in Rust and its required
-gameplay, transitions, and story events have been checked against the
-original. The bars are separate measures, not an overall completion score.
-
-| Area | Status | What works today |
-| --- | --- | --- |
-| [Prologue route](docs/room-replay.md) | Partial match | Two rightward transitions across three rooms; 734 player updates matched in each of two original-game runs. Transition animation is not included. |
-| [Movement and collision](docs/room-replay.md) | Partial match | Selected walking, jumping, climbing, wall-slide, and crouch behavior checked on static terrain. |
-| [Graphics and input](docs/debug-viewport.md) | Playable preview | Linux keyboard controls and local terrain and player art; not original camera, animation, or UI parity. |
-| [Story and dialogue](docs/dialogue-format.md) | Parser only | Reads the first prologue scene’s dialogue section in all 10 installed languages. No dialogue playback yet. |
-| Campaign, saves, and audio | Not verified | No end-to-end campaign, save/progression, or audio acceptance yet. |
-
-<!-- Update this tracker with verified changes on main. Keep map decoding,
-     route replay, and end-to-end acceptance separate. -->
+<!-- Update tiles only with evidence from main. Tile area does not measure effort. -->
 
 ## Run the checks
 
