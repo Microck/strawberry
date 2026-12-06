@@ -91,6 +91,7 @@ struct GripState {
     hop_wait: i32,
     forced_move: f32,
     forced_direction: Direction,
+    crouched: bool,
 }
 
 impl Default for GripState {
@@ -102,6 +103,7 @@ impl Default for GripState {
             hop_wait: 0,
             forced_move: 0.0,
             forced_direction: Direction::Neutral,
+            crouched: false,
         }
     }
 }
@@ -206,6 +208,14 @@ impl RoomRun {
         self.grip.stamina
     }
 
+    pub fn collider_height(&self) -> i32 {
+        if self.grip.crouched {
+            6
+        } else {
+            11
+        }
+    }
+
     /// Drive ordinary movement and stationary-wall grip. Dynamic surfaces,
     /// jump/dash from a grip, and special regrabs are not supported.
     pub fn step_with_grip(&mut self, input: RoomInput, grip_input: GripInput) -> Option<RoomTick> {
@@ -218,18 +228,19 @@ impl RoomRun {
         let bounds = self.bounds;
         let local =
             |x: i32, y: i32| Some((x.checked_sub(bounds.left)?, y.checked_sub(bounds.top)?));
-        let blocked = |probe, x, y| {
+        let block_at = |probe, x, y, crouched| {
             let Some((x, y)) = local(x, y) else {
                 return true;
             };
-            collision.blocks_standing(probe, x, y)
+            collision.blocks_posture(probe, x, y, crouched)
         };
+        let blocked = |probe, x, y| block_at(probe, x, y, false);
         let solid = |x, y| blocked(CollisionProbe::Horizontal, x, y);
         let x = actor.horizontal.position();
         let y = actor.vertical.axis.position();
         let grounded = actor
             .vertical
-            .is_grounded(|y| blocked(CollisionProbe::Ground, x, y))?;
+            .is_grounded(|y| block_at(CollisionProbe::Ground, x, y, grip.crouched))?;
         let jump = JumpInput {
             pressed: input.jump_held && !self.previous_jump_held,
             held: input.jump_held,
@@ -319,6 +330,7 @@ impl RoomRun {
             let side = grip.facing;
             let may_attach = grip_input.held
                 && !forced
+                && !grip.crouched
                 && grip.stamina >= 20.0
                 && actor.vertical.speed >= 0.0
                 && actor.horizontal_speed * side as f32 >= 0.0
@@ -341,8 +353,18 @@ impl RoomRun {
                 climbing.speed = actor.vertical.speed;
                 grip.current = Some(climbing);
             } else {
+                let down = grip_input.motion == ClimbMotion::Down;
+                if grounded {
+                    if grip.crouched {
+                        grip.crouched = solid(x, y);
+                    } else if down {
+                        grip.crouched = true;
+                    }
+                }
+                let posture_collision = |probe, x, y| block_at(probe, x, y, grip.crouched);
                 let wall_jump = (jump.pressed
                     && !grip_input.held
+                    && !grip.crouched
                     && !actor.vertical.can_ground_jump(grounded, REFERENCE_DT))
                 .then(|| {
                     [1_i32, -1].into_iter().find(|&side| {
@@ -354,7 +376,6 @@ impl RoomRun {
                     })
                 })
                 .flatten();
-                let fast_fall = grip_input.motion == ClimbMotion::Down;
                 if let Some(side) = wall_jump {
                     let away = if side > 0 {
                         Direction::Left
@@ -366,14 +387,20 @@ impl RoomRun {
                         grip.forced_direction = away;
                     }
                     actor.horizontal_speed = -130.0 * side as f32;
-                    actor.vertical.update_fall_cap(fast_fall, REFERENCE_DT);
+                    actor.vertical.update_fall_cap(down, REFERENCE_DT);
                     actor.vertical.start_wall_jump();
                     tick.jumped = true;
                     (tick.blocked_x, tick.blocked_y) =
                         actor.integrate_velocity(REFERENCE_DT, blocked)?;
                 } else {
-                    tick =
-                        actor.step_with_fall(direction, jump, fast_fall, REFERENCE_DT, blocked)?;
+                    tick = actor.step_with_posture(
+                        direction,
+                        jump,
+                        down,
+                        grip.crouched,
+                        REFERENCE_DT,
+                        posture_collision,
+                    )?;
                 }
             }
         }
@@ -394,7 +421,7 @@ impl RoomRun {
     fn side_exit(&self) -> Option<SideExit> {
         let x = self.actor.horizontal.position();
         let y = self.actor.vertical.axis.position();
-        if y >= self.bounds.bottom || y.checked_sub(11)? < self.bounds.top {
+        if y >= self.bounds.bottom || y.checked_sub(self.collider_height())? < self.bounds.top {
             return None;
         }
         let dir = if x.checked_sub(4)? < self.bounds.left {
@@ -413,7 +440,12 @@ impl RoomRun {
             SideExit::Right => 8,
         };
         let target_x = self.actor.horizontal.position().checked_add(offset)?;
-        let target_y = self.actor.vertical.axis.position().checked_sub(6)?;
+        let target_y = self
+            .actor
+            .vertical
+            .axis
+            .position()
+            .checked_sub((self.collider_height() + 1) / 2)?;
         self.neighbors
             .iter()
             .find(|(_, b)| b.contains(target_x, target_y))
@@ -467,19 +499,24 @@ impl RoomRun {
             let to_x = x
                 .checked_sub(bounds.left)
                 .ok_or(TerrainError("invalid transition X"))?;
-            if self
-                .collision
-                .blocks_standing(CollisionProbe::Horizontal, from_x, source_y)
-                || next
-                    .collision
-                    .blocks_standing(CollisionProbe::Horizontal, to_x, local_y)
-            {
+            if self.collision.blocks_posture(
+                CollisionProbe::Horizontal,
+                from_x,
+                source_y,
+                self.grip.crouched,
+            ) || next.collision.blocks_posture(
+                CollisionProbe::Horizontal,
+                to_x,
+                local_y,
+                self.grip.crouched,
+            ) {
                 return Err(TerrainError("side exit landing is obstructed"));
             }
         }
         next.previous_jump_held = self.previous_jump_held;
         next.grip.stamina = self.grip.stamina;
         next.grip.facing = self.grip.facing;
+        next.grip.crouched = self.grip.crouched;
         Ok(next)
     }
 

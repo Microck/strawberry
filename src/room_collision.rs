@@ -65,8 +65,19 @@ impl RoomCollision {
     /// exactly one pixel above the candidate. A one-way platform stops the
     /// move only when the feet cross its top and overlap its span.
     pub fn blocks_standing(&self, probe: CollisionProbe, x: i32, y: i32) -> bool {
+        self.blocks_posture(probe, x, y, false)
+    }
+
+    pub(crate) fn blocks_posture(
+        &self,
+        probe: CollisionProbe,
+        x: i32,
+        y: i32,
+        crouched: bool,
+    ) -> bool {
+        let height = if crouched { 6 } else { 11 };
         let (Some(left), Some(top), Some(right)) =
-            (x.checked_sub(4), y.checked_sub(11), x.checked_add(4))
+            (x.checked_sub(4), y.checked_sub(height), x.checked_add(4))
         else {
             // Out-of-range positions are outside the supported coordinate space.
             return probe != CollisionProbe::OverlappingOneWay;

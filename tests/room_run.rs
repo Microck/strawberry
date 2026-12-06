@@ -207,3 +207,50 @@ fn airborne_down_raises_then_releases_the_fall_limit() {
     }
     assert_eq!(run.actor.vertical.speed, 240.0);
 }
+
+#[test]
+fn crouch_slows_and_keeps_the_shorter_collider_under_a_low_ceiling() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+
+    let mut m = map();
+    m.root.children[0].children[0].children[0].attributes[0].1 =
+        Value::Text("0000\n0010\n0000\n1111".into());
+    let mut actor = checkpoint(-20, 32);
+    actor.horizontal_speed = 90.0;
+    let mut run = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let down = GripInput {
+        held: false,
+        motion: ClimbMotion::Down,
+    };
+    let first = run.step_with_grip(right, down).unwrap();
+    assert!(first.motion.before_move_grounded);
+    assert!(!first.motion.blocked_x);
+    assert_eq!(run.actor.horizontal.position(), -19);
+    assert_eq!(run.collider_height(), 6);
+    let speed = run.actor.horizontal_speed;
+    assert!(speed < 82.0 && speed > 81.0);
+    run.step(right).unwrap();
+    assert_eq!(run.collider_height(), 6, "standing overlaps the ceiling");
+    assert!(run.actor.horizontal_speed < speed);
+}
+
+#[test]
+fn ground_crouch_can_restore_full_height_when_open() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+
+    let m = map();
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-20, 24)).unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    run.step_with_grip(
+        idle,
+        GripInput {
+            held: false,
+            motion: ClimbMotion::Down,
+        },
+    )
+    .unwrap();
+    assert_eq!(run.collider_height(), 6);
+    run.step(idle).unwrap();
+    assert_eq!(run.collider_height(), 11);
+}

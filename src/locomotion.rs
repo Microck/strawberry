@@ -57,14 +57,15 @@ impl NormalLocomotion {
         dt: f32,
         blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
     ) -> Option<LocomotionTick> {
-        self.step_with_fall(direction, jump, false, dt, blocked)
+        self.step_with_posture(direction, jump, false, false, dt, blocked)
     }
 
-    pub(crate) fn step_with_fall(
+    pub(crate) fn step_with_posture(
         &mut self,
         direction: Direction,
         jump: JumpInput,
         fast_fall_held: bool,
+        crouched: bool,
         dt: f32,
         mut blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
     ) -> Option<LocomotionTick> {
@@ -81,15 +82,24 @@ impl NormalLocomotion {
         let grounded = next
             .vertical
             .is_grounded(|y| blocked(CollisionProbe::Ground, x, y))?;
-        next.horizontal_speed = linux_140_horizontal_speed(
-            next.horizontal_speed,
-            direction,
-            RunContext {
-                grounded,
-                ..RunContext::default()
-            },
-            dt,
-        );
+        if grounded && crouched {
+            let stop = 500.0 * dt;
+            next.horizontal_speed = if next.horizontal_speed >= 0.0 {
+                (next.horizontal_speed - stop).max(0.0)
+            } else {
+                (next.horizontal_speed + stop).min(0.0)
+            };
+        } else {
+            next.horizontal_speed = linux_140_horizontal_speed(
+                next.horizontal_speed,
+                direction,
+                RunContext {
+                    grounded,
+                    ..RunContext::default()
+                },
+                dt,
+            );
+        }
         let jumped = next
             .vertical
             .update_velocity(jump, dt, grounded, fast_fall_held)?;
