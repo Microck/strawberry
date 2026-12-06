@@ -1410,3 +1410,32 @@ fn no_node_checkpoint_redirects_remain_outside_the_preview() {
     run.enable_spike_respawn(&m).unwrap();
     assert_eq!(run.spike_respawn_point(), None);
 }
+
+#[test]
+fn dash_refill_requires_strict_overlap_at_all_edges() {
+    use strawberry_parity::room_run::GripInput;
+    let m = dash_refill_room();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    for (x, y, intact) in [
+        (-53, 113, true),
+        (-53, 114, true),
+        (-53, 115, false),
+        (-54, 115, true),
+        (-42, 114, true),
+        (-42, 115, false),
+        (-42, 138, false),
+        (-42, 139, true),
+        (-42, 140, true),
+    ] {
+        let mut r = RoomRun::load(&m, "lvl_test", checkpoint(x, y)).unwrap();
+        r.enable_ordinary_dash();
+        r.enable_dash_refills(&m).unwrap();
+        r.step_with_dash_lifecycle(&m, idle, GripInput::default(), true)
+            .unwrap();
+        assert_eq!(
+            r.dash_refill_markers().count(),
+            usize::from(intact),
+            "actor at {x},{y}"
+        );
+    }
+}
