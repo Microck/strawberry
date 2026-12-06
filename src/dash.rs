@@ -82,6 +82,10 @@ impl OrdinaryDash {
         }
     }
 
+    pub(crate) fn freezes_world_next(&self) -> bool {
+        self.age < 3
+    }
+
     pub(crate) fn next_is_burst(&self) -> bool {
         (3..=12).contains(&self.age)
     }
