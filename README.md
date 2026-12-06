@@ -1,3 +1,38 @@
 # Strawberry
 
-Private workspace for a native Rust reimplementation of Celeste (2018). No commercial game files are stored here.
+Private engineering repository for a native Rust reimplementation of **Celeste
+(2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
+then a complete base-game campaign. No part of the commercial game is included.
+The current milestone is the trace comparison foundation, not a playable port.
+
+## Run the checks
+
+Use Rust 1.85.1 (pinned in `rust-toolchain.toml`) and Python 3.11+ for the
+archive inspection tool. The Rust crate has no external dependencies.
+
+    cargo fmt --check
+    cargo clippy --locked --all-targets -- -D warnings
+    cargo test --locked
+    python3 -m unittest discover -s scripts
+
+Try the compare command with the hand-authored test fixtures:
+
+    cargo run --locked -- compare tests/fixtures/same.tsv tests/fixtures/same.tsv
+    cargo run --locked -- compare tests/fixtures/same.tsv tests/fixtures/changed.tsv
+
+The comparator prints the first differing tick and fields. Exit status:
+0 = match, 1 = drift, 2 = malformed input or wrong invocation. Fixture results
+are labeled synthetic. A matching pair of real traces is evidence only for
+that scenario and the builds identified in those traces.
+
+## Private reference copy
+
+Keep the archive and extracted game in a separate directory, outside Git.
+`python3 scripts/check_reference.py /path/to/local/reference.tar.xz` checks
+basic archive integrity and identifies a plausible Linux game layout without
+extracting or running anything. A passing result does not verify launch,
+publisher authenticity, or the version claimed in the filename.
+
+See [parity plan](docs/parity.md) and [trace contract](docs/trace-v1.md).
+Do not commit the game archive, binaries, assets, decompiled source, private
+recordings, local configuration, or transfer URLs, even to this private repo.

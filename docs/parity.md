@@ -1,0 +1,46 @@
+# Parity plan
+
+## Target and evidence
+
+Start with the user's own Linux Celeste 1.4.0.0 copy. Pin the version, original
+assembly hash, test settings, and runtime locally. The Rust application must
+ultimately run without the C# executable, though the original build is the
+behavioral reference and user-owned game data may be imported externally.
+No commercial sources or assets belong in Git, CI artifacts, or release builds.
+
+The first gameplay acceptance is one original room: launch both builds with
+matching settings, play identical tick-indexed inputs, and compare the
+first differing state. Re-run the same recording twice on the original
+before accepting it as a stable baseline. Test one action at a time (idle,
+walk/stop, jump with release, wall contact and dash), then a continuous route
+that visits multiple rooms and resets after death. Start with state traces;
+compare video frames and audio events separately, not by assuming a physics
+match proves the UI, visuals, or audio. A diagnostic capture using an
+instrumented original should be spot-checked with an unmodified launch.
+
+A full port requires chapter/story transitions, death/checkpoints, entity
+and collision behaviors, camera, cutscenes, audio, input/accessibility and
+save/progression. Track A/B/C sides, Farewell and every supported option
+separately. Do not treat successful map import as campaign coverage.
+The acceptance target is end-to-end play on the shipped Rust build, without
+falling back to the original runtime. Do not promise mod or cross-platform
+parity until separately tested.
+
+## Work sequence
+
+1. **Foundation:** strict trace reader/diff, genuine negative fixtures,
+   private reference preflight and clean CI. This milestone does not contain
+   an original-game recorder or a game engine.
+2. **Real baseline:** verify the archive, record and replay one original
+   Linux room, and retain private trace evidence. Evaluate the original
+   game's CelesteTAS integration versus a minimal read-only observer. Build
+   the Rust runner to replay the same input without loading C#.
+3. **First playable chapter:** compare core movement, collisions, entities,
+   respawns, transitions and start-to-end playback in an installed build.
+4. **Campaign:** expand fixture and smoke coverage chapter by chapter, review
+   remaining differences, then validate the exact distributed binary.
+
+Use one focused branch/PR at a time, keep fixtures reproducible, and document
+every known mismatch. Do not bring Releste source into the repository unless
+its license for the exact revision and any provenance concerns are resolved;
+design and published behavior can be assessed separately.
