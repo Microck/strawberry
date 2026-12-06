@@ -165,3 +165,19 @@ fn grip_enters_stationary_wall_climbs_and_releases() {
     assert!(!run.attached());
     assert!(run.actor.vertical.axis.position() <= stopped_y);
 }
+
+#[test]
+fn normal_airborne_jump_near_a_static_wall_moves_away() {
+    let mut m = map();
+    m.root.children[0].children[0].children[0].attributes[0].1 =
+        Value::Text("0001\n0001\n0001\n1111".into());
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-14, 25)).unwrap();
+    let tick = run.step(RoomInput::from_code(b'3').unwrap()).unwrap();
+    assert!(tick.motion.jumped);
+    assert_eq!(run.actor.horizontal_speed, -130.0);
+    assert_eq!(run.actor.vertical.speed, -105.0);
+    assert_eq!(run.actor.horizontal.position(), -16);
+    run.step(RoomInput::from_code(b'3').unwrap()).unwrap();
+    assert!(run.actor.horizontal_speed < -125.0);
+    assert_eq!(run.actor.vertical.speed, -105.0);
+}

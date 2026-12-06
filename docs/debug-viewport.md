@@ -44,5 +44,6 @@ random stream, parallax, decals, animated overlays or foreground effects.
 Hold Shift near a stationary wall to grab it. While holding Shift,
 Up climbs and Down descends; let go to drop. Climbing from the
 normal state and ordinary static ledge hops are experimental.
-Climb jumping, moving walls and a separate climb sprite are not
-implemented.
+Space can launch an ordinary stationary-wall jump while airborne
+and not grabbing. Jumping while attached, moving walls and a separate
+climb sprite are not implemented.

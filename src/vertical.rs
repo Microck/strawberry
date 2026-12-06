@@ -70,6 +70,16 @@ impl NormalVertical {
         Some(self.speed >= 0.0 && terrain_at_y(self.axis.position().checked_add(1)?))
     }
 
+    pub(crate) fn can_ground_jump(self, grounded: bool, dt: f32) -> bool {
+        grounded || self.grace - dt > 0.0
+    }
+
+    pub(crate) fn start_wall_jump(&mut self) {
+        self.grace = 0.0;
+        self.hold = 0.2;
+        self.speed = -105.0;
+    }
+
     pub(crate) fn update_velocity(
         &mut self,
         input: JumpInput,

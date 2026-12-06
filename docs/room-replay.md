@@ -43,5 +43,6 @@ and the following extended grip codes:
 - `U`, `H`, `D`: face left with up, hold or down.
 - `u`, `h`, `d`: no horizontal direction with up, hold or down.
 
-This covers a stationary room wall, not moving surfaces, wall jumps
-or dash/grab interactions.
+This covers a stationary room wall and ordinary airborne wall jumps
+with grab released. Moving surfaces, jumps from an attached grip,
+fast-fall, and dash/grab interactions remain out of scope.
