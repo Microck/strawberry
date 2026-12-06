@@ -59,6 +59,91 @@ impl Encounter {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RescueState {
+    Waiting(f32),
+    Ready,
+    Primed,
+    Slowing(f32),
+    Frozen,
+}
+
+/// The prologue's late-bridge bird watches the player's previous update.
+/// Only the original non-assist entrance and first slowdown are modeled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BridgeRescue {
+    threshold_x: i32,
+    min_y: i32,
+    max_y: i32,
+    state: RescueState,
+}
+
+impl BridgeRescue {
+    pub(crate) fn load(room: &Node<'_>, left: i32, top: i32) -> Option<Self> {
+        let mut birds = room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|group| &group.children)
+            .filter(|e| {
+                e.name == "bird"
+                    && e.attributes.iter().any(|(key, value)| {
+                        *key == "mode"
+                            && matches!(value, Value::Text(mode) if mode == "DashingTutorial")
+                    })
+            });
+        let bird = birds.next()?;
+        if birds.next().is_some() {
+            return None;
+        }
+        let x = left.checked_add(coord(bird, "x")?)?;
+        let y = top.checked_add(coord(bird, "y")?)?;
+        Some(Self {
+            threshold_x: x.checked_sub(92)?,
+            min_y: y.checked_sub(20)?,
+            max_y: y.checked_sub(10)?,
+            state: RescueState::Waiting(1.0),
+        })
+    }
+
+    /// Time available to the player during this world update. Once the bird
+    /// starts the scene, one more full update runs before the deceleration.
+    pub(crate) fn advance(&mut self, x: i32, y: i32, dt: f32) -> f32 {
+        match self.state {
+            RescueState::Waiting(remaining) if remaining > 0.0 => {
+                self.state = RescueState::Waiting(remaining - dt);
+                dt
+            }
+            RescueState::Waiting(_) | RescueState::Ready => {
+                self.state = if x > self.threshold_x && y > self.min_y && y < self.max_y {
+                    RescueState::Primed
+                } else {
+                    RescueState::Ready
+                };
+                dt
+            }
+            RescueState::Primed => {
+                self.state = RescueState::Slowing((1.0 - 2.0 * dt).max(0.0));
+                dt
+            }
+            RescueState::Slowing(rate) => {
+                let next = rate - 2.0 * dt;
+                self.state = if next > 0.0 {
+                    RescueState::Slowing(next)
+                } else {
+                    RescueState::Frozen
+                };
+                dt * rate
+            }
+            RescueState::Frozen => 0.0,
+        }
+    }
+
+    pub(crate) fn frozen(self) -> bool {
+        self.state == RescueState::Frozen
+    }
+}
+
 fn approach(now: f32, target: f32, amount: f32) -> f32 {
     if now < target {
         (now + amount).min(target)
@@ -136,4 +221,55 @@ pub(crate) fn settle(actor: &mut NormalLocomotion, grounded: bool, moving: bool,
         vx
     };
     actor.horizontal_speed = approach(vx, 0.0, 1000.0 * dt);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::room_run::REFERENCE_DT;
+
+    #[test]
+    fn bridge_rescue_reads_one_authored_bird_and_uses_strict_edges() {
+        let entity = || Node {
+            name: "bird",
+            attributes: vec![
+                ("mode", Value::Text("DashingTutorial".into())),
+                ("x", Value::Byte(200)),
+                ("y", Value::Byte(100)),
+            ],
+            children: vec![],
+        };
+        let mut room = Node {
+            name: "level",
+            attributes: vec![],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: vec![entity()],
+            }],
+        };
+        let mut rescue = BridgeRescue::load(&room, 300, -60).unwrap();
+        for _ in 0..60 {
+            assert_eq!(rescue.advance(409, 25, REFERENCE_DT), REFERENCE_DT);
+            assert!(matches!(rescue.state, RescueState::Waiting(_)));
+        }
+        for (x, y) in [(408, 25), (409, 20), (409, 30)] {
+            assert_eq!(rescue.advance(x, y, REFERENCE_DT), REFERENCE_DT);
+            assert_eq!(rescue.state, RescueState::Ready);
+        }
+        assert_eq!(rescue.advance(409, 21, REFERENCE_DT), REFERENCE_DT);
+        assert_eq!(rescue.state, RescueState::Primed);
+        assert_eq!(rescue.advance(0, 0, REFERENCE_DT), REFERENCE_DT);
+        let mut last = REFERENCE_DT;
+        for _ in 0..29 {
+            assert!(!rescue.frozen());
+            let next = rescue.advance(0, 0, REFERENCE_DT);
+            assert!(next > 0.0 && next < last);
+            last = next;
+        }
+        assert!(rescue.frozen());
+        assert_eq!(rescue.advance(409, 21, REFERENCE_DT), 0.0);
+        room.children[0].children.push(entity());
+        assert!(BridgeRescue::load(&room, 300, -60).is_none());
+    }
 }

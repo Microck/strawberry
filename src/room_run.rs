@@ -7,7 +7,7 @@ use crate::{
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
     room_collision::{coord, BridgeSimulation, RoomCollision},
-    story::{self, Encounter, ScriptedWalk, WalkTarget},
+    story::{self, BridgeRescue, Encounter, ScriptedWalk, WalkTarget},
     terrain::TerrainError,
     vertical::{JumpInput, NormalVertical},
 };
@@ -172,6 +172,7 @@ pub struct RoomRun {
     recovery: Recovery,
     grip: GripState,
     encounter: Option<Encounter>,
+    bridge_rescue: Option<BridgeRescue>,
     story_active: bool,
     story_walk: Option<ScriptedWalk>,
     story_next_move: u8,
@@ -242,6 +243,7 @@ impl RoomRun {
             recovery: Recovery::Active,
             grip: GripState::default(),
             encounter: Encounter::load(room, bounds.left, bounds.top),
+            bridge_rescue: BridgeRescue::load(room, bounds.left, bounds.top),
             story_active: false,
             story_walk: None,
             story_next_move: 0,
@@ -524,12 +526,55 @@ impl RoomRun {
         self.advance_lifecycle(map, input, grip, Self::step_with_grip)
     }
 
+    /// Optional prologue preview. Detect the authored bird and bring the
+    /// ordinary actor step to a stop before the unimplemented dash lesson.
+    /// The returned time is also the time to use for bridge tile updates.
+    pub fn step_prologue_bridge(
+        &mut self,
+        map: &Map<'_>,
+        input: RoomInput,
+        grip: GripInput,
+    ) -> Result<(RoomTick, LifecycleEvent, f32), TerrainError> {
+        let dt = match (&mut self.bridge_rescue, self.recovery) {
+            (Some(rescue), Recovery::Active) => rescue.advance(
+                self.actor.horizontal.position(),
+                self.actor.vertical.axis.position(),
+                REFERENCE_DT,
+            ),
+            _ => REFERENCE_DT,
+        };
+        if dt == 0.0 {
+            return Ok((
+                RoomTick {
+                    motion: LocomotionTick {
+                        before_move_grounded: false,
+                        jumped: false,
+                        blocked_x: false,
+                        blocked_y: false,
+                    },
+                    left_bounds: false,
+                    side_exit: None,
+                },
+                LifecycleEvent::Active,
+                dt,
+            ));
+        }
+        let (row, phase) = self.advance_lifecycle(map, input, grip, |room, input, grip| {
+            room.step_with_grip_dt(input, grip, dt)
+        })?;
+        Ok((row, phase, dt))
+    }
+
+    pub fn bridge_rescue_frozen(&self) -> bool {
+        self.bridge_rescue.is_some_and(BridgeRescue::frozen)
+    }
+
     fn advance_lifecycle(
         &mut self,
         map: &Map<'_>,
         input: RoomInput,
         grip: GripInput,
-        move_actor: fn(&mut Self, RoomInput, GripInput) -> Option<RoomTick>,
+        move_actor: impl FnOnce(&mut Self, RoomInput, GripInput) -> Option<RoomTick>,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
         let event = match self.recovery {
             Recovery::Active => {
@@ -649,6 +694,15 @@ impl RoomRun {
     /// Drive ordinary movement and stationary-wall grip. Dynamic surfaces,
     /// jump/dash from a grip, and special regrabs are not supported.
     pub fn step_with_grip(&mut self, input: RoomInput, grip_input: GripInput) -> Option<RoomTick> {
+        self.step_with_grip_dt(input, grip_input, REFERENCE_DT)
+    }
+
+    fn step_with_grip_dt(
+        &mut self,
+        input: RoomInput,
+        grip_input: GripInput,
+        dt: f32,
+    ) -> Option<RoomTick> {
         if self.ended || !self.in_bounds() {
             return None;
         }
@@ -676,7 +730,7 @@ impl RoomRun {
             if rising {
                 0.08
             } else if input.jump_held {
-                (remaining - REFERENCE_DT).max(0.0)
+                (remaining - dt).max(0.0)
             } else {
                 0.0
             }
@@ -686,7 +740,7 @@ impl RoomRun {
             held: input.jump_held,
         };
         if grip.was_sliding {
-            grip.slide_remaining = (grip.slide_remaining - REFERENCE_DT).max(0.0);
+            grip.slide_remaining = (grip.slide_remaining - dt).max(0.0);
             grip.was_sliding = false;
         }
         if grounded {
@@ -718,7 +772,7 @@ impl RoomRun {
                 && ((has_wall
                     && !ceiling
                     && grip_input.motion == ClimbMotion::Up
-                    && climbing.lockout() - REFERENCE_DT <= 0.0
+                    && climbing.lockout() - dt <= 0.0
                     && slips_if_idle)
                     || (!has_wall && climbing.speed < 0.0));
             if can_hop || !has_wall || !grip_input.held || jump.pressed {
@@ -732,8 +786,7 @@ impl RoomRun {
                         actor.horizontal_speed = 100.0 * side as f32;
                     }
                 }
-                (tick.blocked_x, tick.blocked_y) =
-                    actor.integrate_velocity(REFERENCE_DT, blocked)?;
+                (tick.blocked_x, tick.blocked_y) = actor.integrate_velocity(dt, blocked)?;
             } else {
                 let contact = ClimbContact {
                     grounded,
@@ -741,7 +794,7 @@ impl RoomRun {
                     slips_if_idle,
                     wall_below: solid(wall_x, y.checked_add(1)?),
                 };
-                let result = climbing.step(grip_input.motion, contact, REFERENCE_DT, |ny| {
+                let result = climbing.step(grip_input.motion, contact, dt, |ny| {
                     let probe = if ny < y {
                         CollisionProbe::Up
                     } else {
@@ -763,7 +816,7 @@ impl RoomRun {
                 grip.hop_wait = 0;
             }
             let forced = grip.forced_move > 0.0;
-            grip.forced_move = (grip.forced_move - REFERENCE_DT).max(0.0);
+            grip.forced_move = (grip.forced_move - dt).max(0.0);
             let direction = if forced {
                 grip.forced_direction
             } else {
@@ -792,8 +845,7 @@ impl RoomRun {
                     AttachedClimb::begin(actor.vertical.axis, actor.vertical.speed, grip.stamina)?;
                 actor.vertical.start_grip(climbing.speed);
                 actor.horizontal_speed = 0.0;
-                (tick.blocked_x, tick.blocked_y) =
-                    actor.integrate_velocity(REFERENCE_DT, blocked)?;
+                (tick.blocked_x, tick.blocked_y) = actor.integrate_velocity(dt, blocked)?;
                 climbing.axis = actor.vertical.axis;
                 climbing.speed = actor.vertical.speed;
                 grip.current = Some(climbing);
@@ -836,7 +888,7 @@ impl RoomRun {
                 let wall_jump = (jump.pressed
                     && !grip_input.held
                     && !grip.crouched
-                    && !actor.vertical.can_ground_jump(grounded, REFERENCE_DT))
+                    && !actor.vertical.can_ground_jump(grounded, dt))
                 .then(|| {
                     [1_i32, -1].into_iter().find(|&side| {
                         let shift = i64::from(x) + i64::from(side * 2);
@@ -858,11 +910,10 @@ impl RoomRun {
                         grip.forced_direction = away;
                     }
                     actor.horizontal_speed = -130.0 * side as f32;
-                    actor.vertical.update_fall_cap(down, REFERENCE_DT);
+                    actor.vertical.update_fall_cap(down, dt);
                     actor.vertical.start_wall_jump();
                     tick.jumped = true;
-                    (tick.blocked_x, tick.blocked_y) =
-                        actor.integrate_velocity(REFERENCE_DT, blocked)?;
+                    (tick.blocked_x, tick.blocked_y) = actor.integrate_velocity(dt, blocked)?;
                 } else {
                     tick = actor.step_with_posture(
                         direction,
@@ -872,7 +923,7 @@ impl RoomRun {
                             crouched: grip.crouched,
                             slide_cap,
                         },
-                        REFERENCE_DT,
+                        dt,
                         posture_collision,
                     )?;
                 }
