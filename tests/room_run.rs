@@ -1106,3 +1106,142 @@ fn permanent_dash_block_ids_must_exist_and_be_unique_in_each_room() {
     entities[0].attributes.retain(|(key, _)| *key != "id");
     assert!(run.enable_dash_blocks(&m).is_err());
 }
+
+fn dash_refill_room() -> Map<'static> {
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[1].1 = Value::Short(-96);
+    level.attributes[3].1 = Value::Short(384);
+    level.attributes[4].1 = Value::Short(768);
+    level.children.clear();
+    level.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![
+            Node {
+                name: "refill",
+                attributes: vec![("x", Value::Byte(54)), ("y", Value::Byte(112))],
+                children: vec![],
+            },
+            Node {
+                name: "refill",
+                attributes: vec![
+                    ("x", Value::Byte(54)),
+                    ("y", Value::Byte(112)),
+                    ("oneUse", Value::Bool(true)),
+                ],
+                children: vec![],
+            },
+            Node {
+                name: "refill",
+                attributes: vec![
+                    ("x", Value::Byte(54)),
+                    ("y", Value::Byte(112)),
+                    ("twoDash", Value::Bool(true)),
+                ],
+                children: vec![],
+            },
+        ],
+    });
+    m
+}
+
+#[test]
+fn dash_refill_stays_at_full_charge_and_funds_a_second_air_dash() {
+    use strawberry_parity::room_run::GripInput;
+
+    let m = dash_refill_room();
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-52, 120)).unwrap();
+    run.enable_ordinary_dash();
+    run.enable_dash_refills(&m).unwrap();
+    assert_eq!(
+        run.dash_refill_markers().collect::<Vec<_>>(),
+        [[-47, 115, -37, 125]]
+    );
+    run.step_with_dash_lifecycle(
+        &m,
+        RoomInput::from_code(b'0').unwrap(),
+        GripInput::default(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(run.dash_refill_markers().count(), 1);
+    let right = RoomInput::from_code(b'2').unwrap();
+    for frame in 0..15 {
+        let (r, _) = run
+            .step_with_dash_lifecycle(&m, right, GripInput::default(), frame == 0)
+            .unwrap();
+        assert!(!r.motion.before_move_grounded);
+        assert_eq!(run.dash_refill_markers().count(), 0);
+    }
+    run.step_with_dash_lifecycle(&m, right, GripInput::default(), true)
+        .unwrap();
+    assert_eq!(run.actor.horizontal_speed, 0.0);
+    for _ in 0..4 {
+        run.step_with_dash_lifecycle(&m, right, GripInput::default(), false)
+            .unwrap();
+    }
+    assert_eq!(run.actor.horizontal_speed, 240.0);
+}
+
+#[test]
+fn repeatable_dash_refill_clock_pauses_during_dash_freeze() {
+    use strawberry_parity::room_run::GripInput;
+    let m = dash_refill_room();
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-52, 120)).unwrap();
+    run.enable_ordinary_dash();
+    run.enable_dash_refills(&m).unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    for age in 0..=152 {
+        run.step_with_dash_lifecycle(
+            &m,
+            if age <= 14 { right } else { idle },
+            GripInput::default(),
+            age == 0,
+        )
+        .unwrap();
+        assert_eq!(
+            run.dash_refill_markers().count(),
+            usize::from(age == 152),
+            "age {age}"
+        );
+    }
+}
+
+#[test]
+fn a_midburst_pickup_adds_one_freeze_at_strict_contact() {
+    use strawberry_parity::room_run::GripInput;
+    let m = dash_refill_room();
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-54, 120)).unwrap();
+    run.enable_ordinary_dash();
+    run.enable_dash_refills(&m).unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    for age in 0..=156 {
+        run.step_with_dash_lifecycle(
+            &m,
+            if age <= 18 { right } else { idle },
+            GripInput::default(),
+            age == 0,
+        )
+        .unwrap();
+        assert_eq!(
+            run.dash_refill_markers().count(),
+            usize::from(age < 4 || age == 156),
+            "age {age}"
+        );
+        if age <= 8 {
+            assert_eq!(
+                run.actor.horizontal.position(),
+                if age < 4 {
+                    -54
+                } else if age < 8 {
+                    -50
+                } else {
+                    -46
+                }
+            );
+        }
+    }
+}

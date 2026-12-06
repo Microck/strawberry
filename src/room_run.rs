@@ -10,6 +10,7 @@ use crate::{
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion, NormalPosture},
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
+    refill::DashRefill,
     room_collision::{coord, BridgeSimulation, DashBlock, RoomCollision, SolidRect},
     spikes::SpikeField,
     spring::FloorSpring,
@@ -220,6 +221,8 @@ pub struct RoomRun {
     up_handoff: Option<UpHandoff>,
     automatic_jump: bool,
     floor_springs: Option<Vec<FloorSpring>>,
+    dash_refills: Option<Vec<DashRefill>>,
+    refill_freeze: u8,
     zip_movers: Option<Vec<ZipMotor>>,
     zip_lift: ZipLift,
     story_active: bool,
@@ -374,6 +377,8 @@ impl RoomRun {
             up_handoff: None,
             automatic_jump: false,
             floor_springs: None,
+            dash_refills: None,
+            refill_freeze: 0,
             zip_movers: None,
             zip_lift: ZipLift::default(),
             story_active: false,
@@ -644,6 +649,46 @@ impl RoomRun {
 
     pub fn spike_respawn_point(&self) -> Option<[i32; 2]> {
         self.spike_checkpoint.as_ref().map(|p| p.spawn)
+    }
+
+    pub fn enable_dash_refills(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        let level = map
+            .root
+            .children
+            .iter()
+            .filter(|n| n.name == "levels")
+            .flat_map(|n| &n.children)
+            .find(|n| room_name(n) == Ok(self.name.as_str()))
+            .ok_or(TerrainError("missing dash refill room"))?;
+        self.dash_refills = Some(DashRefill::load_pickups(level)?);
+        Ok(())
+    }
+
+    pub fn dash_refill_markers(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        self.dash_refills
+            .iter()
+            .flatten()
+            .filter_map(|p| p.marker())
+    }
+
+    fn advance_dash_refills(&mut self) {
+        let (Some(control), Some(pickups)) = (&mut self.ordinary_dash, &mut self.dash_refills)
+        else {
+            return;
+        };
+        for pickup in pickups {
+            if !control.charged && pickup.touch(self.actor, self.grip.crouched) {
+                pickup.take();
+                control.charged = true;
+                self.grip.stamina = 110.0;
+                // A pickup on the dash-press frame shares that dash's freeze.
+                // A later pickup stops the world for three raw updates on its own.
+                if !control.active.is_some_and(|d| d.freezes_world_next()) {
+                    self.refill_freeze = 3;
+                }
+            }
+            pickup.advance();
+        }
     }
 
     pub fn enable_floor_springs(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
@@ -938,8 +983,16 @@ impl RoomRun {
         move_actor: impl FnOnce(&mut Self, RoomInput, GripInput) -> Option<RoomTick>,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
         let event = match self.recovery {
+            Recovery::Active if self.refill_freeze > 0 => {
+                self.refill_freeze -= 1;
+                LifecycleEvent::Active
+            }
             Recovery::Active => {
                 let handing_off = self.up_handoff.is_some();
+                let dash_frozen = self
+                    .ordinary_dash
+                    .and_then(|c| c.active)
+                    .is_some_and(|d| d.freezes_world_next());
                 self.zip_lift.age();
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
@@ -979,6 +1032,9 @@ impl RoomRun {
                 }
                 if !handing_off && !row.left_bounds && row.side_exit.is_none() {
                     self.bounce_from_floor_spring()?;
+                    if !dash_frozen {
+                        self.advance_dash_refills();
+                    }
                 }
                 return Ok((row, LifecycleEvent::Active));
             }
@@ -1008,6 +1064,9 @@ impl RoomRun {
                     fresh.enable_crumble_blocks(map)?;
                 }
                 fresh.restore_dash_blocks_from(self, map)?;
+                if self.dash_refills.is_some() {
+                    fresh.enable_dash_refills(map)?;
+                }
                 if self.lifecycle_enabled {
                     fresh.enable_fall_lifecycle(map);
                 }
@@ -1716,6 +1775,9 @@ impl RoomRun {
         actor.vertical.finish_side_transition(y);
         let mut next = Self::load(map, name, actor)?;
         next.restore_dash_blocks_from(self, map)?;
+        if self.dash_refills.is_some() {
+            next.enable_dash_refills(map)?;
+        }
         let local_y = y
             .checked_sub(bounds.top)
             .ok_or(TerrainError("invalid transition Y"))?;
@@ -1791,6 +1853,9 @@ impl RoomRun {
         landing.vertical.axis = PixelAxis::new(target_y);
         let mut next = Self::load(map, name, landing)?;
         next.restore_dash_blocks_from(self, map)?;
+        if self.dash_refills.is_some() {
+            next.enable_dash_refills(map)?;
+        }
         let to_x = x.checked_sub(bounds.left).ok_or(INVALID)?;
         let from_x = x.checked_sub(self.bounds.left).ok_or(INVALID)?;
         for step in target_y..=y {

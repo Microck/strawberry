@@ -159,3 +159,21 @@ across all 824 room records. Both Linux SDL commands also broke the
 authored block in Forsaken City's sixth preview room from a direct start
 and restored it on a fresh reset. Neither check establishes original-game
 break persistence or route parity.
+
+## Repeatable single-dash crystals
+
+The City preview restores a spent dash when the actor touches a repeatable
+single-dash crystal. Its cyan marker disappears, a short world freeze begins,
+and it returns after 150 simulated updates, counting the pickup update.
+A pickup on the dash-press frame shares the dash freeze. A pickup reached
+during the burst adds its own three raw frozen updates. A full dash charge
+does not consume the crystal. The current slice does not handle low-stamina
+pickup at full charge, one-use and two-dash variants, or original effects.
+
+Two native Linux CelesteTAS runs used the authored crystal in the seventh
+City preview room. One picked it up on the dash press; the other started at
+the exact horizontal boundary and picked it up four raw updates later.
+The Rust preview matched all 370 crystal-availability samples, including the
+return 152 raw updates after each pickup. Both original starts restored one
+dash before the next ground contact. This comparison does not establish
+later wall-grab or full-route motion parity.

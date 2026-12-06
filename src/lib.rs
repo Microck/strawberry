@@ -284,6 +284,7 @@ pub mod climb;
 pub mod dialogue;
 pub mod font;
 pub mod locomotion;
+mod refill;
 pub mod room_collision;
 pub mod room_run;
 mod story;
