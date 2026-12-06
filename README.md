@@ -14,6 +14,8 @@ and [room replays](docs/room-replay.md) for what works and what is missing.
 One tile per Rust function. Green means tested in a documented scope, not full parity.
 [27/27 maps decoded](docs/map-import.md) · [0/27 verified end to end](docs/parity.md)
 
+**Port clock:** Started 6 Dec 2026 at 02:16:41 UTC. Stops when the [full port is verified](docs/parity.md).
+
 <!-- Refresh after scoped progress changes: python3 scripts/render_progress.py -->
 
 ## Run the checks
