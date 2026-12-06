@@ -277,6 +277,11 @@ impl RoomRun {
         self.story_active
     }
 
+    /// Whether a delivered movement cue still owns the player.
+    pub fn story_walking(&self) -> bool {
+        self.story_walk.is_some()
+    }
+
     /// Deliver the next movement cue while the scene is active.
     /// Cue timing and dialogue rendering are outside this method.
     pub fn story_walk_cue(&mut self, cue: u8) -> bool {

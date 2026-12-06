@@ -21,6 +21,9 @@ use strawberry_parity::{
 #[path = "sdl_terrain.rs"]
 mod terrain_preview;
 use terrain_preview::{RoomPicture, TerrainArt};
+#[path = "sdl_dialogue.rs"]
+mod dialogue_preview;
+use dialogue_preview::{DialogueAssets, DialogueScene};
 
 const WIDTH: i32 = 320;
 const HEIGHT: i32 = 180;
@@ -42,6 +45,7 @@ const EVENT_KEY_DOWN: u32 = 0x300;
 const EVENT_KEY_UP: u32 = 0x301;
 const FOCUS_LOST: u8 = 13;
 const SCAN_R: i32 = 21;
+const SCAN_RETURN: i32 = 40;
 const SCAN_ESCAPE: i32 = 41;
 const SCAN_SPACE: i32 = 44;
 const SCAN_RIGHT: i32 = 79;
@@ -53,6 +57,7 @@ const SCAN_RIGHT_SHIFT: i32 = 229;
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Rect {
     x: c_int,
     y: c_int,
@@ -105,6 +110,7 @@ extern "C" {
         pixels: *const c_void,
         pitch: c_int,
     ) -> c_int;
+    fn SDL_SetTextureColorMod(texture: *mut c_void, r: u8, g: u8, b: u8) -> c_int;
     fn SDL_SetTextureBlendMode(texture: *mut c_void, mode: c_int) -> c_int;
     fn SDL_RenderCopyEx(
         renderer: *mut c_void,
@@ -181,6 +187,21 @@ fn frame_offset(sprite: Sprite, left: bool) -> [i32; 2] {
 }
 
 impl FrameTexture<'_> {
+    fn draw_region(&self, src: &Rect, dest: &Rect, (r, g, b): (u8, u8, u8)) -> Result<(), String> {
+        check(unsafe { SDL_SetTextureColorMod(self.handle.as_ptr(), r, g, b) })?;
+        check(unsafe {
+            SDL_RenderCopyEx(
+                self.renderer.0.as_ptr(),
+                self.handle.as_ptr(),
+                src,
+                dest,
+                0.0,
+                std::ptr::null(),
+                0,
+            )
+        })
+    }
+
     fn draw(&self, x: i32, y: i32, left: bool) -> Result<(), String> {
         let [dx, dy] = frame_offset(self.sprite, left);
         let dest = Rect {
@@ -279,10 +300,14 @@ struct GameplayAssets<'a> {
 
 impl<'a> GameplayAssets<'a> {
     fn open(dir: &'a Path) -> Result<Self, String> {
+        Self::open_named(dir, "Gameplay")
+    }
+
+    fn open_named(dir: &'a Path, name: &str) -> Result<Self, String> {
         let meta = super::read_limit(
-            &dir.join("Gameplay.meta"),
+            &dir.join(format!("{name}.meta")),
             4 * 1024 * 1024,
-            "gameplay atlas metadata",
+            "atlas metadata",
         )?;
         let atlas = Atlas::decode(&meta).map_err(|e| e.to_string())?;
         Ok(Self {
@@ -453,7 +478,6 @@ impl Renderer {
                 self.fill(x.saturating_sub(4), y.saturating_sub(height), 8, height)?;
             }
         }
-        unsafe { SDL_RenderPresent(self.0.as_ptr()) };
         Ok(())
     }
 }
@@ -467,9 +491,16 @@ struct Keys {
     down: bool,
     left_shift: bool,
     right_shift: bool,
+    confirm: bool,
+    confirm_edge: bool,
 }
 
 impl Keys {
+    fn set_confirm(&mut self, held: bool, repeat: bool) {
+        self.confirm_edge |= held && !self.confirm && !repeat;
+        self.confirm = held;
+    }
+
     fn input(&self) -> RoomInput {
         let direction = match (self.left, self.right) {
             (true, false) => Direction::Left,
@@ -517,13 +548,18 @@ pub fn play(
     map: &Map<'_>,
     atlas_dir: Option<&Path>,
     graphics_dir: Option<&Path>,
+    story_content: Option<&Path>,
     mut background: impl FnMut(&str) -> Result<RoomTiles, String>,
     mut load: impl FnMut() -> Result<RoomRun, String>,
     mut follow: impl FnMut(&RoomRun, SideExit) -> Result<Option<RoomRun>, String>,
 ) -> Result<(), String> {
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
-    let title = c"Strawberry debug | Arrows, Space, Shift grab, R reset, Esc quit";
+    let title = if story_content.is_some() {
+        c"Strawberry debug | Arrows, Space, Shift grab, Enter dialogue, R reset, Esc quit"
+    } else {
+        c"Strawberry debug | Arrows, Space, Shift grab, R reset, Esc quit"
+    };
     let window = Window(
         NonNull::new(unsafe {
             SDL_CreateWindow(
@@ -542,6 +578,10 @@ pub fn play(
             .ok_or_else(sdl_error)?,
     );
     check(unsafe { SDL_RenderSetLogicalSize(renderer.0.as_ptr(), WIDTH, HEIGHT) })?;
+    let dialogue = story_content
+        .map(|dir| DialogueAssets::load(&renderer, dir))
+        .transpose()?;
+    let mut scene = dialogue.as_ref().map(DialogueScene::new);
     let graphics_atlas = graphics_dir.map(|dir| dir.join("Atlases"));
     let rules = graphics_dir.map(TerrainArt::rules).transpose()?;
     let (frames, art) = if let Some(dir) = atlas_dir.or(graphics_atlas.as_deref()) {
@@ -575,6 +615,7 @@ pub fn play(
         &animation,
         player_visible,
     )?;
+    unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     loop {
         let mut event = Event { pad: [0; 7] };
         while unsafe { SDL_PollEvent(&mut event) } == 1 {
@@ -592,6 +633,7 @@ pub fn play(
                         SCAN_LEFT => keys.left = held,
                         SCAN_RIGHT => keys.right = held,
                         SCAN_SPACE => keys.jump = held,
+                        SCAN_RETURN => keys.set_confirm(held, bytes[13] != 0),
                         SCAN_UP => keys.up = held,
                         SCAN_DOWN => keys.down = held,
                         SCAN_LEFT_SHIFT => keys.left_shift = held,
@@ -603,6 +645,7 @@ pub fn play(
                             ended = false;
                             player_visible = true;
                             shake = ShakeRng::default();
+                            scene = dialogue.as_ref().map(DialogueScene::new);
                             next = Instant::now();
                             unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
                         }
@@ -614,6 +657,7 @@ pub fn play(
         }
         let now = Instant::now();
         if now >= next {
+            let confirm = std::mem::take(&mut keys.confirm_edge);
             if !ended {
                 let input = keys.input();
                 let (row, phase) = if room.has_fall_lifecycle() {
@@ -628,6 +672,12 @@ pub fn play(
                         shake.sample(min, max)
                     });
                     step
+                } else if let Some(scene) = &mut scene {
+                    let row = room
+                        .step_with_story(input, keys.grip())
+                        .ok_or("invalid story room motion")?;
+                    scene.advance(&mut room, confirm)?;
+                    (row, LifecycleEvent::Active)
                 } else {
                     (
                         room.step_with_grip(input, keys.grip())
@@ -690,6 +740,10 @@ pub fn play(
                 &animation,
                 player_visible,
             )?;
+            if let (Some(dialogue), Some(scene)) = (&dialogue, &scene) {
+                dialogue.draw(scene)?;
+            }
+            unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
             next = next.checked_add(FRAME).unwrap_or(now);
             if now.saturating_duration_since(next) > FRAME * 4 {
                 next = now + FRAME;
@@ -704,6 +758,21 @@ pub fn play(
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn confirm_accepts_short_taps_and_ignores_repeat() {
+        let mut keys = Keys::default();
+        keys.set_confirm(true, false);
+        keys.set_confirm(false, false);
+        assert!(std::mem::take(&mut keys.confirm_edge));
+        keys.set_confirm(true, true);
+        assert!(!keys.confirm_edge);
+        keys.set_confirm(false, false);
+        keys.set_confirm(true, false);
+        assert!(std::mem::take(&mut keys.confirm_edge));
+        keys.set_confirm(true, true);
+        assert!(!keys.confirm_edge);
+    }
 
     #[test]
     fn preview_shake_samples_are_repeatable_and_bounded() {

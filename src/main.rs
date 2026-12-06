@@ -305,6 +305,9 @@ fn replay_room(
 mod sdl_frontend;
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>] [--story-content <content-dir>]";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn play_room(
     args: impl Iterator<Item = std::ffi::OsString>,
     follow: bool,
@@ -313,18 +316,29 @@ fn play_room(
         locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
         vertical::NormalVertical,
     };
-    let args: Vec<_> = args.take(7).collect();
-    let (atlas, graphics) = match args.as_slice() {
-        [_, _, _, _] => (None, None),
-        [_, _, _, _, flag, path] if flag == "--atlas-dir" => (Some(Path::new(path)), None),
-        [_, _, _, _, flag, path] if flag == "--graphics-dir" => (None, Some(Path::new(path))),
-        _ => {
-            let mode = if follow { "play-route" } else { "play-room" };
-            return Err(format!(
-                "usage: strawberry-parity {mode} <map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>]"
-            ));
-        }
+    let args: Vec<_> = args.take(9).collect();
+    let usage = || {
+        let mode = if follow { "play-route" } else { "play-room" };
+        format!("usage: strawberry-parity {mode} {PLAY_USAGE}")
     };
+    let mut options = args.get(4..).ok_or_else(usage)?.chunks_exact(2);
+    let (mut atlas, mut graphics, mut story) = (None, None, None);
+    if !options.remainder().is_empty() {
+        return Err(usage());
+    }
+    for pair in &mut options {
+        let [flag, path] = pair else { unreachable!() };
+        match flag.to_str() {
+            Some("--atlas-dir") if atlas.is_none() && graphics.is_none() => {
+                atlas = Some(Path::new(path))
+            }
+            Some("--graphics-dir") if atlas.is_none() && graphics.is_none() => {
+                graphics = Some(Path::new(path))
+            }
+            Some("--story-content") if story.is_none() => story = Some(Path::new(path)),
+            _ => return Err(usage()),
+        }
+    }
     let bytes = read_limit(
         Path::new(&args[0]),
         strawberry_parity::map::MAX_MAP_BYTES,
@@ -347,6 +361,7 @@ fn play_room(
         &map,
         atlas,
         graphics,
+        story,
         |name| {
             let level = map
                 .root
@@ -412,8 +427,8 @@ fn run() -> Result<ExitCode, String> {
             );
             #[cfg(all(feature = "sdl2", target_os = "linux"))]
             {
-                println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>]");
-                println!("usage: strawberry-parity play-route <map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>]");
+                println!("usage: strawberry-parity play-room {PLAY_USAGE}");
+                println!("usage: strawberry-parity play-route {PLAY_USAGE}");
             }
             return Ok(ExitCode::SUCCESS);
         }
