@@ -7,7 +7,7 @@ use crate::{
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
     room_collision::{coord, BridgeSimulation, RoomCollision},
-    story::{self, BridgeRescue, Encounter, ScriptedWalk, WalkTarget},
+    story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
     terrain::TerrainError,
     vertical::{JumpInput, NormalVertical},
 };
@@ -173,6 +173,7 @@ pub struct RoomRun {
     grip: GripState,
     encounter: Option<Encounter>,
     bridge_rescue: Option<BridgeRescue>,
+    bridge_dash: Option<BridgeTutorialDash>,
     story_active: bool,
     story_walk: Option<ScriptedWalk>,
     story_next_move: u8,
@@ -244,6 +245,7 @@ impl RoomRun {
             grip: GripState::default(),
             encounter: Encounter::load(room, bounds.left, bounds.top),
             bridge_rescue: BridgeRescue::load(room, bounds.left, bounds.top),
+            bridge_dash: None,
             story_active: false,
             story_walk: None,
             story_next_move: 0,
@@ -567,6 +569,57 @@ impl RoomRun {
 
     pub fn bridge_rescue_frozen(&self) -> bool {
         self.bridge_rescue.is_some_and(BridgeRescue::frozen)
+    }
+
+    /// Accept the fixed-direction prologue lesson after the rescue, not a
+    /// general dash command. The UI owns the raw-clock prompt and binding.
+    pub fn start_bridge_tutorial_dash(&mut self) -> bool {
+        if !self.bridge_rescue_frozen() || self.bridge_dash.is_some() {
+            return false;
+        }
+        self.actor.horizontal_speed = 0.0;
+        self.actor.vertical.speed = 0.0;
+        self.grip.facing = 1;
+        self.grip.crouched = false;
+        self.bridge_dash = Some(BridgeTutorialDash::default());
+        true
+    }
+
+    /// Drive the regular open-air ending route without the ledge-climb
+    /// alternative. Returns true once the player is still on the ground.
+    pub fn step_bridge_tutorial_dash(&mut self) -> Result<bool, TerrainError> {
+        const BAD: TerrainError = TerrainError("unsupported prologue dash movement");
+        let mut dash = self.bridge_dash.ok_or(BAD)?;
+        if dash == BridgeTutorialDash::Landed {
+            return Ok(true);
+        }
+        let mut actor = self.actor;
+        let blocked = |probe, x: i32, y: i32| {
+            let (Some(x), Some(y)) = (
+                x.checked_sub(self.bounds.left),
+                y.checked_sub(self.bounds.top),
+            ) else {
+                return true;
+            };
+            self.collision.blocks_standing(probe, x, y)
+        };
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocked(CollisionProbe::Ground, actor.horizontal.position(), y))
+            .ok_or(BAD)?;
+        dash.advance(&mut actor, grounded, REFERENCE_DT);
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocked).ok_or(BAD)?;
+        if blocked_x
+            || blocked_y && matches!(dash, BridgeTutorialDash::Burst(_))
+            || !self
+                .bounds
+                .contains(actor.horizontal.position(), actor.vertical.axis.position())
+        {
+            return Err(BAD);
+        }
+        self.actor = actor;
+        self.bridge_dash = Some(dash);
+        Ok(dash == BridgeTutorialDash::Landed)
     }
 
     fn advance_lifecycle(
