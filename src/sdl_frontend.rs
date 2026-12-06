@@ -45,6 +45,7 @@ const EVENT_KEY_DOWN: u32 = 0x300;
 const EVENT_KEY_UP: u32 = 0x301;
 const FOCUS_LOST: u8 = 13;
 const SCAN_R: i32 = 21;
+const SCAN_X: i32 = 27;
 const SCAN_RETURN: i32 = 40;
 const SCAN_ESCAPE: i32 = 41;
 const SCAN_SPACE: i32 = 44;
@@ -55,6 +56,9 @@ const SCAN_UP: i32 = 82;
 const SCAN_LEFT_SHIFT: i32 = 225;
 const SCAN_RIGHT_SHIFT: i32 = 229;
 const FRAME: Duration = Duration::from_nanos(16_666_667);
+// Native prologue captures accepted the edge at this update and rejected
+// the same Up + Right + Dash input one update earlier.
+const DASH_PROMPT_TICKS: u16 = 339;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -507,12 +511,19 @@ struct Keys {
     right_shift: bool,
     confirm: bool,
     confirm_edge: bool,
+    dash: bool,
+    dash_edge: bool,
 }
 
 impl Keys {
     fn set_confirm(&mut self, held: bool, repeat: bool) {
         self.confirm_edge |= held && !self.confirm && !repeat;
         self.confirm = held;
+    }
+
+    fn set_dash(&mut self, held: bool, repeat: bool) {
+        self.dash_edge |= held && !self.dash && !repeat;
+        self.dash = held;
     }
 
     fn input(&self) -> RoomInput {
@@ -620,6 +631,8 @@ pub fn play(
     let mut keys = Keys::default();
     let mut ended = false;
     let mut player_visible = true;
+    let mut dash_wait = 0u16;
+    let mut dash_active = false;
     let mut shake = ShakeRng::default();
     let mut next = Instant::now();
     renderer.draw(
@@ -648,6 +661,7 @@ pub fn play(
                         SCAN_RIGHT => keys.right = held,
                         SCAN_SPACE => keys.jump = held,
                         SCAN_RETURN => keys.set_confirm(held, bytes[13] != 0),
+                        SCAN_X => keys.set_dash(held, bytes[13] != 0),
                         SCAN_UP => keys.up = held,
                         SCAN_DOWN => keys.down = held,
                         SCAN_LEFT_SHIFT => keys.left_shift = held,
@@ -658,6 +672,8 @@ pub fn play(
                             animation = Animation::default();
                             ended = false;
                             player_visible = true;
+                            dash_wait = 0;
+                            dash_active = false;
                             shake = ShakeRng::default();
                             scene = dialogue.as_ref().map(DialogueScene::new);
                             next = Instant::now();
@@ -672,8 +688,56 @@ pub fn play(
         let now = Instant::now();
         if now >= next {
             let confirm = std::mem::take(&mut keys.confirm_edge);
-            if !ended {
-                let input = keys.input();
+            let dash_edge = std::mem::take(&mut keys.dash_edge);
+            let input = keys.input();
+            if !ended && dash_active {
+                let landed = room
+                    .step_bridge_tutorial_dash()
+                    .map_err(|e| e.to_string())?;
+                room.advance_bridge_world(true, REFERENCE_DT, |min, max| shake.sample(min, max));
+                animation.update(
+                    Direction::Right,
+                    landed,
+                    room.actor.horizontal_speed,
+                    room.actor.vertical.speed,
+                );
+                if landed {
+                    ended = true;
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Dash lesson landed, R reset".as_ptr(),
+                        );
+                    }
+                }
+            } else if !ended && scene.is_some() && room.bridge_rescue_frozen() {
+                dash_wait = dash_wait.saturating_add(1);
+                if dash_wait == DASH_PROMPT_TICKS {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Hold Up + Right, then press X to dash".as_ptr(),
+                        );
+                    }
+                }
+                if dash_wait >= DASH_PROMPT_TICKS
+                    && dash_edge
+                    && keys.up
+                    && !keys.down
+                    && input.direction == Direction::Right
+                {
+                    if !room.start_bridge_tutorial_dash() {
+                        return Err("could not start the prologue dash lesson".into());
+                    }
+                    dash_active = true;
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Dash lesson".as_ptr(),
+                        );
+                    }
+                }
+            } else if !ended {
                 let (row, phase) = if room.has_fall_lifecycle() {
                     let (row, phase, dt) = if scene.is_some() {
                         room.step_prologue_bridge(map, input, keys.grip())
@@ -743,11 +807,10 @@ pub fn play(
                     }
                 }
                 if scene.is_some() && room.bridge_rescue_frozen() {
-                    ended = true;
                     unsafe {
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
-                            c"Strawberry debug | Bridge rescue reached, dash lesson not yet implemented".as_ptr(),
+                            c"Strawberry debug | Bridge rescue reached".as_ptr(),
                         )
                     };
                 } else if ended {

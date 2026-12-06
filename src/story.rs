@@ -144,6 +144,56 @@ impl BridgeRescue {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum BridgeTutorialDash {
+    #[default]
+    Windup,
+    Burst(f32),
+    Airborne,
+    Grounded,
+    Landed,
+}
+
+impl BridgeTutorialDash {
+    /// Only the open-air up-right burst and unobstructed landing are modeled.
+    /// The authored ledge-climb branch needs separate collision coverage.
+    pub(crate) fn advance(&mut self, actor: &mut NormalLocomotion, grounded: bool, dt: f32) {
+        let diag = std::f32::consts::FRAC_1_SQRT_2;
+        match *self {
+            Self::Windup => {
+                *self = Self::Burst(0.0);
+            }
+            Self::Burst(elapsed) if elapsed < 0.15 => {
+                actor.horizontal_speed = 240.0 * diag;
+                actor.vertical.speed = -240.0 * diag;
+                *self = Self::Burst(elapsed + dt);
+            }
+            Self::Burst(_) => {
+                actor.horizontal_speed = 160.0 * diag;
+                actor.vertical.speed = -160.0 * diag * 0.75;
+                self.glide(actor, grounded, dt);
+            }
+            Self::Airborne | Self::Grounded => self.glide(actor, grounded, dt),
+            Self::Landed => {}
+        }
+    }
+
+    fn glide(&mut self, actor: &mut NormalLocomotion, grounded: bool, dt: f32) {
+        if grounded {
+            actor.vertical.speed = 0.0;
+            actor.horizontal_speed = approach(actor.horizontal_speed, 0.0, 240.0 * dt);
+            *self = if actor.horizontal_speed == 0.0 {
+                Self::Landed
+            } else {
+                Self::Grounded
+            };
+        } else {
+            actor.vertical.speed = approach(actor.vertical.speed, 160.0, 900.0 * dt);
+            *self = Self::Airborne;
+        }
+    }
+}
+
 fn approach(now: f32, target: f32, amount: f32) -> f32 {
     if now < target {
         (now + amount).min(target)
@@ -227,6 +277,40 @@ pub(crate) fn settle(actor: &mut NormalLocomotion, grounded: bool, moving: bool,
 mod tests {
     use super::*;
     use crate::room_run::REFERENCE_DT;
+
+    #[test]
+    fn tutorial_dash_has_one_windup_then_nine_boost_updates() {
+        let mut actor = NormalLocomotion {
+            horizontal: crate::movement::PixelAxis::new(0),
+            horizontal_speed: 0.0,
+            vertical: crate::vertical::NormalVertical::new(
+                crate::movement::PixelAxis::new(40),
+                0.0,
+            ),
+        };
+        let mut dash = BridgeTutorialDash::default();
+        dash.advance(&mut actor, false, REFERENCE_DT);
+        assert_eq!(actor.horizontal_speed, 0.0);
+        for _ in 0..9 {
+            dash.advance(&mut actor, false, REFERENCE_DT);
+            assert_eq!(
+                actor.horizontal_speed,
+                240.0 * std::f32::consts::FRAC_1_SQRT_2
+            );
+            assert_eq!(actor.vertical.speed, -actor.horizontal_speed);
+        }
+        dash.advance(&mut actor, false, REFERENCE_DT);
+        assert_eq!(dash, BridgeTutorialDash::Airborne);
+        assert_eq!(
+            actor.horizontal_speed,
+            160.0 * std::f32::consts::FRAC_1_SQRT_2
+        );
+        for _ in 0..30 {
+            dash.advance(&mut actor, true, REFERENCE_DT);
+        }
+        assert_eq!(dash, BridgeTutorialDash::Landed);
+        assert_eq!((actor.horizontal_speed, actor.vertical.speed), (0.0, 0.0));
+    }
 
     #[test]
     fn bridge_rescue_reads_one_authored_bird_and_uses_strict_edges() {

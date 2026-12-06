@@ -112,16 +112,22 @@ pixel output or the length of skipped effects.
 
 In the prologue bridge room, `--story-content` also enables the authored
 bird's rescue entrance. After the player jumps into the late-bridge
-window, the preview slows the actor and bridge updates to a stop. The
-window title reports the checkpoint. The dash lesson and prologue ending
-are not implemented here.
+window, the preview slows the actor and bridge updates to a stop. When
+prompted, hold Up and Right and press X to dash to the ledge. Early presses
+and presses without both directions do not start the dash. The preview
+stops after the player lands on the ordinary route. The alternative
+climb, the final cutscene, and chapter progression are not implemented.
 
 Two private CelesteTAS crossings reached the original rescue. From their
 captured entrance snapshots, the Rust model matched position, carry,
 velocity and the first frozen update across 50 updates in each run.
-This does not compare the entire bridge crossing or its random stream.
+Three further captures matched 100 snapshots each from the prompted
+up-right dash through landing and the stationary hold. The original
+rejected an edge 338 updates after freezing and accepted one at 339.
+These are bounded checks,
+not a comparison of the whole crossing or its random stream.
 
 Both SDL commands reached the rescue from the authored bridge spawn with
-ordinary keyboard inputs, stayed frozen under held Right, and accepted
-reset and quit. The same input sequence without the option still fell
-and could be reset.
+ordinary keyboard inputs, refused an early press and a right-only press,
+then accepted Up and Right plus X and landed. Reset and quit worked.
+The same route without the option does not enter the rescue.
