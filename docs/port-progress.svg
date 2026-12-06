@@ -1,27 +1,174 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="444" height="138" viewBox="0 0 444 138" role="img" aria-labelledby="title description">
-  <title id="title">Strawberry port progress</title>
-  <desc id="description">Verified: map import. In progress: prologue, movement, graphics, and dialogue. Not started: audio and saves. Tiles are not weighted.</desc>
-  <rect width="444" height="138" rx="8" fill="#0d1117"/>
-  <g font-family="system-ui, sans-serif" fill="#fff" font-size="16" font-weight="600">
-    <rect x="8" y="8" width="140" height="48" rx="4" fill="#17643a"/>
-    <text x="78" y="38" text-anchor="middle">Map import</text>
-    <rect x="152" y="8" width="140" height="48" rx="4" fill="#174b80"/>
-    <text x="222" y="38" text-anchor="middle">Prologue</text>
-    <rect x="296" y="8" width="140" height="48" rx="4" fill="#174b80"/>
-    <text x="366" y="38" text-anchor="middle">Movement</text>
-    <rect x="8" y="60" width="140" height="48" rx="4" fill="#174b80"/>
-    <text x="78" y="90" text-anchor="middle">Graphics</text>
-    <rect x="152" y="60" width="140" height="48" rx="4" fill="#174b80"/>
-    <text x="222" y="90" text-anchor="middle">Dialogue</text>
-    <rect x="296" y="60" width="140" height="48" rx="4" fill="#303844"/>
-    <text x="366" y="90" text-anchor="middle">Audio &amp; saves</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="722" viewBox="0 0 860 722" role="img" aria-labelledby="title description">
+  <title id="title">Strawberry function progress</title>
+  <desc id="description">38 reference-tested, 103 in progress, 5 not assessed. Area represents source lines, not full-game completion.</desc>
+  <defs>
+    <clipPath id="mosaic"><rect x="26" y="34" width="808" height="638" rx="8"/></clipPath>
+    <radialGradient id="checked" cx="48%" cy="44%" r="66%">
+      <stop stop-color="#26bd42"/><stop offset="1" stop-color="#16802d"/>
+    </radialGradient>
+    <radialGradient id="partial" cx="48%" cy="44%" r="66%">
+      <stop stop-color="#4e95e8"/><stop offset="1" stop-color="#285587"/>
+    </radialGradient>
+    <radialGradient id="unassessed" cx="48%" cy="44%" r="66%">
+      <stop stop-color="#3b4454"/><stop offset="1" stop-color="#262e3b"/>
+    </radialGradient>
+  </defs>
+  <rect x=".5" y=".5" width="859" height="721" rx="15" fill="#121824" stroke="#29354a"/>
+  <text x="26" y="23" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Units</text>
+  <text x="834" y="23" text-anchor="end" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Sized by source lines</text>
+  <g clip-path="url(#mosaic)">
+    <rect x="26.000" y="34.000" width="25.884" height="20.746" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::fmt (src/atlas.rs:16) · 3 source lines · In progress</title></rect>
+    <rect x="26.000" y="54.746" width="25.884" height="41.492" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::error (src/atlas.rs:29) · 6 source lines · In progress</title></rect>
+    <rect x="51.884" y="34.000" width="43.140" height="49.790" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::take (src/atlas.rs:36) · 12 source lines · In progress</title></rect>
+    <rect x="51.884" y="83.790" width="43.140" height="12.447" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::byte (src/atlas.rs:49) · 3 source lines · In progress</title></rect>
+    <rect x="95.024" y="34.000" width="25.884" height="20.746" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::short (src/atlas.rs:53) · 3 source lines · In progress</title></rect>
+    <rect x="95.024" y="54.746" width="25.884" height="20.746" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::word (src/atlas.rs:57) · 3 source lines · In progress</title></rect>
+    <rect x="95.024" y="75.492" width="25.884" height="20.746" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::count (src/atlas.rs:61) · 3 source lines · In progress</title></rect>
+    <rect x="120.908" y="34.000" width="43.140" height="62.237" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::string (src/atlas.rs:65) · 15 source lines · In progress</title></rect>
+    <rect x="26.000" y="96.237" width="138.048" height="97.246" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::decode (src/atlas.rs:106) · evidence: docs/atlas-format.md · 75 source lines · Reference-tested</title></rect>
+    <rect x="164.048" y="34.000" width="69.585" height="113.181" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::decode (src/atlas.rs:192) · evidence: docs/atlas-format.md · 44 source lines · Reference-tested</title></rect>
+    <rect x="164.048" y="147.181" width="69.585" height="46.302" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::region (src/atlas.rs:238) · evidence: docs/atlas-format.md · 18 source lines · Reference-tested</title></rect>
+    <rect x="26.000" y="193.483" width="73.041" height="19.605" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>climb::begin (src/climb.rs:39) · evidence: docs/climb-kinematics.md · 8 source lines · Reference-tested</title></rect>
+    <rect x="99.041" y="193.483" width="27.390" height="19.605" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>climb::lockout (src/climb.rs:48) · 3 source lines · In progress</title></rect>
+    <rect x="26.000" y="213.088" width="100.431" height="115.847" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>climb::step (src/climb.rs:55) · evidence: docs/climb-kinematics.md · 65 source lines · Reference-tested</title></rect>
+    <rect x="26.000" y="328.935" width="23.176" height="23.169" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>dialogue::fmt (src/dialogue.rs:13) · 3 source lines · In progress</title></rect>
+    <rect x="49.176" y="328.935" width="38.627" height="23.169" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>dialogue::identifier (src/dialogue.rs:29) · 5 source lines · In progress</title></rect>
+    <rect x="87.804" y="328.935" width="38.627" height="23.169" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>dialogue::header (src/dialogue.rs:35) · 5 source lines · In progress</title></rect>
+    <rect x="126.431" y="193.483" width="107.202" height="81.815" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>dialogue::tokenize_section (src/dialogue.rs:43) · evidence: docs/dialogue-format.md · 49 source lines · Reference-tested</title></rect>
+    <rect x="126.431" y="275.298" width="107.202" height="76.806" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>dialogue::tokenize_line (src/dialogue.rs:93) · evidence: docs/dialogue-format.md · 46 source lines · Reference-tested</title></rect>
+    <rect x="233.633" y="34.000" width="44.280" height="24.254" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>lib::token (src/lib.rs:34) · 6 source lines · In progress</title></rect>
+    <rect x="233.633" y="58.254" width="44.280" height="20.212" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>lib::digest (src/lib.rs:41) · 5 source lines · In progress</title></rect>
+    <rect x="233.633" y="78.466" width="44.280" height="28.297" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>lib::decimal (src/lib.rs:47) · 7 source lines · In progress</title></rect>
+    <rect x="277.913" y="34.000" width="51.659" height="72.763" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>lib::line (src/lib.rs:55) · 21 source lines · In progress</title></rect>
+    <rect x="233.633" y="106.763" width="95.939" height="52.240" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>lib::new (src/lib.rs:80) · 28 source lines · In progress</title></rect>
+    <rect x="329.572" y="34.000" width="95.939" height="98.883" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>lib::next_frame (src/lib.rs:109) · 53 source lines · In progress</title></rect>
+    <rect x="329.572" y="132.883" width="95.939" height="26.120" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>lib::columns (src/lib.rs:165) · 14 source lines · In progress</title></rect>
+    <rect x="233.633" y="159.003" width="150.633" height="99.816" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>lib::compare (src/lib.rs:189) · 84 source lines · In progress</title></rect>
+    <rect x="384.266" y="159.003" width="41.245" height="13.019" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>lib::open_trace (src/lib.rs:274) · 3 source lines · In progress</title></rect>
+    <rect x="384.266" y="172.022" width="41.245" height="47.738" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>locomotion::step (src/locomotion.rs:47) · 11 source lines · In progress</title></rect>
+    <rect x="384.266" y="219.760" width="41.245" height="39.058" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>locomotion::step_with_collision (src/locomotion.rs:60) · 9 source lines · In progress</title></rect>
+    <rect x="233.633" y="258.818" width="138.152" height="93.286" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>locomotion::step_with_posture (src/locomotion.rs:70) · evidence: docs/locomotion-oracle.md · 72 source lines · Reference-tested</title></rect>
+    <rect x="371.785" y="258.818" width="53.726" height="93.286" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>locomotion::integrate_velocity (src/locomotion.rs:143) · evidence: docs/locomotion-oracle.md · 28 source lines · Reference-tested</title></rect>
+    <rect x="26.000" y="352.104" width="13.452" height="133.062" fill="url(#unassessed)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>main::read_limit (src/main.rs:9) · 10 source lines · Not assessed</title></rect>
+    <rect x="39.452" y="352.104" width="182.946" height="133.062" fill="url(#unassessed)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>main::replay_room (src/main.rs:22) · 136 source lines · Not assessed</title></rect>
+    <rect x="26.000" y="485.166" width="67.063" height="186.834" fill="url(#unassessed)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>main::play_room (src/main.rs:163) · 70 source lines · Not assessed</title></rect>
+    <rect x="93.063" y="485.166" width="129.335" height="105.181" fill="url(#unassessed)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>main::run (src/main.rs:234) · 76 source lines · Not assessed</title></rect>
+    <rect x="93.063" y="590.347" width="27.182" height="39.510" fill="url(#unassessed)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>main::main (src/main.rs:311) · 6 source lines · Not assessed</title></rect>
+    <rect x="120.245" y="590.347" width="13.591" height="39.510" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::fmt (src/map.rs:39) · 3 source lines · In progress</title></rect>
+    <rect x="133.836" y="590.347" width="27.182" height="39.510" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::error (src/map.rs:53) · 6 source lines · In progress</title></rect>
+    <rect x="93.063" y="629.856" width="12.742" height="42.144" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::rest (src/map.rs:60) · evidence: docs/map-import.md · 3 source lines · Reference-tested</title></rect>
+    <rect x="105.805" y="629.856" width="33.978" height="42.144" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::take (src/map.rs:64) · evidence: docs/map-import.md · 8 source lines · Reference-tested</title></rect>
+    <rect x="139.783" y="629.856" width="21.236" height="42.144" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::array (src/map.rs:73) · evidence: docs/map-import.md · 5 source lines · Reference-tested</title></rect>
+    <rect x="161.019" y="590.347" width="17.537" height="30.620" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::byte (src/map.rs:79) · evidence: docs/map-import.md · 3 source lines · Reference-tested</title></rect>
+    <rect x="161.019" y="620.967" width="17.537" height="30.620" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::short (src/map.rs:83) · evidence: docs/map-import.md · 3 source lines · Reference-tested</title></rect>
+    <rect x="178.556" y="590.347" width="43.843" height="61.240" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::text (src/map.rs:87) · evidence: docs/map-import.md · 15 source lines · Reference-tested</title></rect>
+    <rect x="161.019" y="651.587" width="61.380" height="20.413" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::resolved (src/map.rs:103) · evidence: docs/map-import.md · 7 source lines · Reference-tested</title></rect>
+    <rect x="222.398" y="352.104" width="62.401" height="65.974" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::expanded (src/map.rs:111) · evidence: docs/map-import.md · 23 source lines · Reference-tested</title></rect>
+    <rect x="284.800" y="352.104" width="35.270" height="65.974" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::value (src/map.rs:135) · evidence: docs/map-import.md · 13 source lines · Reference-tested</title></rect>
+    <rect x="222.398" y="418.078" width="45.079" height="95.296" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::node (src/map.rs:149) · evidence: docs/map-import.md · 24 source lines · Reference-tested</title></rect>
+    <rect x="267.478" y="418.078" width="52.592" height="95.296" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>map::decode (src/map.rs:177) · evidence: docs/map-import.md · 28 source lines · Reference-tested</title></rect>
+    <rect x="320.070" y="352.104" width="49.736" height="25.192" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::number (src/movement.rs:21) · 7 source lines · In progress</title></rect>
+    <rect x="320.070" y="377.296" width="49.736" height="25.192" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::follows (src/movement.rs:29) · 7 source lines · In progress</title></rect>
+    <rect x="320.070" y="402.488" width="13.564" height="39.588" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::normal_horizontal_speed (src/movement.rs:40) · 3 source lines · In progress</title></rect>
+    <rect x="333.635" y="402.488" width="36.172" height="39.588" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::linux_140_horizontal_speed (src/movement.rs:46) · evidence: docs/horizontal-oracle.md · 8 source lines · Reference-tested</title></rect>
+    <rect x="369.806" y="352.104" width="55.705" height="89.972" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::horizontal_speed (src/movement.rs:55) · evidence: docs/horizontal-oracle.md · 28 source lines · Reference-tested</title></rect>
+    <rect x="320.070" y="442.076" width="57.742" height="52.699" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::toward (src/movement.rs:84) · evidence: docs/horizontal-oracle.md · 17 source lines · Reference-tested</title></rect>
+    <rect x="320.070" y="494.774" width="57.742" height="18.600" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::new (src/movement.rs:120) · 6 source lines · In progress</title></rect>
+    <rect x="377.812" y="442.076" width="31.800" height="33.773" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::from_snapshot (src/movement.rs:129) · 6 source lines · In progress</title></rect>
+    <rect x="409.611" y="442.076" width="15.900" height="33.773" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::position (src/movement.rs:136) · 3 source lines · In progress</title></rect>
+    <rect x="377.812" y="475.848" width="14.310" height="37.525" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::remainder (src/movement.rs:140) · 3 source lines · In progress</title></rect>
+    <rect x="392.121" y="475.848" width="33.390" height="37.525" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::advance (src/movement.rs:147) · 7 source lines · In progress</title></rect>
+    <rect x="222.398" y="513.374" width="76.535" height="70.162" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::advance_until_blocked (src/movement.rs:160) · 30 source lines · In progress</title></rect>
+    <rect x="298.934" y="513.374" width="40.819" height="35.081" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::quantized (src/movement.rs:191) · 8 source lines · In progress</title></rect>
+    <rect x="298.934" y="548.455" width="40.819" height="35.081" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_collision::coord (src/room_collision.rs:22) · 8 source lines · In progress</title></rect>
+    <rect x="222.398" y="583.535" width="58.677" height="61.010" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_collision::from_room (src/room_collision.rs:34) · evidence: docs/room-replay.md · 20 source lines · Reference-tested</title></rect>
+    <rect x="222.398" y="644.545" width="19.559" height="27.455" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_collision::one_way_spans (src/room_collision.rs:55) · 3 source lines · In progress</title></rect>
+    <rect x="241.957" y="644.545" width="19.559" height="27.455" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_collision::one_way_count (src/room_collision.rs:59) · 3 source lines · In progress</title></rect>
+    <rect x="261.516" y="644.545" width="19.559" height="27.455" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_collision::blocks_standing (src/room_collision.rs:67) · 3 source lines · In progress</title></rect>
+    <rect x="281.075" y="583.535" width="58.677" height="88.465" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_collision::blocks_posture (src/room_collision.rs:71) · evidence: docs/room-replay.md · 29 source lines · Reference-tested</title></rect>
+    <rect x="339.752" y="513.374" width="32.984" height="16.280" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::contains (src/room_run.rs:24) · 3 source lines · In progress</title></rect>
+    <rect x="339.752" y="529.654" width="32.984" height="65.120" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::from_code (src/room_run.rs:37) · 12 source lines · In progress</title></rect>
+    <rect x="372.737" y="513.374" width="52.775" height="81.400" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::replay (src/room_run.rs:60) · 24 source lines · In progress</title></rect>
+    <rect x="339.752" y="594.774" width="44.038" height="52.839" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::default (src/room_run.rs:100) · 13 source lines · In progress</title></rect>
+    <rect x="339.752" y="647.613" width="44.038" height="24.387" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::room_name (src/room_run.rs:140) · 6 source lines · In progress</title></rect>
+    <rect x="383.791" y="594.774" width="41.720" height="77.226" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::room_bounds (src/room_run.rs:147) · 18 source lines · In progress</title></rect>
+    <rect x="425.511" y="34.000" width="129.173" height="45.728" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::load (src/room_run.rs:167) · 33 source lines · In progress</title></rect>
+    <rect x="554.684" y="34.000" width="35.229" height="15.243" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::step (src/room_run.rs:203) · 3 source lines · In progress</title></rect>
+    <rect x="554.684" y="49.243" width="17.614" height="30.485" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::attached (src/room_run.rs:207) · 3 source lines · In progress</title></rect>
+    <rect x="572.298" y="49.243" width="17.614" height="30.485" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::stamina (src/room_run.rs:211) · 3 source lines · In progress</title></rect>
+    <rect x="589.912" y="34.000" width="27.400" height="45.728" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::collider_height (src/room_run.rs:215) · 7 source lines · In progress</title></rect>
+    <rect x="425.511" y="79.728" width="191.802" height="220.242" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::step_with_grip (src/room_run.rs:225) · evidence: docs/room-replay.md · 236 source lines · Reference-tested</title></rect>
+    <rect x="425.511" y="299.970" width="92.807" height="28.930" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::side_exit (src/room_run.rs:462) · evidence: docs/room-replay.md · 15 source lines · Reference-tested</title></rect>
+    <rect x="518.318" y="299.970" width="98.994" height="28.930" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::side_neighbor (src/room_run.rs:478) · evidence: docs/room-replay.md · 16 source lines · Reference-tested</title></rect>
+    <rect x="617.313" y="34.000" width="108.344" height="107.386" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::enter_side_room (src/room_run.rs:498) · evidence: docs/room-replay.md · 65 source lines · Reference-tested</title></rect>
+    <rect x="617.313" y="141.386" width="29.548" height="36.346" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>room_run::in_bounds (src/room_run.rs:564) · 6 source lines · In progress</title></rect>
+    <rect x="646.861" y="141.386" width="44.322" height="36.346" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::sdl_error (src/sdl_frontend.rs:120) · 9 source lines · In progress</title></rect>
+    <rect x="691.183" y="141.386" width="34.473" height="36.346" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::check (src/sdl_frontend.rs:130) · 7 source lines · In progress</title></rect>
+    <rect x="725.656" y="34.000" width="28.376" height="18.924" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::drop (src/sdl_frontend.rs:140) · 3 source lines · In progress</title></rect>
+    <rect x="725.656" y="52.924" width="28.376" height="18.924" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::drop (src/sdl_frontend.rs:147) · 3 source lines · In progress</title></rect>
+    <rect x="754.032" y="34.000" width="28.376" height="18.924" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::drop (src/sdl_frontend.rs:154) · 3 source lines · In progress</title></rect>
+    <rect x="754.032" y="52.924" width="28.376" height="18.924" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::drop (src/sdl_frontend.rs:166) · 3 source lines · In progress</title></rect>
+    <rect x="725.656" y="71.848" width="56.751" height="31.540" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::frame_offset (src/sdl_frontend.rs:171) · 10 source lines · In progress</title></rect>
+    <rect x="782.408" y="34.000" width="51.592" height="69.388" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::draw (src/sdl_frontend.rs:183) · 20 source lines · In progress</title></rect>
+    <rect x="725.656" y="103.388" width="36.115" height="39.650" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::frame (src/sdl_frontend.rs:214) · 8 source lines · In progress</title></rect>
+    <rect x="725.656" y="143.039" width="36.115" height="34.694" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::default (src/sdl_frontend.rs:231) · 7 source lines · In progress</title></rect>
+    <rect x="761.771" y="103.388" width="72.229" height="74.344" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::update (src/sdl_frontend.rs:241) · 30 source lines · In progress</title></rect>
+    <rect x="617.313" y="177.733" width="30.170" height="77.126" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::open (src/sdl_frontend.rs:280) · 13 source lines · In progress</title></rect>
+    <rect x="647.483" y="177.733" width="85.870" height="77.126" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::upload (src/sdl_frontend.rs:294) · 37 source lines · In progress</title></rect>
+    <rect x="617.313" y="254.859" width="58.020" height="43.191" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::load (src/sdl_frontend.rs:336) · 14 source lines · In progress</title></rect>
+    <rect x="617.313" y="298.049" width="17.406" height="30.850" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::draw (src/sdl_frontend.rs:351) · 3 source lines · In progress</title></rect>
+    <rect x="634.719" y="298.049" width="17.406" height="30.850" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::color (src/sdl_frontend.rs:357) · 3 source lines · In progress</title></rect>
+    <rect x="652.125" y="298.049" width="23.208" height="30.850" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::fill (src/sdl_frontend.rs:361) · 4 source lines · In progress</title></rect>
+    <rect x="675.333" y="254.859" width="58.020" height="74.041" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::upload (src/sdl_frontend.rs:366) · 24 source lines · In progress</title></rect>
+    <rect x="733.353" y="177.733" width="100.647" height="113.820" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::draw (src/sdl_frontend.rs:391) · 64 source lines · In progress</title></rect>
+    <rect x="733.353" y="291.553" width="52.720" height="37.347" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::input (src/sdl_frontend.rs:469) · 11 source lines · In progress</title></rect>
+    <rect x="786.073" y="291.553" width="47.927" height="37.347" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::grip (src/sdl_frontend.rs:480) · 10 source lines · In progress</title></rect>
+    <rect x="425.511" y="328.900" width="149.402" height="160.542" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_frontend::play (src/sdl_frontend.rs:492) · 134 source lines · In progress</title></rect>
+    <rect x="574.913" y="328.900" width="45.713" height="97.891" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_terrain::load (src/sdl_terrain.rs:38) · 25 source lines · In progress</title></rect>
+    <rect x="574.913" y="426.791" width="45.713" height="19.578" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_terrain::rules (src/sdl_terrain.rs:64) · 5 source lines · In progress</title></rect>
+    <rect x="574.913" y="446.369" width="45.713" height="43.072" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_terrain::prepare (src/sdl_terrain.rs:70) · 11 source lines · In progress</title></rect>
+    <rect x="425.511" y="489.441" width="91.119" height="80.541" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_terrain::grid (src/sdl_terrain.rs:82) · 41 source lines · In progress</title></rect>
+    <rect x="516.630" y="489.441" width="8.890" height="80.541" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_terrain::draw (src/sdl_terrain.rs:126) · 4 source lines · In progress</title></rect>
+    <rect x="425.511" y="569.982" width="30.003" height="71.592" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_terrain::draw (src/sdl_terrain.rs:133) · 12 source lines · In progress</title></rect>
+    <rect x="455.514" y="569.982" width="70.006" height="71.592" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_terrain::clipped_cell (src/sdl_terrain.rs:147) · 28 source lines · In progress</title></rect>
+    <rect x="425.511" y="641.574" width="100.009" height="30.426" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>sdl_terrain::draw (src/sdl_terrain.rs:177) · 17 source lines · In progress</title></rect>
+    <rect x="525.520" y="489.441" width="13.587" height="39.523" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::fmt (src/terrain.rs:13) · 3 source lines · In progress</title></rect>
+    <rect x="539.106" y="489.441" width="27.173" height="39.523" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::attr (src/terrain.rs:27) · 6 source lines · In progress</title></rect>
+    <rect x="566.279" y="489.441" width="40.760" height="39.523" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::dimension (src/terrain.rs:34) · 9 source lines · In progress</title></rect>
+    <rect x="607.039" y="489.441" width="13.587" height="39.523" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::background (src/terrain.rs:46) · 3 source lines · In progress</title></rect>
+    <rect x="525.520" y="528.964" width="95.106" height="77.164" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::read (src/terrain.rs:50) · evidence: docs/room-terrain.md · 41 source lines · Reference-tested</title></rect>
+    <rect x="525.520" y="606.128" width="13.043" height="41.170" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::dimensions (src/terrain.rs:92) · 3 source lines · In progress</title></rect>
+    <rect x="538.563" y="606.128" width="30.434" height="41.170" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::material (src/terrain.rs:97) · 7 source lines · In progress</title></rect>
+    <rect x="525.520" y="647.298" width="21.739" height="24.702" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::from_room (src/terrain.rs:112) · evidence: docs/room-terrain.md · 3 source lines · Reference-tested</title></rect>
+    <rect x="547.258" y="647.298" width="21.739" height="24.702" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::dimensions (src/terrain.rs:116) · 3 source lines · In progress</title></rect>
+    <rect x="568.997" y="606.128" width="25.815" height="20.802" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::material (src/terrain.rs:120) · 3 source lines · In progress</title></rect>
+    <rect x="594.811" y="606.128" width="25.815" height="20.802" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::tile_is_solid (src/terrain.rs:124) · evidence: docs/room-terrain.md · 3 source lines · Reference-tested</title></rect>
+    <rect x="568.997" y="626.930" width="39.715" height="45.070" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>terrain::overlaps (src/terrain.rs:130) · evidence: docs/room-terrain.md · 10 source lines · Reference-tested</title></rect>
+    <rect x="608.711" y="626.930" width="11.914" height="45.070" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>tileset::fmt (src/tileset.rs:11) · 3 source lines · In progress</title></rect>
+    <rect x="620.626" y="328.900" width="100.296" height="117.788" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>tileset::next_tag (src/tileset.rs:55) · 66 source lines · In progress</title></rect>
+    <rect x="620.626" y="446.688" width="30.646" height="29.204" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>tileset::label (src/tileset.rs:123) · 5 source lines · In progress</title></rect>
+    <rect x="620.626" y="475.891" width="30.646" height="35.044" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>tileset::id (src/tileset.rs:129) · 6 source lines · In progress</title></rect>
+    <rect x="651.272" y="446.688" width="69.650" height="64.248" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>tileset::mask (src/tileset.rs:136) · 25 source lines · In progress</title></rect>
+    <rect x="720.922" y="328.900" width="113.078" height="63.317" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>tileset::rule (src/tileset.rs:162) · evidence: docs/tileset-format.md · 40 source lines · Reference-tested</title></rect>
+    <rect x="720.922" y="392.217" width="113.078" height="118.719" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>tileset::decode (src/tileset.rs:206) · evidence: docs/tileset-format.md · 75 source lines · Reference-tested</title></rect>
+    <rect x="620.626" y="510.936" width="106.687" height="15.100" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>tileset::rules (src/tileset.rs:285) · 9 source lines · In progress</title></rect>
+    <rect x="620.626" y="526.036" width="106.687" height="97.310" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>tileset::preview_tile (src/tileset.rs:296) · 58 source lines · In progress</title></rect>
+    <rect x="620.626" y="623.345" width="33.110" height="48.655" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>vertical::new (src/vertical.rs:29) · 9 source lines · In progress</title></rect>
+    <rect x="653.736" y="623.345" width="73.577" height="48.655" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>vertical::step (src/vertical.rs:44) · 20 source lines · In progress</title></rect>
+    <rect x="727.313" y="510.936" width="31.379" height="28.522" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>vertical::finish_side_transition (src/vertical.rs:65) · 5 source lines · In progress</title></rect>
+    <rect x="758.691" y="510.936" width="18.827" height="28.522" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>vertical::is_grounded (src/vertical.rs:71) · 3 source lines · In progress</title></rect>
+    <rect x="727.313" y="539.458" width="18.827" height="28.522" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>vertical::can_ground_jump (src/vertical.rs:75) · 3 source lines · In progress</title></rect>
+    <rect x="746.140" y="539.458" width="31.379" height="28.522" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>vertical::start_wall_jump (src/vertical.rs:79) · 5 source lines · In progress</title></rect>
+    <rect x="777.519" y="510.936" width="56.481" height="15.845" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>vertical::start_grip (src/vertical.rs:85) · 5 source lines · In progress</title></rect>
+    <rect x="777.519" y="526.781" width="56.481" height="41.198" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>vertical::update_fall_cap (src/vertical.rs:91) · evidence: docs/vertical-oracle.md · 13 source lines · Reference-tested</title></rect>
+    <rect x="727.313" y="567.979" width="84.317" height="104.021" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>vertical::update_velocity (src/vertical.rs:105) · evidence: docs/vertical-oracle.md · 49 source lines · Reference-tested</title></rect>
+    <rect x="811.630" y="567.979" width="22.370" height="104.021" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>vertical::move_axis (src/vertical.rs:155) · evidence: docs/vertical-oracle.md · 13 source lines · Reference-tested</title></rect>
   </g>
-  <g font-family="system-ui, sans-serif" fill="#d0d7de" font-size="13">
-    <rect x="75" y="118" width="10" height="10" rx="2" fill="#3fb950"/>
-    <text x="91" y="128">Verified</text>
-    <rect x="173" y="118" width="10" height="10" rx="2" fill="#58a6ff"/>
-    <text x="189" y="128">In progress</text>
-    <rect x="292" y="118" width="10" height="10" rx="2" fill="#8b949e"/>
-    <text x="308" y="128">Not started</text>
+  <rect x="26" y="34" width="808" height="638" rx="8" fill="none" stroke="#29354a"/>
+  <g fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">
+    <rect x="26" y="690" width="10" height="10" rx="3" fill="#26bd42"/><text x="42" y="699">Reference-tested</text>
+    <rect x="161" y="690" width="10" height="10" rx="3" fill="#4e95e8"/><text x="177" y="699">In progress</text>
+    <rect x="265" y="690" width="10" height="10" rx="3" fill="#3b4454"/><text x="281" y="699">Not assessed</text>
+    <text x="834" y="699" text-anchor="end">146 units · 2,880 source lines</text>
   </g>
 </svg>
