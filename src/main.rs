@@ -226,6 +226,7 @@ fn replay_room(
         let exit = match (row.side_exit, row.left_bounds) {
             (Some(SideExit::Left), _) => "left",
             (Some(SideExit::Right), _) => "right",
+            (Some(SideExit::Up), _) => "up",
             (None, true) => "bounds",
             (None, false) => "-",
         };
