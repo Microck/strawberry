@@ -738,3 +738,58 @@ fn spike_contact_reloads_the_unique_spawn_after_the_native_lock_windows() {
     assert_eq!(r.actor.horizontal.position(), -28);
     assert_eq!(r.actor.vertical.axis.position(), 24);
 }
+
+#[test]
+fn floor_spring_bounces_without_jump_input_and_ignores_disabled_springs() {
+    use strawberry_parity::room_run::GripInput;
+
+    let mut m = map();
+    m.root.children[0].children[0].children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![
+            Node {
+                name: "spring",
+                attributes: vec![("x", Value::Byte(8)), ("y", Value::Byte(16))],
+                children: vec![],
+            },
+            Node {
+                name: "spring",
+                attributes: vec![
+                    ("x", Value::Byte(26)),
+                    ("y", Value::Byte(16)),
+                    ("playerCanUse", Value::Bool(false)),
+                ],
+                children: vec![],
+            },
+        ],
+    });
+    let mut actor = checkpoint(-24, 21);
+    actor.vertical.speed = 20.0;
+    let mut r = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    r.enable_floor_springs(&m).unwrap();
+    assert_eq!(
+        r.spring_rectangles().collect::<Vec<_>>(),
+        vec![[-32, 18, -16, 24]]
+    );
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let grip = GripInput::default();
+    // Offset the test room's top so the whole bounce stays inside.
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[2].1 = Value::Short(-80);
+    level.attributes[4].1 = Value::Short(128);
+    level.children[0].attributes.clear();
+    level.children[1].children[0].attributes[1].1 = Value::Byte(104);
+    level.children[1].children[1].attributes[1].1 = Value::Byte(104);
+    let mut r = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    r.enable_floor_springs(&m).unwrap();
+    r.step_with_dash_lifecycle(&m, idle, grip, false).unwrap();
+    assert_eq!(r.actor.vertical.axis.position(), 18);
+    assert_eq!(r.actor.vertical.speed, -185.0);
+    for _ in 0..11 {
+        r.step_with_dash_lifecycle(&m, idle, grip, false).unwrap();
+        assert_eq!(r.actor.vertical.speed, -185.0);
+    }
+    r.step_with_dash_lifecycle(&m, idle, grip, false).unwrap();
+    assert!((-171.0..-169.0).contains(&r.actor.vertical.speed));
+}

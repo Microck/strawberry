@@ -55,3 +55,16 @@ both death ticks. Respawn took 95 raw ticks, then 35 more locked ticks
 before control became available on the following tick. Other spike directions have synthetic geometry tests; timed spikes,
 spawn selection, invincibility, death presentation, and general fall
 recovery are outside this scope.
+
+
+## Floor springs
+
+The room preview includes stationary, player-usable floor springs. They
+trigger on downward contact, launch the player upward without a jump press,
+and restore dash charge and climbing stamina. They are marked in green in the
+preview. Side springs, moving platforms, spring animation, and audio are not
+included in this check.
+
+Two CelesteTAS runs in the second Forsaken City room, one holding jump on later
+bounces, agreed with 346 Rust position and velocity samples within 0.00001.
+Both matched all three bounce ticks.

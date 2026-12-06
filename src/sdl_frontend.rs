@@ -487,13 +487,17 @@ impl Renderer {
         }
         let origin_x = i64::from(room.bounds.left) + i64::from(camera_x);
         let origin_y = i64::from(room.bounds.top) + i64::from(camera_y);
-        for [left, top, right, bottom] in room.spike_rectangles() {
+        let strips = room
+            .spike_rectangles()
+            .map(|r| (r, (244, 98, 91)))
+            .chain(room.spring_rectangles().map(|r| (r, (90, 225, 133))));
+        for ([left, top, right, bottom], color) in strips {
             let left = (left - origin_x).max(0);
             let top = (top - origin_y).max(0);
             let right = (right - origin_x).min(i64::from(WIDTH));
             let bottom = (bottom - origin_y).min(i64::from(HEIGHT));
             if left < right && top < bottom {
-                self.color((244, 98, 91))?;
+                self.color(color)?;
                 self.fill(
                     left as i32,
                     top as i32,

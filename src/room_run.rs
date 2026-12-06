@@ -9,6 +9,7 @@ use crate::{
     movement::{Direction, PixelAxis},
     room_collision::{coord, BridgeSimulation, RoomCollision},
     spikes::SpikeField,
+    spring::FloorSpring,
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
     terrain::TerrainError,
     vertical::{JumpInput, NormalVertical},
@@ -211,7 +212,8 @@ pub struct RoomRun {
     bridge_dash: Option<BridgeTutorialDash>,
     ordinary_dash: Option<DashControl>,
     up_handoff: Option<UpHandoff>,
-    arrival_jump: u8,
+    automatic_jump: bool,
+    floor_springs: Option<Vec<FloorSpring>>,
     story_active: bool,
     story_walk: Option<ScriptedWalk>,
     story_next_move: u8,
@@ -321,7 +323,8 @@ impl RoomRun {
             bridge_dash: None,
             ordinary_dash: None,
             up_handoff: None,
-            arrival_jump: 0,
+            automatic_jump: false,
+            floor_springs: None,
             story_active: false,
             story_walk: None,
             story_next_move: 0,
@@ -558,7 +561,7 @@ impl RoomRun {
         }
     }
 
-    /// Enable stationary spikes in supported rooms with an unambiguous checkpoint.
+    /// Enable spike respawns in rooms with an unambiguous checkpoint.
     pub fn enable_spike_respawn(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
         self.spike_checkpoint = None;
         let level = map
@@ -585,6 +588,26 @@ impl RoomRun {
             });
         }
         Ok(())
+    }
+
+    pub fn enable_floor_springs(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        let level = map
+            .root
+            .children
+            .iter()
+            .filter(|n| n.name == "levels")
+            .flat_map(|n| &n.children)
+            .find(|n| room_name(n) == Ok(self.name.as_str()))
+            .ok_or(TerrainError("missing spring room"))?;
+        self.floor_springs = Some(FloorSpring::from_room(level)?);
+        Ok(())
+    }
+
+    pub fn spring_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        self.floor_springs
+            .iter()
+            .flatten()
+            .map(|spring| spring.rectangle())
     }
 
     pub fn spike_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
@@ -765,6 +788,9 @@ impl RoomRun {
                     row.side_exit = None;
                     return Ok((row, LifecycleEvent::Died));
                 }
+                if !handing_off && !row.left_bounds && row.side_exit.is_none() {
+                    self.bounce_from_floor_spring()?;
+                }
                 return Ok((row, LifecycleEvent::Active));
             }
             Recovery::Absent(1, [x, y]) => {
@@ -782,6 +808,9 @@ impl RoomRun {
                 }
                 if self.spike_checkpoint.is_some() {
                     fresh.enable_spike_respawn(map)?;
+                }
+                if self.floor_springs.is_some() {
+                    fresh.enable_floor_springs(map)?;
                 }
                 if self.lifecycle_enabled {
                     fresh.enable_fall_lifecycle(map);
@@ -840,6 +869,49 @@ impl RoomRun {
             },
             event,
         ))
+    }
+
+    fn bounce_from_floor_spring(&mut self) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid spring bounce displacement");
+        let Some(spring) = self
+            .floor_springs
+            .iter()
+            .flatten()
+            .find(|spring| spring.catches(self.actor, self.grip.crouched))
+            .copied()
+        else {
+            return Ok(());
+        };
+        let mut actor = self.actor;
+        let x = actor
+            .horizontal
+            .position()
+            .checked_sub(self.bounds.left)
+            .ok_or(BAD)?;
+        let rise = spring
+            .top
+            .checked_sub(actor.vertical.axis.position())
+            .ok_or(BAD)?;
+        actor
+            .vertical
+            .axis
+            .advance_until_blocked(rise as f32, |y| {
+                y.checked_sub(self.bounds.top)
+                    .is_none_or(|y| self.collision.blocks_standing(CollisionProbe::Up, x, y))
+            })
+            .ok_or(BAD)?;
+        actor.horizontal_speed = 0.0;
+        actor.vertical.start_held_rise(-185.0);
+        self.actor = actor;
+        self.automatic_jump = true;
+        self.grip.current = None;
+        self.grip.stamina = 110.0;
+        self.grip.slide_remaining = 1.2;
+        if let Some(control) = &mut self.ordinary_dash {
+            control.active = None;
+            control.charged = true;
+        }
+        Ok(())
     }
 
     /// Call after actor movement, before drawing or the next actor update.
@@ -952,7 +1024,6 @@ impl RoomRun {
                 control.charged = true;
             }
             if pressed
-                && self.arrival_jump == 0
                 && control.charged
                 && control.cooldown == 0.0
                 && self.grip.current.is_none()
@@ -964,6 +1035,7 @@ impl RoomRun {
                     Direction::Right
                 };
                 control.active = Some(OrdinaryDash::start(&mut actor, facing));
+                self.automatic_jump = false;
                 control.charged = false;
                 control.cooldown = 0.2;
                 control.refill_delay = 0.1;
@@ -1027,7 +1099,7 @@ impl RoomRun {
         });
         let jump = JumpInput {
             pressed: jump_buffer.map_or(rising, |remaining| remaining > 0.0),
-            held: input.jump_held || self.arrival_jump != 0,
+            held: input.jump_held || (self.automatic_jump && !grounded),
         };
         if grip.was_sliding {
             grip.slide_remaining = (grip.slide_remaining - dt).max(0.0);
@@ -1227,7 +1299,9 @@ impl RoomRun {
         }
         self.jump_buffer = jump_buffer;
         self.actor = actor;
-        self.arrival_jump = self.arrival_jump.saturating_sub(1);
+        if grounded || tick.jumped || grip.current.is_some() {
+            self.automatic_jump = false;
+        }
         self.story_active = false;
         self.grip = grip;
         let motion = tick;
@@ -1450,7 +1524,7 @@ impl RoomRun {
         handoff.remaining -= 1;
         if handoff.remaining == 0 {
             self.up_handoff = None;
-            self.arrival_jump = 11;
+            self.automatic_jump = true;
         } else {
             self.up_handoff = Some(handoff);
         }
