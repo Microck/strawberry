@@ -21,6 +21,7 @@ pub struct NormalVertical {
     pub speed: f32,
     grace: f32,
     hold: f32,
+    hold_speed: f32,
     fall_cap: f32,
 }
 
@@ -32,6 +33,7 @@ impl NormalVertical {
             speed,
             grace: 0.0,
             hold: 0.0,
+            hold_speed: -105.0,
             fall_cap: 160.0,
         }
     }
@@ -77,9 +79,14 @@ impl NormalVertical {
     }
 
     pub(crate) fn start_wall_jump(&mut self) {
+        self.start_held_rise(-105.0);
+    }
+
+    pub(crate) fn start_held_rise(&mut self, speed: f32) {
         self.grace = 0.0;
         self.hold = 0.2;
-        self.speed = -105.0;
+        self.hold_speed = speed;
+        self.speed = speed;
     }
 
     pub(crate) fn start_grip(&mut self, speed: f32) {
@@ -138,16 +145,14 @@ impl NormalVertical {
         }
         if self.hold > 0.0 {
             if input.held {
-                self.speed = self.speed.min(-105.0);
+                self.speed = self.speed.min(self.hold_speed);
             } else {
                 self.hold = 0.0;
             }
         }
         let jumped = input.pressed && self.grace > 0.0;
         if jumped {
-            self.grace = 0.0;
-            self.hold = 0.2;
-            self.speed = -105.0;
+            self.start_held_rise(-105.0);
         }
         Some(jumped)
     }
