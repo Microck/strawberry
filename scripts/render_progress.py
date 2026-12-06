@@ -1,0 +1,157 @@
+"""Render the README's function treemap from local Rust source, not game data."""
+import argparse
+from collections import Counter
+import json
+import os
+import re
+from pathlib import Path
+import subprocess
+import tempfile
+from xml.sax.saxutils import escape
+
+# Green means reference-tested in the linked scope, not full-function parity.
+# Unlisted functions in preview modules are blue; unassessed tooling is gray.
+CHECKED = {
+    "atlas": ("atlas-format", "decode region"),
+    "climb": ("climb-kinematics", "begin step"),
+    "dialogue": ("dialogue-format", "tokenize_section tokenize_line"),
+    "locomotion": ("locomotion-oracle", "step_with_posture integrate_velocity"),
+    "map": ("map-import", "rest take array byte short text resolved expanded value node decode"),
+    "movement": ("horizontal-oracle", "linux_140_horizontal_speed horizontal_speed toward"),
+    "room_collision": ("room-replay", "from_room blocks_posture"),
+    "room_run": ("room-replay", "step_with_grip side_exit side_neighbor enter_side_room"),
+    "terrain": ("room-terrain", "read from_room tile_is_solid overlaps"),
+    "tileset": ("tileset-format", "decode rule"),
+    "vertical": ("vertical-oracle", "update_fall_cap update_velocity move_axis"),
+}
+PREVIEWS = set(CHECKED) | {"lib", "sdl_frontend", "sdl_terrain"}
+PALETTE = {
+    "checked": ("#26bd42", "#16802d", "Reference-tested"),
+    "partial": ("#4e95e8", "#285587", "In progress"),
+    "unassessed": ("#3b4454", "#262e3b", "Not assessed"),
+}
+
+
+def collect(root):
+    functions = {}
+    sources = {}
+    with tempfile.TemporaryDirectory(prefix="strawberry-rustdoc-") as target:
+        # The pinned rustdoc's machine-readable output is unstable. This
+        # environment is scoped to the regeneration subprocess, not CI/builds.
+        for index, package in enumerate((["--lib"], ["--bin", "strawberry-parity"])):
+            output_dir = Path(target) / str(index)
+            env = dict(os.environ, RUSTC_BOOTSTRAP="strawberry_parity",
+                       CARGO_TARGET_DIR=str(output_dir))
+            subprocess.run(
+                ["cargo", "rustdoc", "--locked", "--offline", "--all-features", *package, "--",
+                 "-Z", "unstable-options", "--output-format", "json", "--document-private-items"],
+                cwd=root, env=env, check=True, stdout=subprocess.DEVNULL,
+            )
+            data = json.loads((output_dir / "doc/strawberry_parity.json").read_text())
+            if data["format_version"] != 37:
+                raise ValueError("unexpected rustdoc schema; check the pinned toolchain")
+            for item in data["index"].values():
+                fn = item["inner"].get("function")
+                span = item["span"]
+                if item["crate_id"] or not span or not fn or not fn["has_body"]:
+                    continue
+                path = Path(span["filename"])
+                if path.parent != Path("src") or path.suffix != ".rs":
+                    continue
+                start = span["begin"][0]
+                end = span["end"][0]
+                # Derived methods point at the derive attribute, not at an
+                # authored function. Exclude them and any compiler-only items.
+                if path not in sources:
+                    sources[path] = (root / path).read_text().splitlines()
+                name = item["name"]
+                pattern = r'^\s*(?:(?:pub(?:\([^)]*\))?|async|const|unsafe|extern(?:\s+"[^"]+")?)\s+)*fn\s+'
+                if re.match(pattern + re.escape(name) + r"\b", sources[path][start - 1]):
+                    functions[path.stem, start, end] = name
+    # Two crates can expose the same function; source span is its identity.
+    selected = {name: set(spec[1].split()) for name, spec in CHECKED.items()}
+    for stem, names in selected.items():
+        found = {name for (mod, _, _), name in functions.items() if mod == stem}
+        if missing := names - found:
+            raise ValueError(f"{stem}: evidence names no longer present: {sorted(missing)}")
+    rows = []
+    for (stem, start, end), name in sorted(functions.items()):
+        status = "checked" if name in selected.get(stem, ()) else (
+            "partial" if stem in PREVIEWS else "unassessed"
+        )
+        evidence = f" · evidence: docs/{CHECKED[stem][0]}.md" if status == "checked" else ""
+        rows.append((end - start + 1, f"{stem}::{name} (src/{stem}.rs:{start}){evidence}", status))
+    return rows
+
+
+def pack(items, x, y, w, h):
+    """Split a rectangle in proportion to lines; retain source order."""
+    if len(items) == 1:
+        yield (items[0], x, y, w, h)
+        return
+    total = sum(row[0] for row in items)
+    n = 1
+    weight = items[0][0]
+    while n < len(items) - 1 and abs(total / 2 - weight - items[n][0]) < abs(total / 2 - weight):
+        weight += items[n][0]
+        n += 1
+    fraction = weight / total
+    if w >= h:
+        left = w * fraction
+        yield from pack(items[:n], x, y, left, h)
+        yield from pack(items[n:], x + left, y, w - left, h)
+    else:
+        upper = h * fraction
+        yield from pack(items[:n], x, y, w, upper)
+        yield from pack(items[n:], x, y + upper, w, h - upper)
+
+
+def render(rows):
+    if not rows or any(n <= 0 for n, _, _ in rows):
+        raise ValueError("expected nonempty, positive-weight units")
+    counts = Counter(status for _, _, status in rows)
+    stats = f"{len(rows)} units · {sum(row[0] for row in rows):,} source lines"
+    summary = ", ".join(f"{counts[key]} {p[2].lower()}" for key, p in PALETTE.items())
+    out = [f'''<svg xmlns="http://www.w3.org/2000/svg" width="860" height="722" viewBox="0 0 860 722" role="img" aria-labelledby="title description">
+  <title id="title">Strawberry function progress</title>
+  <desc id="description">{summary}. Area represents source lines, not full-game completion.</desc>
+  <defs>
+    <clipPath id="mosaic"><rect x="26" y="34" width="808" height="638" rx="8"/></clipPath>''']
+    for key, (bright, dark, _) in PALETTE.items():
+        out.append(f'''    <radialGradient id="{key}" cx="48%" cy="44%" r="66%">
+      <stop stop-color="{bright}"/><stop offset="1" stop-color="{dark}"/>
+    </radialGradient>''')
+    out.append('''  </defs>
+  <rect x=".5" y=".5" width="859" height="721" rx="15" fill="#121824" stroke="#29354a"/>
+  <text x="26" y="23" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Units</text>
+  <text x="834" y="23" text-anchor="end" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Sized by source lines</text>
+  <g clip-path="url(#mosaic)">''')
+    for (lines, label, status), x, y, w, h in pack(rows, 26, 34, 808, 638):
+        tip = escape(f"{label} · {lines} source lines · {PALETTE[status][2]}")
+        out.append(f'    <rect x="{x:.3f}" y="{y:.3f}" width="{w:.3f}" height="{h:.3f}" fill="url(#{status})" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>{tip}</title></rect>')
+    out.append('''  </g>
+  <rect x="26" y="34" width="808" height="638" rx="8" fill="none" stroke="#29354a"/>
+  <g fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">''')
+    for x, (_, (bright, _, description)) in zip([26, 161, 265], PALETTE.items()):
+        out.append(f'    <rect x="{x}" y="690" width="10" height="10" rx="3" fill="{bright}"/><text x="{x+16}" y="699">{description}</text>')
+    out.append(f'    <text x="834" y="699" text-anchor="end">{stats}</text>\n  </g>\n</svg>')
+    return "\n".join(out) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    output = args.output or args.root / "docs/port-progress.svg"
+    art = render(collect(args.root.resolve()))
+    if args.check:
+        if output.read_text() != art:
+            raise SystemExit("Port treemap is stale; regenerate it.")
+    else:
+        output.write_text(art)
+
+
+if __name__ == "__main__":
+    main()
