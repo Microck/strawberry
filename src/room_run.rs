@@ -622,6 +622,13 @@ impl RoomRun {
         Ok(dash == BridgeTutorialDash::Landed)
     }
 
+    pub fn bridge_tutorial_grounded(&self) -> bool {
+        matches!(
+            self.bridge_dash,
+            Some(BridgeTutorialDash::Grounded | BridgeTutorialDash::Landed)
+        )
+    }
+
     fn advance_lifecycle(
         &mut self,
         map: &Map<'_>,

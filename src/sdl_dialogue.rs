@@ -100,6 +100,7 @@ pub(super) struct DialogueAssets<'a> {
     button: FrameTexture<'a>,
     skins: BTreeMap<Speaker, FrameTexture<'a>>,
     portraits: BTreeMap<String, FrameTexture<'a>>,
+    end_card: Vec<Glyph>,
     steps: Vec<Step>,
 }
 
@@ -218,13 +219,36 @@ impl<'a> DialogueAssets<'a> {
         if moves != 2 {
             return Err("missing prologue movement cues".into());
         }
+        let end_card = layout_end_card(&font, texture.sprite, &text)?;
         Ok(Self {
             texture,
             button,
             skins,
             portraits,
+            end_card,
             steps,
         })
+    }
+
+    /// Draw the local two-line end card. The world snow, title fanfare and
+    /// scene transition are separate from this preview overlay.
+    pub(super) fn draw_end_card(&self, rise: f32, fade: f32) -> Result<(), String> {
+        let renderer = self.texture.renderer;
+        let remaining = 1.0 - fade;
+        let [r, g, b] = [17.0, 20.0, 32.0].map(|c| (c * remaining).round() as u8);
+        renderer.color((r, g, b))?;
+        renderer.fill(0, 0, WIDTH, super::HEIGHT)?;
+        let center_y = 1080.0 - 540.0 * cube_in_out(rise);
+        let shade = (255.0 * remaining).round() as u8;
+        for glyph in &self.end_card {
+            let rect = hud_rect(
+                [960.0 + glyph.dest.x as f32, center_y + glyph.dest.y as f32],
+                [glyph.dest.w as f32, glyph.dest.h as f32],
+            );
+            self.texture
+                .draw_region(&glyph.source, &rect, (shade, shade, shade))?;
+        }
+        Ok(())
     }
 
     pub(super) fn draw(&self, scene: &DialogueScene<'_>) -> Result<(), String> {
@@ -400,6 +424,55 @@ fn glyph_rect(sprite: Sprite, metric: GlyphMetrics, pen: [i32; 2]) -> Option<(Re
         h: source.h,
     };
     Some((source, dest))
+}
+
+fn layout_end_card(
+    font: &BitmapFont,
+    sprite: Sprite,
+    document: &[u8],
+) -> Result<Vec<Glyph>, String> {
+    let tokens = tokenize_section(document, "CH0_END").map_err(|e| e.to_string())?;
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for token in tokens {
+        match token {
+            DialogueToken::Text(text) => line.push_str(text),
+            DialogueToken::LineEnd if !line.is_empty() => lines.push(std::mem::take(&mut line)),
+            DialogueToken::LineEnd => {}
+            _ => return Err("unsupported English prologue end card markup".into()),
+        }
+    }
+    if lines.is_empty() || lines.len() > 4 {
+        return Err("unsupported English prologue end card layout".into());
+    }
+    let line_height = i32::from(font.line_height);
+    let mut y = -(lines.len() as i32 * line_height / 2);
+    let mut glyphs = Vec::new();
+    for line in lines {
+        let [width, _] = font.measure(&line);
+        if width == 0 || width > 960 {
+            return Err("English prologue end card does not fit the preview".into());
+        }
+        let mut x = -(width as i32 / 2);
+        let mut letters = line.chars().peekable();
+        while let Some(c) = letters.next() {
+            let metric = font.glyph(c).ok_or("missing English end card glyph")?;
+            if let Some((source, dest)) = glyph_rect(sprite, metric, [x, y]) {
+                glyphs.push(Glyph {
+                    part: 0,
+                    source,
+                    dest,
+                    color: [255; 3],
+                });
+            }
+            x += i32::from(metric.advance)
+                + letters
+                    .peek()
+                    .map_or(0, |&next| i32::from(font.kerning(c, next)));
+        }
+        y += line_height;
+    }
+    Ok(glyphs)
 }
 
 fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec<Glyph>, String> {
