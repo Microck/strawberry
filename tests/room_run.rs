@@ -1245,3 +1245,33 @@ fn a_midburst_pickup_adds_one_freeze_at_strict_contact() {
         }
     }
 }
+
+#[test]
+fn free_dash_exit_keeps_half_gravity_near_the_apex_without_jump_input() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+
+    let m = dash_refill_room();
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-52, 200)).unwrap();
+    run.enable_ordinary_dash();
+    let neutral = RoomInput::from_code(b'0').unwrap();
+    let up = GripInput {
+        motion: ClimbMotion::Up,
+        ..GripInput::default()
+    };
+    for age in 0..15 {
+        run.step_with_dash(neutral, up, age == 0).unwrap();
+    }
+    assert_eq!(run.actor.vertical.speed, -120.0);
+    for _ in 0..6 {
+        run.step_with_dash(neutral, GripInput::default(), false)
+            .unwrap();
+    }
+    let previous = run.actor.vertical.speed;
+    assert!((previous - -30.0).abs() < 0.001);
+    for _ in 0..5 {
+        let old = run.actor.vertical.speed;
+        run.step_with_dash(neutral, GripInput::default(), false)
+            .unwrap();
+        assert!((run.actor.vertical.speed - old - 7.5).abs() < 0.001);
+    }
+}

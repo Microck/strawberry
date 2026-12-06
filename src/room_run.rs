@@ -1383,6 +1383,12 @@ impl RoomRun {
                     }
                 }
             }
+            if phase == DashTick::Exit {
+                // A free dash leaves automatic jump enabled until landing or
+                // another launch. Near the apex the normal gravity step still
+                // treats Jump as held, even if the player released the button.
+                self.automatic_jump = true;
+            }
             control.active = match phase {
                 DashTick::Contact { .. } | DashTick::Exit => None,
                 _ => Some(dash),

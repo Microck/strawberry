@@ -31,6 +31,22 @@ case.
 To start directly at Forsaken City's authored arrival with locally supplied
 graphics, use `strawberry-parity play-city-preview <content-dir>`.
 
+## After a free dash
+
+After an unobstructed dash ends, automatic jump remains active until landing
+or a new jump or dash. Near the apex, gravity remains reduced even if Jump
+is not held. It does not change the preview's ordinary solid-contact exit.
+
+Native Linux CelesteTAS up and up-right runs without Jump agreed with 110
+Rust position and velocity samples from press through subsequent movement:
+107 matched at f32 precision, and the maximum difference was below 0.000005.
+The same correction also extended the matching prefix of a separate
+seventh-room route to 99 samples. The route later diverged in the original.
+
+A separate Linux SDL input replay with local graphics crossed from the
+seventh City preview room's authored left checkpoint into the eighth.
+It started directly in room seven, not at the chapter arrival.
+
 ## Upward room handoff
 
 The preview can move from the Forsaken City arrival room into the room above
