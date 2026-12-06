@@ -6,6 +6,7 @@ use crate::{
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
     room_collision::{coord, RoomCollision},
+    story::{self, Encounter, ScriptedWalk, WalkTarget},
     terrain::TerrainError,
     vertical::JumpInput,
 };
@@ -133,6 +134,11 @@ pub struct RoomRun {
     pub actor: NormalLocomotion,
     previous_jump_held: bool,
     grip: GripState,
+    encounter: Option<Encounter>,
+    story_active: bool,
+    story_walk: Option<ScriptedWalk>,
+    story_next_move: u8,
+    story_completed: bool,
     neighbors: Vec<(String, Bounds)>,
     ended: bool,
 }
@@ -193,6 +199,11 @@ impl RoomRun {
             actor,
             previous_jump_held: false,
             grip: GripState::default(),
+            encounter: Encounter::load(room, bounds.left, bounds.top),
+            story_active: false,
+            story_walk: None,
+            story_next_move: 0,
+            story_completed: false,
             neighbors,
             ended: false,
         })
@@ -218,6 +229,141 @@ impl RoomRun {
         } else {
             11
         }
+    }
+
+    pub fn story_locked(&self) -> bool {
+        self.story_active
+    }
+
+    /// Deliver the next movement cue while the scene is active.
+    /// Cue timing and dialogue rendering are outside this method.
+    pub fn story_walk_cue(&mut self, cue: u8) -> bool {
+        if !self.story_locked() || cue != self.story_next_move || self.story_walk.is_some() {
+            return false;
+        }
+        let Some(encounter) = self.encounter else {
+            return false;
+        };
+        let target = match cue {
+            0 => encounter.x.checked_sub(20).map(WalkTarget::Near),
+            1 => encounter.x.checked_add(48).map(WalkTarget::Exact),
+            _ => None,
+        };
+        let Some(target) = target else {
+            return false;
+        };
+        self.story_walk = Some(ScriptedWalk::new(target, self.actor.horizontal.position()));
+        self.story_next_move += 1;
+        true
+    }
+
+    /// Deliver the final cutscene marker after its two movement cues.
+    pub fn story_finish(&mut self) -> bool {
+        if !self.story_locked() || self.story_next_move != 2 || self.story_walk.is_some() {
+            return false;
+        }
+        let Some(end) = self
+            .encounter
+            .and_then(|encounter| encounter.x.checked_add(48))
+        else {
+            return false;
+        };
+        let Some(axis) = PixelAxis::from_snapshot(end, self.actor.horizontal.remainder()) else {
+            return false;
+        };
+        if !self
+            .bounds
+            .contains(end, self.actor.vertical.axis.position())
+        {
+            return false;
+        }
+        self.actor.horizontal = axis;
+        self.grip.facing = -1;
+        self.story_active = false;
+        self.story_completed = true;
+        self.encounter = None;
+        true
+    }
+
+    /// Drive the first authored scene's entry and scripted settling.
+    /// Cues must be supplied by the caller; this method does not render dialogue.
+    pub fn step_with_story(&mut self, input: RoomInput, grip: GripInput) -> Option<RoomTick> {
+        if self.ended || !self.in_bounds() {
+            return None;
+        }
+        if self.story_completed || !self.encounter.is_some_and(Encounter::locked) {
+            let tick = self.step_with_grip(input, grip)?;
+            let x = self.actor.horizontal.position();
+            let y = self.actor.vertical.axis.position();
+            if let Some(encounter) = self.encounter.as_mut().filter(|_| !self.story_completed) {
+                let on_ground = x
+                    .checked_sub(self.bounds.left)
+                    .zip(
+                        y.checked_sub(self.bounds.top)
+                            .and_then(|v| v.checked_add(1)),
+                    )
+                    .is_some_and(|(x, y)| {
+                        self.collision.blocks_posture(
+                            CollisionProbe::Ground,
+                            x,
+                            y,
+                            self.grip.crouched,
+                        )
+                    });
+                encounter.sample(x, y, self.grip.facing, on_ground);
+            }
+            return Some(tick);
+        }
+        let (x, y) = (
+            self.actor.horizontal.position(),
+            self.actor.vertical.axis.position(),
+        );
+        let block_at = |probe, x: i32, y: i32, crouched| {
+            let (Some(x), Some(y)) = (
+                x.checked_sub(self.bounds.left),
+                y.checked_sub(self.bounds.top),
+            ) else {
+                return true;
+            };
+            self.collision.blocks_posture(probe, x, y, crouched)
+        };
+        let grounded = self
+            .actor
+            .vertical
+            .is_grounded(|y| block_at(CollisionProbe::Ground, x, y, self.grip.crouched))?;
+        let mut actor = self.actor;
+        let remains_crouched =
+            self.grip.crouched && block_at(CollisionProbe::Horizontal, x, y, false);
+        let block = |probe, x, y| block_at(probe, x, y, remains_crouched);
+        let moving = self.story_walk.is_some_and(|walk| {
+            walk.drive(&mut actor, REFERENCE_DT, |x| {
+                block(CollisionProbe::Horizontal, x, y)
+            })
+        });
+        story::settle(&mut actor, grounded, moving, REFERENCE_DT);
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, block)?;
+        self.actor = actor;
+        self.story_active = true;
+        if !moving {
+            self.story_walk = None;
+        }
+        self.previous_jump_held = input.jump_held;
+        self.grip.current = None;
+        self.grip.crouched = remains_crouched;
+        self.ended = !self.in_bounds();
+        if grounded {
+            self.grip.stamina = 110.0;
+        }
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: self.ended,
+            side_exit: None,
+        })
     }
 
     /// Drive ordinary movement and stationary-wall grip. Dynamic surfaces,
@@ -446,6 +592,7 @@ impl RoomRun {
             grip.slide_remaining = 1.2;
         }
         self.actor = actor;
+        self.story_active = false;
         self.grip = grip;
         let motion = tick;
         self.previous_jump_held = input.jump_held;
@@ -558,6 +705,7 @@ impl RoomRun {
         next.grip.stamina = self.grip.stamina;
         next.grip.facing = self.grip.facing;
         next.grip.crouched = self.grip.crouched;
+        next.story_completed = self.story_completed;
         Ok(next)
     }
 
