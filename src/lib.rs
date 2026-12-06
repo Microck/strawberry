@@ -279,6 +279,7 @@ pub mod map;
 pub mod movement;
 
 pub mod atlas;
+pub mod bridge;
 pub mod climb;
 pub mod dialogue;
 pub mod locomotion;

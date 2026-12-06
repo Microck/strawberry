@@ -13,6 +13,7 @@ from xml.sax.saxutils import escape
 # Unlisted functions in preview modules are blue; unassessed tooling is gray.
 CHECKED = {
     "atlas": ("atlas-format", "decode region"),
+    "bridge": ("one-way-terrain", "step"),
     "climb": ("climb-kinematics", "begin step"),
     "dialogue": ("dialogue-format", "tokenize_section tokenize_line"),
     "locomotion": ("locomotion-oracle", "step_with_posture integrate_velocity"),
