@@ -85,3 +85,26 @@ fn sweep_against_authored_terrain_stops_with_edges_touching() {
     assert!(!t.overlaps(8, 0, 16, 8));
     assert_eq!(x.remainder().to_bits(), 0.0_f32.to_bits());
 }
+
+#[test]
+fn material_codes_are_preserved_and_background_never_collides() {
+    use strawberry_parity::terrain::RoomTiles;
+
+    let mut r = room(16, 8, Some("0a"));
+    r.children.push(Node {
+        name: "bg",
+        attributes: vec![("innerText", Value::Text("b3".into()))],
+        children: vec![],
+    });
+    let front = RoomTerrain::from_room(&r).unwrap();
+    let back = RoomTiles::background(&r).unwrap();
+    assert_eq!(front.material(0, 0), None);
+    assert_eq!(front.material(1, 0), Some(b'a'));
+    assert_eq!(back.material(0, 0), Some(b'b'));
+    assert_eq!(back.material(1, 0), Some(b'3'));
+    assert_eq!(back.material(-1, 0), None);
+    assert!(!front.overlaps(0, 0, 8, 8));
+    r.children[1].attributes[0].1 = Value::Text("bbb".into());
+    assert!(RoomTiles::background(&r).is_err());
+    assert_eq!(RoomTerrain::from_room(&r).unwrap(), front);
+}
