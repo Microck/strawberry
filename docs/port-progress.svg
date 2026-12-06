@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="722" viewBox="0 0 860 722" role="img" aria-labelledby="title description">
   <title id="title">Strawberry function progress</title>
-  <desc id="description">62 reference-tested, 236 in progress, 10 not assessed. Area represents source lines, not full-game completion.</desc>
+  <desc id="description">63 reference-tested, 235 in progress, 10 not assessed. Area represents source lines, not full-game completion.</desc>
   <defs>
     <clipPath id="mosaic"><rect x="26" y="34" width="808" height="638" rx="8"/></clipPath>
     <radialGradient id="checked" cx="48%" cy="44%" r="66%">
@@ -119,7 +119,7 @@
     <rect x="80.252" y="594.691" width="44.388" height="13.744" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>movement::quantized (src/movement.rs:191) · 8 source lines · In progress</title></rect>
     <rect x="80.252" y="608.434" width="44.388" height="53.258" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>refill::load_pickups (src/refill.rs:18) · 31 source lines · In progress</title></rect>
     <rect x="80.252" y="661.692" width="44.388" height="10.308" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>refill::marker (src/refill.rs:50) · 6 source lines · In progress</title></rect>
-    <rect x="124.640" y="518.927" width="27.440" height="27.791" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>refill::touch (src/refill.rs:57) · 10 source lines · In progress</title></rect>
+    <rect x="124.640" y="518.927" width="27.440" height="27.791" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>refill::touch (src/refill.rs:57) · evidence: docs/ordinary-dash.md · 10 source lines · Reference-tested</title></rect>
     <rect x="152.080" y="518.927" width="8.232" height="27.791" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>refill::take (src/refill.rs:68) · 3 source lines · In progress</title></rect>
     <rect x="160.312" y="518.927" width="16.464" height="13.895" fill="url(#checked)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>refill::advance (src/refill.rs:72) · evidence: docs/ordinary-dash.md · 3 source lines · Reference-tested</title></rect>
     <rect x="160.312" y="532.822" width="16.464" height="13.895" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>refill::ready (src/refill.rs:76) · 3 source lines · In progress</title></rect>
