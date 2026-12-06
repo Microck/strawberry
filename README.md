@@ -3,7 +3,9 @@
 Private engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
-The current milestone is the trace comparison foundation, not a playable port.
+The current build includes a playable Linux room preview. It is not a
+complete or visually faithful port. See the [viewport](docs/debug-viewport.md)
+and [room replays](docs/room-replay.md) for what works and what is missing.
 
 ## Run the checks
 

@@ -89,7 +89,8 @@ struct GripState {
     stamina: f32,
     facing: i32,
     hop_wait: i32,
-    hop_neutral: f32,
+    forced_move: f32,
+    forced_direction: Direction,
 }
 
 impl Default for GripState {
@@ -99,7 +100,8 @@ impl Default for GripState {
             stamina: 110.0,
             facing: 1,
             hop_wait: 0,
-            hop_neutral: 0.0,
+            forced_move: 0.0,
+            forced_direction: Direction::Neutral,
         }
     }
 }
@@ -268,7 +270,8 @@ impl RoomRun {
                 if can_hop {
                     actor.vertical.speed = actor.vertical.speed.min(-120.0);
                     grip.hop_wait = if has_wall { side } else { 0 };
-                    grip.hop_neutral = 0.2;
+                    grip.forced_move = 0.2;
+                    grip.forced_direction = Direction::Neutral;
                     if !has_wall {
                         actor.horizontal_speed = 100.0 * side as f32;
                     }
@@ -303,10 +306,10 @@ impl RoomRun {
                 actor.horizontal_speed = 100.0 * grip.hop_wait as f32;
                 grip.hop_wait = 0;
             }
-            let hop_neutral = grip.hop_neutral > 0.0;
-            grip.hop_neutral = (grip.hop_neutral - REFERENCE_DT).max(0.0);
-            let direction = if hop_neutral {
-                Direction::Neutral
+            let forced = grip.forced_move > 0.0;
+            grip.forced_move = (grip.forced_move - REFERENCE_DT).max(0.0);
+            let direction = if forced {
+                grip.forced_direction
             } else {
                 input.direction
             };
@@ -315,7 +318,7 @@ impl RoomRun {
             }
             let side = grip.facing;
             let may_attach = grip_input.held
-                && !hop_neutral
+                && !forced
                 && grip.stamina >= 20.0
                 && actor.vertical.speed >= 0.0
                 && actor.horizontal_speed * side as f32 >= 0.0
@@ -339,7 +342,37 @@ impl RoomRun {
                 climbing.speed = actor.vertical.speed;
                 grip.current = Some(climbing);
             } else {
-                tick = actor.step_with_collision(direction, jump, REFERENCE_DT, blocked)?;
+                let wall_jump = (jump.pressed
+                    && !grip_input.held
+                    && !actor.vertical.can_ground_jump(grounded, REFERENCE_DT))
+                .then(|| {
+                    [1_i32, -1].into_iter().find(|&side| {
+                        let shift = i64::from(x) + i64::from(side * 2);
+                        shift - 4 >= i64::from(bounds.left)
+                            && shift + 4 < i64::from(bounds.right)
+                            && x.checked_add(side * 3)
+                                .is_some_and(|target| solid(target, y))
+                    })
+                })
+                .flatten();
+                if let Some(side) = wall_jump {
+                    let away = if side > 0 {
+                        Direction::Left
+                    } else {
+                        Direction::Right
+                    };
+                    if direction != Direction::Neutral {
+                        grip.forced_move = 0.16;
+                        grip.forced_direction = away;
+                    }
+                    actor.horizontal_speed = -130.0 * side as f32;
+                    actor.vertical.start_wall_jump();
+                    tick.jumped = true;
+                    (tick.blocked_x, tick.blocked_y) =
+                        actor.integrate_velocity(REFERENCE_DT, blocked)?;
+                } else {
+                    tick = actor.step_with_collision(direction, jump, REFERENCE_DT, blocked)?;
+                }
             }
         }
         self.actor = actor;
