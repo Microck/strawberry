@@ -12,6 +12,7 @@ ALLOWED = {
     "tests/oracles/horizontal-source.tsv", "docs/horizontal-oracle.md",
     "src/map.rs", "tests/map_decode.rs", "docs/map-import.md",
     "src/terrain.rs", "tests/terrain.rs", "docs/room-terrain.md",
+    "src/vertical.rs", "tests/vertical.rs", "docs/vertical-oracle.md",
 }
 
 def main():

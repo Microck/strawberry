@@ -279,3 +279,4 @@ pub mod map;
 pub mod movement;
 
 pub mod terrain;
+pub mod vertical;
