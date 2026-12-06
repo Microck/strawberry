@@ -107,3 +107,21 @@ Private tests checked both character skins, all 12 portrait placements and
 flip directions, and the eight textbox close slots against the original
 English scene. This checks speaker presentation and transition order, not
 pixel output or the length of skipped effects.
+
+## Bridge rescue
+
+In the prologue bridge room, `--story-content` also enables the authored
+bird's rescue entrance. After the player jumps into the late-bridge
+window, the preview slows the actor and bridge updates to a stop. The
+window title reports the checkpoint. The dash lesson and prologue ending
+are not implemented here.
+
+Two private CelesteTAS crossings reached the original rescue. From their
+captured entrance snapshots, the Rust model matched position, carry,
+velocity and the first frozen update across 50 updates in each run.
+This does not compare the entire bridge crossing or its random stream.
+
+Both SDL commands reached the rescue from the authored bridge spawn with
+ordinary keyboard inputs, stayed frozen under held Right, and accepted
+reset and quit. The same input sequence without the option still fell
+and could be reset.

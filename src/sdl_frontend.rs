@@ -675,17 +675,21 @@ pub fn play(
             if !ended {
                 let input = keys.input();
                 let (row, phase) = if room.has_fall_lifecycle() {
-                    let step = room
-                        .step_playable_lifecycle(map, input, keys.grip())
-                        .map_err(|e| e.to_string())?;
+                    let (row, phase, dt) = if scene.is_some() {
+                        room.step_prologue_bridge(map, input, keys.grip())
+                            .map_err(|e| e.to_string())?
+                    } else {
+                        let (row, phase) = room
+                            .step_playable_lifecycle(map, input, keys.grip())
+                            .map_err(|e| e.to_string())?;
+                        (row, phase, REFERENCE_DT)
+                    };
                     let actor_present = !matches!(
-                        step.1,
+                        phase,
                         LifecycleEvent::Died | LifecycleEvent::Absent | LifecycleEvent::Spawned
                     );
-                    room.advance_bridge_world(actor_present, REFERENCE_DT, |min, max| {
-                        shake.sample(min, max)
-                    });
-                    step
+                    room.advance_bridge_world(actor_present, dt, |min, max| shake.sample(min, max));
+                    (row, phase)
                 } else if let Some(scene) = &mut scene {
                     let row = room
                         .step_with_story(input, keys.grip())
@@ -738,7 +742,15 @@ pub fn play(
                         unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                     }
                 }
-                if ended {
+                if scene.is_some() && room.bridge_rescue_frozen() {
+                    ended = true;
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Bridge rescue reached, dash lesson not yet implemented".as_ptr(),
+                        )
+                    };
+                } else if ended {
                     unsafe {
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
