@@ -15,6 +15,7 @@ CHECKED = {
     "atlas": ("atlas-format", "decode region"),
     "bridge": ("one-way-terrain", "step"),
     "climb": ("climb-kinematics", "begin step"),
+    "dash": ("ordinary-dash", "step"),
     "dialogue": ("dialogue-format", "tokenize_section tokenize_line plan_portrait_dialogue compile_reveal_page advance"),
     "font": ("dialogue-format", "from_xml measure"),
     "locomotion": ("locomotion-oracle", "step_with_posture integrate_velocity"),
@@ -27,7 +28,7 @@ CHECKED = {
     "tileset": ("tileset-format", "decode rule"),
     "vertical": ("vertical-oracle", "update_fall_cap update_velocity move_axis"),
 }
-PREVIEWS = set(CHECKED) | {"dash", "lib", "sdl_dialogue", "sdl_frontend", "sdl_terrain"}
+PREVIEWS = set(CHECKED) | {"lib", "sdl_dialogue", "sdl_frontend", "sdl_terrain"}
 PALETTE = {
     "checked": ("#26bd42", "#16802d", "Reference-tested"),
     "partial": ("#4e95e8", "#285587", "In progress"),
