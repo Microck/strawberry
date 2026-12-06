@@ -24,3 +24,12 @@ desktop compositor and original visual/audio parity are unverified.
 Use `play-route` with the same arguments to follow an unobstructed
 side exit. The debug camera switches to the next room immediately.
 This does not reproduce the original transition animation or timing.
+
+Both commands accept an optional `--atlas-dir <dir>` pointing to the
+local `Content/Graphics/Atlases` directory. This draws trimmed player
+body frames with the game's player origin and mirrors them around that
+origin. Idle, run, ascent and descent cycle selected frames at fixed
+preview intervals. The geometric terrain and camera remain unchanged.
+Hair, effects, and the original animation state machine are not
+implemented. No original textures are bundled, and a missing or
+incompatible atlas results in an error rather than a silent fallback.

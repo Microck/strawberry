@@ -146,13 +146,17 @@ fn play_room(
         locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
         vertical::NormalVertical,
     };
-    let args: Vec<_> = args.take(5).collect();
-    if args.len() != 4 {
-        let mode = if follow { "play-route" } else { "play-room" };
-        return Err(format!(
-            "usage: strawberry-parity {mode} <map.bin> <room> <x> <y>"
-        ));
-    }
+    let args: Vec<_> = args.take(7).collect();
+    let atlas = match args.as_slice() {
+        [_, _, _, _] => None,
+        [_, _, _, _, flag, path] if flag == "--atlas-dir" => Some(Path::new(path)),
+        _ => {
+            let mode = if follow { "play-route" } else { "play-room" };
+            return Err(format!(
+                "usage: strawberry-parity {mode} <map.bin> <room> <x> <y> [--atlas-dir <dir>]"
+            ));
+        }
+    };
     let bytes = read_limit(
         Path::new(&args[0]),
         strawberry_parity::map::MAX_MAP_BYTES,
@@ -172,6 +176,7 @@ fn play_room(
         vertical: NormalVertical::new(PixelAxis::new(coord(3)?), 0.0),
     };
     sdl_frontend::play(
+        atlas,
         || RoomRun::load(&map, room, actor).map_err(|e| e.to_string()),
         |room, side| {
             if follow {
@@ -196,8 +201,8 @@ fn run() -> Result<ExitCode, String> {
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-route"));
             #[cfg(all(feature = "sdl2", target_os = "linux"))]
             {
-                println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y>");
-                println!("usage: strawberry-parity play-route <map.bin> <room> <x> <y>");
+                println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y> [--atlas-dir <dir>]");
+                println!("usage: strawberry-parity play-route <map.bin> <room> <x> <y> [--atlas-dir <dir>]");
             }
             return Ok(ExitCode::SUCCESS);
         }

@@ -2,12 +2,14 @@
 
 use std::{
     ffi::{c_char, c_int, c_void, CStr, CString},
+    path::Path,
     ptr::NonNull,
     thread,
     time::{Duration, Instant},
 };
 
 use strawberry_parity::{
+    atlas::{Atlas, Sprite, Texture},
     movement::Direction,
     room_run::{RoomInput, RoomRun, SideExit},
 };
@@ -18,6 +20,14 @@ const INIT_VIDEO: u32 = 0x20;
 const WINDOW_CENTERED: i32 = 0x2fff0000;
 const WINDOW_RESIZABLE: u32 = 0x20;
 const RENDER_SOFTWARE: u32 = 1;
+// SDL_PIXELFORMAT_RGBA32 is the byte-order alias, not a native-endian u32 pixel.
+#[cfg(target_endian = "little")]
+const RGBA32: u32 = 0x1676_2004;
+#[cfg(target_endian = "big")]
+const RGBA32: u32 = 0x1646_2004;
+const BLEND_ALPHA: c_int = 1;
+const FLIP_HORIZONTAL: c_int = 1;
+const PLAYER_ORIGIN: [i32; 2] = [16, 32];
 const EVENT_QUIT: u32 = 0x100;
 const EVENT_WINDOW: u32 = 0x200;
 const EVENT_KEY_DOWN: u32 = 0x300;
@@ -69,6 +79,30 @@ extern "C" {
     fn SDL_RenderClear(renderer: *mut c_void) -> c_int;
     fn SDL_RenderFillRect(renderer: *mut c_void, rect: *const Rect) -> c_int;
     fn SDL_RenderPresent(renderer: *mut c_void);
+    fn SDL_CreateTexture(
+        renderer: *mut c_void,
+        format: u32,
+        access: c_int,
+        w: c_int,
+        h: c_int,
+    ) -> *mut c_void;
+    fn SDL_DestroyTexture(texture: *mut c_void);
+    fn SDL_UpdateTexture(
+        texture: *mut c_void,
+        rect: *const Rect,
+        pixels: *const c_void,
+        pitch: c_int,
+    ) -> c_int;
+    fn SDL_SetTextureBlendMode(texture: *mut c_void, mode: c_int) -> c_int;
+    fn SDL_RenderCopyEx(
+        renderer: *mut c_void,
+        texture: *mut c_void,
+        src: *const Rect,
+        dest: *const Rect,
+        angle: f64,
+        center: *const c_void,
+        flip: c_int,
+    ) -> c_int;
     fn SDL_PollEvent(event: *mut Event) -> c_int;
 }
 
@@ -111,6 +145,177 @@ impl Drop for Renderer {
     }
 }
 
+struct FrameTexture<'a> {
+    handle: NonNull<c_void>,
+    renderer: &'a Renderer,
+    sprite: Sprite,
+}
+
+impl Drop for FrameTexture<'_> {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyTexture(self.handle.as_ptr()) };
+    }
+}
+
+fn frame_offset(sprite: Sprite, left: bool) -> [i32; 2] {
+    let [x, y] = sprite.draw_offset;
+    let [ox, oy] = PLAYER_ORIGIN;
+    let x = if left {
+        ox - x - i32::from(sprite.rect.width)
+    } else {
+        x - ox
+    };
+    [x, y - oy]
+}
+
+impl FrameTexture<'_> {
+    fn draw(&self, x: i32, y: i32, left: bool) -> Result<(), String> {
+        let [dx, dy] = frame_offset(self.sprite, left);
+        let dest = Rect {
+            x: x.saturating_add(dx),
+            y: y.saturating_add(dy),
+            w: i32::from(self.sprite.rect.width),
+            h: i32::from(self.sprite.rect.height),
+        };
+        check(unsafe {
+            SDL_RenderCopyEx(
+                self.renderer.0.as_ptr(),
+                self.handle.as_ptr(),
+                std::ptr::null(),
+                &dest,
+                0.0,
+                std::ptr::null(),
+                if left { FLIP_HORIZONTAL } else { 0 },
+            )
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pose {
+    Idle,
+    Run,
+    Rise,
+    Fall,
+}
+
+impl Pose {
+    fn frame(self, ticks: u32) -> usize {
+        match self {
+            Self::Idle => (ticks / 6 % 9) as usize,
+            Self::Run => 9 + (ticks / 3 % 12) as usize,
+            Self::Rise => 21 + (ticks / 6 % 2) as usize,
+            Self::Fall => 23 + (ticks / 6).min(1) as usize,
+        }
+    }
+}
+
+struct Animation {
+    pose: Pose,
+    left: bool,
+    ticks: u32,
+}
+
+impl Default for Animation {
+    fn default() -> Self {
+        Self {
+            pose: Pose::Idle,
+            left: false,
+            ticks: 0,
+        }
+    }
+}
+
+impl Animation {
+    fn update(&mut self, direction: Direction, grounded: bool, vx: f32, vy: f32) {
+        match direction {
+            Direction::Left => self.left = true,
+            Direction::Right => self.left = false,
+            Direction::Neutral => {}
+        }
+        let pose = if !grounded {
+            if vy < 0.0 {
+                Pose::Rise
+            } else {
+                Pose::Fall
+            }
+        } else if vx.abs() > 0.0 {
+            Pose::Run
+        } else {
+            Pose::Idle
+        };
+        self.ticks = if pose != self.pose {
+            0
+        } else {
+            let next = self.ticks + 1;
+            match pose {
+                Pose::Idle => next % 54,
+                Pose::Run => next % 36,
+                Pose::Rise => next % 12,
+                Pose::Fall => next.min(6),
+            }
+        };
+        self.pose = pose;
+    }
+}
+
+struct PlayerFrames<'a>(Vec<FrameTexture<'a>>);
+
+impl<'a> PlayerFrames<'a> {
+    fn load(renderer: &'a Renderer, dir: &Path) -> Result<Self, String> {
+        let meta = super::read_limit(
+            &dir.join("Gameplay.meta"),
+            4 * 1024 * 1024,
+            "gameplay atlas metadata",
+        )?;
+        let atlas = Atlas::decode(&meta).map_err(|e| e.to_string())?;
+        let mut pages = std::collections::BTreeMap::new();
+        let mut frames = Vec::new();
+        for (prefix, count) in [("idle", 9), ("runFast", 12), ("jumpSlow", 4)] {
+            for index in 0..count {
+                let key = format!("characters/player/{prefix}{index:02}");
+                let sprite = *atlas
+                    .sprites
+                    .get(&key)
+                    .ok_or_else(|| format!("missing atlas frame: {key}"))?;
+                if !pages.contains_key(&sprite.page) && pages.len() >= 4 {
+                    return Err("player frames span too many gameplay pages".into());
+                }
+                let page = match pages.entry(sprite.page) {
+                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        let stem = &atlas.page_stems[sprite.page];
+                        let data = super::read_limit(
+                            &dir.join(format!("{stem}.data")),
+                            80 * 1024 * 1024,
+                            "gameplay atlas page",
+                        )?;
+                        e.insert(Texture::decode(&data).map_err(|e| e.to_string())?)
+                    }
+                };
+                if sprite.untrimmed_size != [32, 32]
+                    || sprite.rect.width > 32
+                    || sprite.rect.height > 32
+                {
+                    return Err(format!("invalid player frame dimensions: {key}"));
+                }
+                let rgba: Vec<[u8; 4]> = page
+                    .region(sprite.rect)
+                    .ok_or_else(|| format!("player frame outside atlas: {key}"))?
+                    .flatten()
+                    .copied()
+                    .collect();
+                frames.push(renderer.upload(sprite, &rgba)?);
+            }
+        }
+        Ok(Self(frames))
+    }
+
+    fn draw(&self, animation: &Animation, x: i32, y: i32) -> Result<(), String> {
+        self.0[animation.pose.frame(animation.ticks)].draw(x, y, animation.left)
+    }
+}
+
 impl Renderer {
     fn color(&self, (r, g, b): (u8, u8, u8)) -> Result<(), String> {
         check(unsafe { SDL_SetRenderDrawColor(self.0.as_ptr(), r, g, b, 255) })
@@ -121,7 +326,34 @@ impl Renderer {
         check(unsafe { SDL_RenderFillRect(self.0.as_ptr(), &rect) })
     }
 
-    fn draw(&self, room: &RoomRun) -> Result<(), String> {
+    fn upload(&self, sprite: Sprite, pixels: &[[u8; 4]]) -> Result<FrameTexture<'_>, String> {
+        let w = i32::from(sprite.rect.width);
+        let h = i32::from(sprite.rect.height);
+        let handle = NonNull::new(unsafe { SDL_CreateTexture(self.0.as_ptr(), RGBA32, 0, w, h) })
+            .ok_or_else(sdl_error)?;
+        let frame = FrameTexture {
+            handle,
+            renderer: self,
+            sprite,
+        };
+        check(unsafe {
+            SDL_UpdateTexture(
+                handle.as_ptr(),
+                std::ptr::null(),
+                pixels.as_ptr().cast(),
+                w * 4,
+            )
+        })?;
+        check(unsafe { SDL_SetTextureBlendMode(handle.as_ptr(), BLEND_ALPHA) })?;
+        Ok(frame)
+    }
+
+    fn draw(
+        &self,
+        room: &RoomRun,
+        frames: Option<&PlayerFrames<'_>>,
+        animation: &Animation,
+    ) -> Result<(), String> {
         let x = room
             .actor
             .horizontal
@@ -163,13 +395,14 @@ impl Renderer {
                 self.fill(left - camera_x, top - camera_y, right - left, 5)?;
             }
         }
-        self.color((241, 107, 137))?;
-        self.fill(
-            x.saturating_sub(camera_x).saturating_sub(4),
-            y.saturating_sub(camera_y).saturating_sub(11),
-            8,
-            11,
-        )?;
+        let x = x.saturating_sub(camera_x);
+        let y = y.saturating_sub(camera_y);
+        if let Some(frames) = frames {
+            frames.draw(animation, x, y)?;
+        } else {
+            self.color((241, 107, 137))?;
+            self.fill(x.saturating_sub(4), y.saturating_sub(11), 8, 11)?;
+        }
         unsafe { SDL_RenderPresent(self.0.as_ptr()) };
         Ok(())
     }
@@ -197,6 +430,7 @@ impl Keys {
 }
 
 pub fn play(
+    atlas_dir: Option<&Path>,
     mut load: impl FnMut() -> Result<RoomRun, String>,
     mut follow: impl FnMut(&RoomRun, SideExit) -> Result<Option<RoomRun>, String>,
 ) -> Result<(), String> {
@@ -221,11 +455,15 @@ pub fn play(
             .ok_or_else(sdl_error)?,
     );
     check(unsafe { SDL_RenderSetLogicalSize(renderer.0.as_ptr(), WIDTH, HEIGHT) })?;
+    let frames = atlas_dir
+        .map(|dir| PlayerFrames::load(&renderer, dir))
+        .transpose()?;
+    let mut animation = Animation::default();
     let mut room = load()?;
     let mut keys = Keys::default();
     let mut ended = false;
     let mut next = Instant::now();
-    renderer.draw(&room)?;
+    renderer.draw(&room, frames.as_ref(), &animation)?;
     loop {
         let mut event = Event { pad: [0; 7] };
         while unsafe { SDL_PollEvent(&mut event) } == 1 {
@@ -245,6 +483,7 @@ pub fn play(
                         SCAN_SPACE => keys.jump = held,
                         SCAN_R if held && bytes[13] == 0 => {
                             room = load()?;
+                            animation = Animation::default();
                             ended = false;
                             next = Instant::now();
                             unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
@@ -258,7 +497,14 @@ pub fn play(
         let now = Instant::now();
         if now >= next {
             if !ended {
-                let row = room.step(keys.input()).ok_or("invalid room motion")?;
+                let input = keys.input();
+                let row = room.step(input).ok_or("invalid room motion")?;
+                animation.update(
+                    input.direction,
+                    row.motion.before_move_grounded && !row.motion.jumped,
+                    room.actor.horizontal_speed,
+                    room.actor.vertical.speed,
+                );
                 ended = row.left_bounds || row.side_exit.is_some();
                 if let Some(side) = row.side_exit {
                     if let Some(next_room) = follow(&room, side)? {
@@ -281,7 +527,7 @@ pub fn play(
                     };
                 }
             }
-            renderer.draw(&room)?;
+            renderer.draw(&room, frames.as_ref(), &animation)?;
             next = next.checked_add(FRAME).unwrap_or(now);
             if now.saturating_duration_since(next) > FRAME * 4 {
                 next = now + FRAME;
@@ -289,5 +535,52 @@ pub fn play(
         } else {
             thread::sleep(Duration::from_millis(1));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn asymmetric_trim_mirrors_around_the_player_pivot() {
+        let sprite = Sprite {
+            page: 0,
+            rect: SpriteRect {
+                x: 70,
+                y: 210,
+                width: 9,
+                height: 13,
+            },
+            draw_offset: [10, 17],
+            untrimmed_size: [32, 32],
+        };
+        assert_eq!(frame_offset(sprite, false), [-6, -15]);
+        assert_eq!(frame_offset(sprite, true), [-3, -15]);
+    }
+
+    #[test]
+    fn preview_switches_ranges_and_retains_facing_without_input() {
+        let mut a = Animation::default();
+        for _ in 0..6 {
+            a.update(Direction::Neutral, true, 0.0, 0.0);
+        }
+        assert_eq!(a.pose.frame(a.ticks), 1);
+        a.update(Direction::Left, true, -3.0, 0.0);
+        assert!(a.left);
+        assert_eq!(a.pose.frame(a.ticks), 9);
+        a.update(Direction::Neutral, false, -1.0, -3.0);
+        assert!(a.left);
+        assert_eq!(a.pose.frame(a.ticks), 21);
+        a.update(Direction::Neutral, false, 0.0, 3.0);
+        assert_eq!(a.pose.frame(a.ticks), 23);
+        for _ in 0..80 {
+            a.update(Direction::Neutral, false, 0.0, 3.0);
+        }
+        assert_eq!(a.pose.frame(a.ticks), 24);
+        a.update(Direction::Right, true, 1.0, 0.0);
+        assert!(!a.left);
+        assert_eq!(a.pose.frame(a.ticks), 9);
     }
 }
