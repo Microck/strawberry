@@ -279,6 +279,7 @@ pub mod map;
 pub mod movement;
 
 pub mod atlas;
+pub mod climb;
 pub mod locomotion;
 pub mod room_collision;
 pub mod room_run;
