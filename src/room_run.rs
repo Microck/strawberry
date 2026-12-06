@@ -1,5 +1,7 @@
 //! Runtime for one authored room, with explicit checkpoints and exit boundaries.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::{
     bridge::BridgeEvent,
     climb::{AttachedClimb, ClimbContact, ClimbMotion},
@@ -214,6 +216,7 @@ pub struct RoomRun {
     bridge_rescue: Option<BridgeRescue>,
     bridge_dash: Option<BridgeTutorialDash>,
     ordinary_dash: Option<DashControl>,
+    broken_dash_blocks: BTreeMap<String, BTreeSet<i32>>,
     up_handoff: Option<UpHandoff>,
     automatic_jump: bool,
     floor_springs: Option<Vec<FloorSpring>>,
@@ -367,6 +370,7 @@ impl RoomRun {
             bridge_rescue: BridgeRescue::load(room, bounds.left, bounds.top),
             bridge_dash: None,
             ordinary_dash: None,
+            broken_dash_blocks: BTreeMap::new(),
             up_handoff: None,
             automatic_jump: false,
             floor_springs: None,
@@ -697,7 +701,27 @@ impl RoomRun {
             .flat_map(|n| &n.children)
             .find(|n| room_name(n) == Ok(self.name.as_str()))
             .ok_or(TerrainError("missing dash block room"))?;
-        self.collision.dash_blocks = Some(DashBlock::from_room(level)?);
+        let already_broken = self.broken_dash_blocks.get(&self.name);
+        let mut blocks = DashBlock::read_room_blocks(level)?;
+        if let Some(broken) = already_broken {
+            for block in &mut blocks {
+                block.intact = !block.persistent_id.is_some_and(|id| broken.contains(&id));
+            }
+        }
+        self.collision.dash_blocks = Some(blocks);
+        Ok(())
+    }
+
+    fn restore_dash_blocks_from(
+        &mut self,
+        previous: &Self,
+        map: &Map<'_>,
+    ) -> Result<(), TerrainError> {
+        if previous.collision.dash_blocks.is_some() {
+            self.broken_dash_blocks
+                .clone_from(&previous.broken_dash_blocks);
+            self.enable_dash_blocks(map)?;
+        }
         Ok(())
     }
 
@@ -983,9 +1007,7 @@ impl RoomRun {
                 if self.collision.crumbles.is_some() {
                     fresh.enable_crumble_blocks(map)?;
                 }
-                if self.collision.dash_blocks.is_some() {
-                    fresh.enable_dash_blocks(map)?;
-                }
+                fresh.restore_dash_blocks_from(self, map)?;
                 if self.lifecycle_enabled {
                     fresh.enable_fall_lifecycle(map);
                 }
@@ -1286,7 +1308,13 @@ impl RoomRun {
                             .and_then(|x| x.checked_add(side));
                         let y = actor.vertical.axis.position().checked_sub(bounds.top);
                         if let (Some(x), Some(y)) = (x, y) {
-                            if self.collision.break_horizontal_dash_block(x, y) {
+                            if let Some(block) = self.collision.break_horizontal_dash_block(x, y) {
+                                if let Some(id) = block.persistent_id {
+                                    self.broken_dash_blocks
+                                        .entry(self.name.clone())
+                                        .or_default()
+                                        .insert(id);
+                                }
                                 // Contact already integrated this tick; rise begins next tick.
                                 actor.horizontal_speed = -120.0 * side as f32;
                                 actor.vertical.start_rebound();
@@ -1687,6 +1715,7 @@ impl RoomRun {
         actor.horizontal_speed = actor.horizontal_speed.round_ties_even();
         actor.vertical.finish_side_transition(y);
         let mut next = Self::load(map, name, actor)?;
+        next.restore_dash_blocks_from(self, map)?;
         let local_y = y
             .checked_sub(bounds.top)
             .ok_or(TerrainError("invalid transition Y"))?;
@@ -1761,6 +1790,7 @@ impl RoomRun {
         let mut landing = actor;
         landing.vertical.axis = PixelAxis::new(target_y);
         let mut next = Self::load(map, name, landing)?;
+        next.restore_dash_blocks_from(self, map)?;
         let to_x = x.checked_sub(bounds.left).ok_or(INVALID)?;
         let from_x = x.checked_sub(self.bounds.left).ok_or(INVALID)?;
         for step in target_y..=y {

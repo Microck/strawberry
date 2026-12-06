@@ -516,7 +516,6 @@ fn play_viewport(
                     next.enable_floor_springs(map).map_err(|e| e.to_string())?;
                     next.enable_zip_movers(map).map_err(|e| e.to_string())?;
                     next.enable_crumble_blocks(map).map_err(|e| e.to_string())?;
-                    next.enable_dash_blocks(map).map_err(|e| e.to_string())?;
                 }
                 if next.has_fall_lifecycle() {
                     next.enable_bridge_collapse().map_err(|e| e.to_string())?;

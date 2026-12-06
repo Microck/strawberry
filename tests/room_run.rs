@@ -973,3 +973,136 @@ fn walking_disabled_flag_terrain_and_diagonal_contacts_do_not_break_blocks() {
         assert_eq!(run.dash_block_rectangles().count(), 1);
     }
 }
+
+fn mark_dash_block_persistent(level: &mut Node<'static>, permanent: bool) {
+    level.children[1].children[0].attributes.extend([
+        ("id", Value::Int(17)),
+        ("permanent", Value::Bool(permanent)),
+    ]);
+}
+
+fn break_first_dash_block(run: &mut RoomRun) {
+    use strawberry_parity::room_run::GripInput;
+    let right = RoomInput::from_code(b'2').unwrap();
+    for frame in 0..6 {
+        run.step_with_dash(right, GripInput::default(), frame == 0)
+            .unwrap();
+    }
+    assert_eq!(run.dash_block_rectangles().count(), 0);
+}
+
+#[test]
+fn permanent_dash_break_survives_death_but_nonpermanent_break_does_not() {
+    use strawberry_parity::room_run::{GripInput, LifecycleEvent};
+
+    for permanent in [true, false] {
+        let mut m = dash_block_room(true, false);
+        let level = &mut m.root.children[0].children[0];
+        mark_dash_block_persistent(level, permanent);
+        level.children[1].children.extend([
+            Node {
+                name: "player",
+                attributes: vec![("x", Value::Byte(8)), ("y", Value::Byte(112))],
+                children: vec![],
+            },
+            Node {
+                name: "spikesUp",
+                attributes: vec![("x", Value::Byte(24)), ("y", Value::Byte(112))],
+                children: vec![],
+            },
+        ]);
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-57, 120)).unwrap();
+        run.enable_ordinary_dash();
+        run.enable_dash_blocks(&m).unwrap();
+        run.enable_spike_respawn(&m).unwrap();
+        break_first_dash_block(&mut run);
+        run.actor = checkpoint(-70, 120);
+        let idle = RoomInput::from_code(b'0').unwrap();
+        let mut event = || {
+            run.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+                .unwrap()
+                .1
+        };
+        assert_eq!(event(), LifecycleEvent::Died);
+        for _ in 0..94 {
+            assert_eq!(event(), LifecycleEvent::Absent);
+        }
+        assert_eq!(event(), LifecycleEvent::Spawned);
+        assert_eq!(run.dash_block_rectangles().count(), usize::from(!permanent));
+        assert_eq!(run.spike_respawn_point(), Some([-88, 120]));
+        let mut reset = RoomRun::load(&m, "lvl_test", checkpoint(-57, 120)).unwrap();
+        reset.enable_dash_blocks(&m).unwrap();
+        assert_eq!(reset.dash_block_rectangles().count(), 1);
+    }
+}
+
+#[test]
+fn dash_breaks_are_room_scoped_across_round_trip() {
+    use strawberry_parity::room_run::{GripInput, SideExit};
+
+    for permanent in [true, false] {
+        let mut m = dash_block_room(true, false);
+        let first = &mut m.root.children[0].children[0];
+        mark_dash_block_persistent(first, permanent);
+        let mut second = dash_block_room(true, false)
+            .root
+            .children
+            .remove(0)
+            .children
+            .remove(0);
+        second.attributes[0].1 = Value::Text("lvl_next".into());
+        second.attributes[1].1 = Value::Int(32);
+        mark_dash_block_persistent(&mut second, true);
+        m.root.children[0].children.push(second);
+
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-57, 120)).unwrap();
+        run.enable_ordinary_dash();
+        run.enable_dash_blocks(&m).unwrap();
+        break_first_dash_block(&mut run);
+        run.actor = checkpoint(28, 120);
+        let cross = |r: &mut RoomRun, code| {
+            let input = RoomInput::from_code(code).unwrap();
+            (0..20)
+                .find_map(|_| {
+                    r.step_with_dash(input, GripInput::default(), false)
+                        .unwrap()
+                        .side_exit
+                })
+                .unwrap()
+        };
+        let right = cross(&mut run, b'2');
+        assert_eq!(right, SideExit::Right);
+        let mut next = run.enter_side_room(&m, right).unwrap();
+        assert_eq!(next.dash_block_rectangles().count(), 1);
+
+        let left = cross(&mut next, b'4');
+        assert_eq!(left, SideExit::Left);
+        let back = next.enter_side_room(&m, left).unwrap();
+        assert_eq!(
+            back.dash_block_rectangles().count(),
+            usize::from(!permanent)
+        );
+    }
+}
+
+#[test]
+fn permanent_dash_block_ids_must_exist_and_be_unique_in_each_room() {
+    let mut m = dash_block_room(true, false);
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-57, 120)).unwrap();
+    let level = &mut m.root.children[0].children[0];
+    mark_dash_block_persistent(level, true);
+    let mut other = dash_block_room(true, false)
+        .root
+        .children
+        .remove(0)
+        .children
+        .remove(0);
+    mark_dash_block_persistent(&mut other, true);
+    let a = other.children[1].children.remove(0);
+    level.children[1].children.push(a);
+    assert!(run.enable_dash_blocks(&m).is_err());
+    let entities = &mut m.root.children[0].children[0].children[1].children;
+    entities.pop();
+    entities[0].attributes.retain(|(key, _)| *key != "id");
+    assert!(run.enable_dash_blocks(&m).is_err());
+}

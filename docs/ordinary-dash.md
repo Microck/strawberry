@@ -141,8 +141,21 @@ breaks. The actor starts its rebound at 120 px/s away and 120 px/s up,
 with a short automatic rise. Terrain or another solid at the same probe
 takes precedence over the block.
 
-The break lasts for the current room instance. Maintenance of permanent
-breaks across death and room re-entry, angled dash variants, other break
-sources, and original effects are not covered. Both Linux SDL commands
-were checked for walking contact, break and rebound, a disabled block,
-reset, and quit using a synthetic room. This is not a matched room replay.
+A block marked permanent with an authored ID stays broken within the
+current preview session, including death and room re-entry. IDs are
+scoped by room; unmarked blocks return when their room is reloaded.
+Resetting the preview starts a clean session. This state is not written
+to a save file. Angled dash variants, other break sources, and original
+effects remain outside this slice.
+
+Both Linux SDL commands were checked for walking contact, break and
+rebound, a disabled block, reset, and quit using a synthetic room.
+Separate synthetic fixtures verify permanent and temporary breaks
+through spike death and an outward and return room crossing. These are
+not matched room replays.
+
+The Linux 1.4.0.0 map import loaded 109 dash blocks, 43 marked permanent,
+across all 824 room records. Both Linux SDL commands also broke the
+authored block in Forsaken City's sixth preview room from a direct start
+and restored it on a fresh reset. Neither check establishes original-game
+break persistence or route parity.
