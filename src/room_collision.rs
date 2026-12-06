@@ -1,6 +1,7 @@
 //! Room-local authored solids and stationary one-way platforms.
 
 use crate::{
+    bridge::{BridgeEvent, PlankClock},
     locomotion::CollisionProbe,
     map::{Node, Value},
     terrain::{RoomTerrain, TerrainError},
@@ -11,12 +12,48 @@ struct Platform {
     left: i32,
     right: i32,
     top: i32,
+    collidable: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BridgeLayout {
+    origin: i32,
+    width: i32,
+    start: usize,
+    end: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct RoomCollision {
     pub terrain: RoomTerrain,
     platforms: Vec<Platform>,
+    bridges: Vec<BridgeLayout>,
+}
+
+pub(crate) struct BridgeSimulation(Vec<PlankClock>);
+
+impl BridgeSimulation {
+    pub(crate) fn advance(
+        &mut self,
+        collision: &mut RoomCollision,
+        x: Option<f32>,
+        dt: f32,
+        mut sample: impl FnMut(f32, f32) -> f32,
+    ) -> Vec<(usize, BridgeEvent)> {
+        let mut events = Vec::new();
+        for (bridge, (clock, layout)) in self.0.iter_mut().zip(&collision.bridges).enumerate() {
+            for event in clock.step(x, dt, &mut sample) {
+                if let BridgeEvent::Released(tile) = event {
+                    if let Some(plank) = collision.platforms[layout.start..layout.end].get_mut(tile)
+                    {
+                        plank.collidable = false;
+                    }
+                }
+                events.push((bridge, event));
+            }
+        }
+        events
+    }
 }
 
 pub(crate) fn coord(node: &Node<'_>, name: &str) -> Option<i32> {
@@ -33,9 +70,10 @@ pub(crate) fn coord(node: &Node<'_>, name: &str) -> Option<i32> {
 fn append_intact_bridge(
     entity: &Node<'_>,
     platforms: &mut Vec<Platform>,
-) -> Result<(), TerrainError> {
+) -> Result<BridgeLayout, TerrainError> {
     const BAD: TerrainError = TerrainError("invalid intact bridge geometry");
-    let mut left = coord(entity, "x").ok_or(BAD)?;
+    let origin = coord(entity, "x").ok_or(BAD)?;
+    let mut left = origin;
     let top = coord(entity, "y").ok_or(BAD)?;
     let width = coord(entity, "width")
         .filter(|w| (1..=16_384).contains(w))
@@ -49,6 +87,7 @@ fn append_intact_bridge(
     }
 
     let mut plank = 0;
+    let start = platforms.len();
     while left < end {
         let span = if matches!(plank % 11, 0 | 9) { 16 } else { 8 };
         let right = left.checked_add(span).ok_or(BAD)?;
@@ -56,12 +95,22 @@ fn append_intact_bridge(
             if platforms.len() >= 16_384 {
                 return Err(TerrainError("too many one-way spans"));
             }
-            platforms.push(Platform { left, right, top });
+            platforms.push(Platform {
+                left,
+                right,
+                top,
+                collidable: true,
+            });
         }
         left = right;
         plank += 1;
     }
-    Ok(())
+    Ok(BridgeLayout {
+        origin,
+        width,
+        start,
+        end: platforms.len(),
+    })
 }
 
 impl RoomCollision {
@@ -70,6 +119,7 @@ impl RoomCollision {
     pub fn from_room(room: &Node<'_>) -> Result<Self, TerrainError> {
         let terrain = RoomTerrain::from_room(room)?;
         let mut platforms = Vec::new();
+        let mut bridges = Vec::new();
         for entity in room
             .children
             .iter()
@@ -77,7 +127,10 @@ impl RoomCollision {
             .flat_map(|n| n.children.iter())
         {
             if entity.name == "bridge" {
-                append_intact_bridge(entity, &mut platforms)?;
+                let bridge = append_intact_bridge(entity, &mut platforms)?;
+                if bridge.start != bridge.end {
+                    bridges.push(bridge);
+                }
                 continue;
             }
             if entity.name != "jumpThru" {
@@ -89,17 +142,47 @@ impl RoomCollision {
                 .filter(|&w| w > 0)
                 .and_then(|w| left.checked_add(w))
                 .ok_or(TerrainError("invalid one-way width"))?;
-            platforms.push(Platform { left, right, top });
+            platforms.push(Platform {
+                left,
+                right,
+                top,
+                collidable: true,
+            });
         }
-        Ok(Self { terrain, platforms })
+        Ok(Self {
+            terrain,
+            platforms,
+            bridges,
+        })
+    }
+
+    pub(crate) fn bridge_simulation(&self) -> Result<BridgeSimulation, TerrainError> {
+        self.bridges
+            .iter()
+            .map(|layout| {
+                PlankClock::new(
+                    layout.origin as f32,
+                    layout.width as f32,
+                    self.platforms[layout.start..layout.end]
+                        .iter()
+                        .map(|p| p.left as f32)
+                        .collect(),
+                )
+                .ok_or(TerrainError("invalid bridge simulation coordinates"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(BridgeSimulation)
     }
 
     pub fn one_way_spans(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
-        self.platforms.iter().map(|p| (p.left, p.right, p.top))
+        self.platforms
+            .iter()
+            .filter(|p| p.collidable)
+            .map(|p| (p.left, p.right, p.top))
     }
 
     pub fn one_way_count(&self) -> usize {
-        self.platforms.len()
+        self.one_way_spans().count()
     }
 
     /// Test the candidate position of the normal standing collider.
@@ -126,7 +209,8 @@ impl RoomCollision {
         };
         if probe == CollisionProbe::OverlappingOneWay {
             return self.platforms.iter().any(|p| {
-                left < p.right
+                p.collidable
+                    && left < p.right
                     && p.left < right
                     && i64::from(top) < i64::from(p.top) + 5
                     && p.top < y
@@ -134,9 +218,11 @@ impl RoomCollision {
         }
         self.terrain.overlaps(left, top, right, y)
             || (matches!(probe, CollisionProbe::Ground | CollisionProbe::Down)
-                && self
-                    .platforms
-                    .iter()
-                    .any(|p| p.top.checked_add(1) == Some(y) && left < p.right && p.left < right))
+                && self.platforms.iter().any(|p| {
+                    p.collidable
+                        && p.top.checked_add(1) == Some(y)
+                        && left < p.right
+                        && p.left < right
+                }))
     }
 }

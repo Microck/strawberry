@@ -26,6 +26,7 @@ enum ReplayKind {
     Route,
     Climb,
     Story,
+    Collapse,
 }
 
 impl ReplayKind {
@@ -36,6 +37,7 @@ impl ReplayKind {
             Self::Route => "replay-route",
             Self::Climb => "replay-climb",
             Self::Story => "replay-story",
+            Self::Collapse => "replay-collapse",
         }
     }
 }
@@ -45,17 +47,23 @@ fn replay_room(
     kind: ReplayKind,
 ) -> Result<ExitCode, String> {
     use strawberry_parity::{
+        bridge::BridgeEvent,
         locomotion::NormalLocomotion,
         movement::PixelAxis,
-        room_run::{GripInput, RoomInput, RoomRun, SideExit},
+        room_run::{GripInput, RoomInput, RoomRun, SideExit, REFERENCE_DT},
         vertical::NormalVertical,
     };
     let follow = !matches!(kind, ReplayKind::Room | ReplayKind::Buffered);
-    let with_grip = matches!(kind, ReplayKind::Climb | ReplayKind::Story);
-    let story = matches!(kind, ReplayKind::Story);
-    let args: Vec<_> = args.take(8).collect();
-    if args.len() != 7 {
-        return Err(ROOM_USAGE.replace("replay-room", kind.command()));
+    let story = matches!(kind, ReplayKind::Story | ReplayKind::Collapse);
+    let with_grip = story || matches!(kind, ReplayKind::Climb);
+    let collapse = matches!(kind, ReplayKind::Collapse);
+    let args: Vec<_> = args.take(9).collect();
+    if args.len() != 7 + usize::from(collapse) {
+        let mut usage = ROOM_USAGE.replace("replay-room", kind.command());
+        if collapse {
+            usage.push_str(" <bridge-durations.txt>");
+        }
+        return Err(usage);
     }
     let field = |i: usize| {
         args[i]
@@ -95,6 +103,24 @@ fn replay_room(
     if matches!(kind, ReplayKind::Buffered) {
         room.enable_buffered_jump();
     }
+    let mut durations = Vec::new();
+    if collapse {
+        room.enable_bridge_collapse().map_err(|e| e.to_string())?;
+        let bytes = read_limit(Path::new(&args[7]), 32_768, "bridge durations")?;
+        for token in std::str::from_utf8(&bytes)
+            .map_err(|_| "invalid bridge duration encoding")?
+            .split_ascii_whitespace()
+        {
+            durations.push(
+                token
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| (0.1..=0.5).contains(v))
+                    .ok_or("invalid bridge shake duration")?,
+            );
+        }
+    }
+    let mut durations = durations.into_iter();
     let bytes = read_limit(Path::new(&args[6]), 36_002, "inputs")?;
     let script = bytes
         .strip_suffix(b"\r\n")
@@ -134,6 +160,9 @@ fn replay_room(
     if story {
         columns.push_str("\tscripted");
     }
+    if collapse {
+        columns.push_str("\tbridge-events");
+    }
     writeln!(out, "{columns}").map_err(write_error)?;
     for (i, (input, grip, cue)) in inputs.into_iter().enumerate() {
         if let Some(cue) = cue {
@@ -152,6 +181,25 @@ fn replay_room(
             room.step_with_grip(input, grip)
         }
         .ok_or_else(|| format!("invalid motion at tick {}", i + 1))?;
+        let mut bridge_error = false;
+        let bridge_events = if collapse {
+            room.advance_bridge_world(true, REFERENCE_DT, |min, max| {
+                if let Some(duration) = durations.next().filter(|v| (min..=max).contains(v)) {
+                    duration
+                } else {
+                    bridge_error = true;
+                    min
+                }
+            })
+        } else {
+            Vec::new()
+        };
+        if bridge_error {
+            return Err(format!(
+                "missing or out-of-range bridge duration at tick {}",
+                i + 1
+            ));
+        }
         let a = room.actor;
         let exit = match (row.side_exit, row.left_bounds) {
             (Some(SideExit::Left), _) => "left",
@@ -190,6 +238,20 @@ fn replay_room(
         if story {
             write!(out, "\t{}", u8::from(room.story_locked())).map_err(write_error)?;
         }
+        if collapse {
+            write!(out, "\t").map_err(write_error)?;
+            if bridge_events.is_empty() {
+                write!(out, "-").map_err(write_error)?;
+            }
+            for (event_index, (bridge, event)) in bridge_events.into_iter().enumerate() {
+                let (kind, plank) = match event {
+                    BridgeEvent::Queued(plank) => ("q", plank),
+                    BridgeEvent::Released(plank) => ("r", plank),
+                };
+                let sep = if event_index == 0 { "" } else { "," };
+                write!(out, "{sep}{kind}{bridge}:{plank}").map_err(write_error)?;
+            }
+        }
         writeln!(out).map_err(write_error)?;
         if let Some(side) = row.side_exit.filter(|_| follow) {
             room = room
@@ -198,6 +260,9 @@ fn replay_room(
         } else if exit != "-" {
             break;
         }
+    }
+    if durations.next().is_some() {
+        return Err("unused bridge durations".into());
     }
     out.flush().map_err(write_error)?;
     Ok(ExitCode::SUCCESS)
@@ -293,6 +358,10 @@ fn run() -> Result<ExitCode, String> {
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-route"));
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-climb"));
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-story"));
+            println!(
+                "{} <bridge-durations.txt>",
+                ROOM_USAGE.replace("replay-room", "replay-collapse")
+            );
             #[cfg(all(feature = "sdl2", target_os = "linux"))]
             {
                 println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>]");
@@ -305,6 +374,7 @@ fn run() -> Result<ExitCode, String> {
         Some("replay-route") => return replay_room(args, ReplayKind::Route),
         Some("replay-climb") => return replay_room(args, ReplayKind::Climb),
         Some("replay-story") => return replay_room(args, ReplayKind::Story),
+        Some("replay-collapse") => return replay_room(args, ReplayKind::Collapse),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-room") => return play_room(args, false),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]

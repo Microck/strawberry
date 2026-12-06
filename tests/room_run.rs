@@ -406,3 +406,67 @@ fn side_handoff_keeps_buffered_mode_in_the_next_room() {
     assert_eq!(next.actor.vertical.axis.position(), 24);
     assert!(next.step(jump).unwrap().motion.jumped);
 }
+
+#[test]
+fn bridge_plank_remains_solid_until_its_world_timer_releases_it() {
+    use strawberry_parity::{bridge::BridgeEvent, locomotion::CollisionProbe::Ground};
+
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    level.attributes = vec![
+        ("name", Value::Text("lvl_test".into())),
+        ("x", Value::Byte(0)),
+        ("y", Value::Byte(0)),
+        ("width", Value::Byte(240)),
+        ("height", Value::Byte(80)),
+    ];
+    let gap = |x| Node {
+        name: "node",
+        attributes: vec![("x", Value::Int(x))],
+        children: vec![],
+    };
+    level.children = vec![Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![
+            Node {
+                name: "bridge",
+                attributes: vec![
+                    ("x", Value::Byte(0)),
+                    ("y", Value::Byte(32)),
+                    ("width", Value::Byte(200)),
+                ],
+                children: vec![gap(199), gap(200)],
+            },
+            Node {
+                name: "jumpThru",
+                attributes: vec![
+                    ("x", Value::Byte(0)),
+                    ("y", Value::Byte(56)),
+                    ("width", Value::Byte(16)),
+                ],
+                children: vec![],
+            },
+        ],
+    }];
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(112, 32)).unwrap();
+    let dt = strawberry_parity::room_run::REFERENCE_DT;
+    assert!(run
+        .advance_bridge_world(true, dt, |_, _| unreachable!())
+        .is_empty());
+    run.enable_bridge_collapse().unwrap();
+    let queued = run.advance_bridge_world(true, dt, |_, _| 0.1);
+    assert_eq!(queued.first(), Some(&(0, BridgeEvent::Queued(0))));
+    assert!(run.collision.blocks_standing(Ground, 6, 33));
+    for _ in 0..4 {
+        assert!(run
+            .advance_bridge_world(false, dt, |_, _| unreachable!())
+            .is_empty());
+        assert!(run.collision.blocks_standing(Ground, 6, 33));
+    }
+    let released = run.advance_bridge_world(false, dt, |_, _| unreachable!());
+    assert_eq!(released.first(), Some(&(0, BridgeEvent::Released(0))));
+    assert!(!run.collision.blocks_standing(Ground, 6, 33));
+    assert!(run.collision.blocks_standing(Ground, 6, 57));
+    assert!(run.collision.blocks_standing(Ground, 180, 33));
+}

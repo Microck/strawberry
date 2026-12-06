@@ -1,11 +1,12 @@
 //! Runtime for one authored room, with explicit checkpoints and exit boundaries.
 
 use crate::{
+    bridge::BridgeEvent,
     climb::{AttachedClimb, ClimbContact, ClimbMotion},
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion, NormalPosture},
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
-    room_collision::{coord, RoomCollision},
+    room_collision::{coord, BridgeSimulation, RoomCollision},
     story::{self, Encounter, ScriptedWalk, WalkTarget},
     terrain::TerrainError,
     vertical::JumpInput,
@@ -134,6 +135,7 @@ pub struct RoomRun {
     pub actor: NormalLocomotion,
     previous_jump_held: bool,
     jump_buffer: Option<f32>,
+    bridge_simulation: Option<BridgeSimulation>,
     grip: GripState,
     encounter: Option<Encounter>,
     story_active: bool,
@@ -200,6 +202,7 @@ impl RoomRun {
             actor,
             previous_jump_held: false,
             jump_buffer: None,
+            bridge_simulation: None,
             grip: GripState::default(),
             encounter: Encounter::load(room, bounds.left, bounds.top),
             story_active: false,
@@ -372,6 +375,38 @@ impl RoomRun {
     /// Older reference captures inject press edges after the native buffer.
     pub fn enable_buffered_jump(&mut self) {
         self.jump_buffer = Some(0.0);
+    }
+
+    /// Opt in to dynamic bridge collision in this room and later handoffs.
+    pub fn enable_bridge_collapse(&mut self) -> Result<(), TerrainError> {
+        if self.bridge_simulation.is_none() {
+            self.bridge_simulation = Some(self.collision.bridge_simulation()?);
+        }
+        Ok(())
+    }
+
+    /// Call after actor movement, before drawing or the next actor update.
+    /// With no player present, world updates can still release shaking planks.
+    pub fn advance_bridge_world(
+        &mut self,
+        player_present: bool,
+        dt: f32,
+        sample: impl FnMut(f32, f32) -> f32,
+    ) -> Vec<(usize, BridgeEvent)> {
+        let x = player_present
+            .then(|| {
+                self.actor
+                    .horizontal
+                    .position()
+                    .checked_sub(self.bounds.left)
+            })
+            .flatten()
+            .map(|x| x as f32);
+        self.bridge_simulation
+            .as_mut()
+            .map_or_else(Vec::new, |bridge| {
+                bridge.advance(&mut self.collision, x, dt, sample)
+            })
     }
 
     /// Drive ordinary movement and stationary-wall grip. Dynamic surfaces,
@@ -725,6 +760,9 @@ impl RoomRun {
         }
         next.previous_jump_held = self.previous_jump_held;
         next.jump_buffer = self.jump_buffer.map(|_| 0.0);
+        if self.bridge_simulation.is_some() {
+            next.enable_bridge_collapse()?;
+        }
         next.grip.stamina = self.grip.stamina;
         next.grip.facing = self.grip.facing;
         next.grip.crouched = self.grip.crouched;
