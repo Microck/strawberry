@@ -28,3 +28,19 @@ values; they do not establish the fixed step actually used by the shipped
 Linux game. The full catalog tests 4,992 exact scalar outcomes; 768 run in
 ordinary CI. This does not yet test the shipped executable, engine state
 transitions, collisions, jump/dash, or a full room.
+
+## Whole-pixel integration
+
+A separate `PixelAxis` applies movement as whole pixels and carries the
+fractional remainder into the next tick. Restoring a replay checkpoint
+requires both values, not just the visible position. Synthetic unit tests
+exercise positive and negative midpoint ties, nonzero carry, and invalid
+movements.
+
+A private Linux 1.4.0.0 prologue probe recorded 139 original grounded
+updates after a local checkpoint. The Rust probe reproduced X position,
+horizontal velocity, and fractional carry bit for bit when supplied the
+same horizontal inputs, tick interval, and starting snapshot. The
+instrumented original injected a short horizontal axis sequence. This
+checks one unobstructed walk-and-stop scenario only, not the input
+subsystem, spawn behavior, collision, room parity, or a full-game replay.
