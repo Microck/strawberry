@@ -43,3 +43,15 @@ with the first 52 destination updates in each Rust replay, with position and
 velocity errors below 0.000001. Camera movement, transitions in other
 directions, obstacles across the opening, and checkpoint logic remain
 outside this comparison.
+
+## Stationary spikes
+
+The ordinary-dash preview renders simple red collision markers for static
+spike strips in rooms with one authored respawn point and no redirect trigger.
+It checks the player's hurtbox and the approach direction after movement.
+Two consecutive native deaths on the first upward strip agreed with the two
+Rust replays: 182 present actor samples matched at f32 precision, including
+both death ticks. Respawn took 95 raw ticks, then 35 more locked ticks
+before control became available on the following tick. Other spike directions have synthetic geometry tests; timed spikes,
+spawn selection, invincibility, death presentation, and general fall
+recovery are outside this scope.
