@@ -1326,3 +1326,87 @@ fn a_diagonal_dash_resumes_lateral_motion_after_clearing_a_tile_corner() {
     assert!(run.actor.horizontal_speed > 169.0);
     assert!(run.actor.vertical.speed < -169.0);
 }
+
+fn redirect_map(with_node: bool) -> Map<'static> {
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    let spawn = |x| Node {
+        name: "player",
+        attributes: vec![("x", Value::Byte(x)), ("y", Value::Byte(16))],
+        children: vec![],
+    };
+    level.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![
+            spawn(4),
+            spawn(19),
+            Node {
+                name: "spikesUp",
+                attributes: vec![("x", Value::Byte(24)), ("y", Value::Byte(16))],
+                children: vec![],
+            },
+        ],
+    });
+    let target = Node {
+        name: "node",
+        attributes: vec![("x", Value::Byte(20)), ("y", Value::Byte(14))],
+        children: vec![],
+    };
+    level.children.push(Node {
+        name: "triggers",
+        attributes: vec![],
+        children: vec![Node {
+            name: "changeRespawnTrigger",
+            attributes: vec![
+                ("x", Value::Byte(12)),
+                ("y", Value::Byte(8)),
+                ("width", Value::Byte(8)),
+                ("height", Value::Byte(8)),
+            ],
+            children: if with_node { vec![target] } else { vec![] },
+        }],
+    });
+    m
+}
+
+#[test]
+fn checkpoint_redirect_requires_overlap_and_survives_spike_death() {
+    use strawberry_parity::room_run::{GripInput, LifecycleEvent};
+    let m = redirect_map(true);
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-28, 24)).unwrap();
+    run.enable_ordinary_dash();
+    run.enable_spike_respawn(&m).unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    assert_eq!(run.spike_respawn_point(), Some([-28, 24]));
+    run.actor = checkpoint(-24, 24);
+    run.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+        .unwrap();
+    assert_eq!(run.spike_respawn_point(), Some([-28, 24]));
+    run.actor = checkpoint(-23, 24);
+    run.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+        .unwrap();
+    assert_eq!(run.spike_respawn_point(), Some([-13, 24]));
+    run.actor = checkpoint(-6, 24);
+    let mut event = || {
+        run.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+            .unwrap()
+            .1
+    };
+    assert_eq!(event(), LifecycleEvent::Died);
+    for _ in 0..94 {
+        assert_eq!(event(), LifecycleEvent::Absent);
+    }
+    assert_eq!(event(), LifecycleEvent::Spawned);
+    assert_eq!(run.actor.horizontal.position(), -13);
+    assert_eq!(run.spike_respawn_point(), Some([-13, 24]));
+}
+
+#[test]
+fn no_node_checkpoint_redirects_remain_outside_the_preview() {
+    let m = redirect_map(false);
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-28, 24)).unwrap();
+    run.enable_ordinary_dash();
+    run.enable_spike_respawn(&m).unwrap();
+    assert_eq!(run.spike_respawn_point(), None);
+}

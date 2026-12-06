@@ -93,7 +93,17 @@ entry (first authored spawn breaks a tie) and keeps that checkpoint until the
 next room. The choice agreed with four native CelesteTAS entrances into the
 sixth City preview room: two from below, one from the left, and one from the
 right. Two actual SDL death/respawn checks used different spawn points in
-that room. Checkpoint redirect triggers remain outside the preview scope.
+that room. A change-respawn trigger with one explicit node selects the authored
+spawn closest to that node when the player's collider enters the trigger.
+The new checkpoint remains selected after the player leaves it.
+
+A native Linux CelesteTAS route through the seventh City preview room
+and its Rust replay agreed on all 100 checkpoint samples through the first
+spike death. The checkpoint changed from the room entry to the upper-left
+spawn on the same update. Both SDL launchers reused the redirected spawn.
+Respawn timing in this room was not matched to the original. Changes
+without an explicit node and separate respawn-target triggers remain
+outside the preview scope.
 
 
 ## Floor springs

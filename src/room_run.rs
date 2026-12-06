@@ -200,6 +200,13 @@ struct UpHandoff {
 struct SpikeCheckpoint {
     spawn: [i32; 2],
     field: SpikeField,
+    redirects: Vec<SpawnRedirect>,
+}
+
+struct SpawnRedirect {
+    rect: SolidRect,
+    spawn: [i32; 2],
+    inside: bool,
 }
 
 pub struct RoomRun {
@@ -620,9 +627,10 @@ impl RoomRun {
         }
     }
 
-    /// Choose the closest authored spike checkpoint to room entry.
-    /// Rooms with checkpoint redirect triggers remain outside the preview scope.
+    /// Choose the initial authored spike checkpoint and load supported redirects.
+    /// No-node changes and explicit respawn-target triggers are not simulated.
     pub fn enable_spike_respawn(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid checkpoint redirect rectangle or target");
         self.spike_checkpoint = None;
         let level = map
             .root
@@ -632,22 +640,84 @@ impl RoomRun {
             .flat_map(|n| &n.children)
             .find(|n| room_name(n) == Ok(self.name.as_str()))
             .ok_or(TerrainError("missing spike room"))?;
-        if level
+        let Some(spawn) = nearest_spawn(level, self.bounds, self.entry) else {
+            return Ok(());
+        };
+        let mut redirects = Vec::new();
+        for n in level
             .children
             .iter()
             .filter(|n| n.name == "triggers")
             .flat_map(|n| &n.children)
-            .any(|n| matches!(n.name, "respawnTargetTrigger" | "changeRespawnTrigger"))
         {
-            return Ok(());
-        }
-        if let Some(spawn) = nearest_spawn(level, self.bounds, self.entry) {
-            self.spike_checkpoint = Some(SpikeCheckpoint {
-                spawn,
-                field: SpikeField::from_room(level)?,
+            if n.name == "respawnTargetTrigger" {
+                return Ok(());
+            }
+            if n.name != "changeRespawnTrigger" {
+                continue;
+            }
+            let mut targets = n.children.iter().filter(|n| n.name == "node");
+            let Some(target) = targets.next() else {
+                return Ok(());
+            };
+            if targets.next().is_some() {
+                return Ok(());
+            }
+            let world = |element, name, origin| {
+                coord(element, name)
+                    .and_then(|offset| i32::checked_add(origin, offset))
+                    .ok_or(BAD)
+            };
+            let left = world(n, "x", self.bounds.left)?;
+            let top = world(n, "y", self.bounds.top)?;
+            let extent = |key, start| {
+                coord(n, key)
+                    .filter(|&size| size > 0)
+                    .and_then(|size| i32::checked_add(start, size))
+                    .ok_or(BAD)
+            };
+            let target = [
+                world(target, "x", self.bounds.left)? as f32,
+                world(target, "y", self.bounds.top)? as f32,
+            ];
+            redirects.push(SpawnRedirect {
+                rect: SolidRect {
+                    left,
+                    top,
+                    right: extent("width", left)?,
+                    bottom: extent("height", top)?,
+                },
+                spawn: nearest_spawn(level, self.bounds, target).ok_or(BAD)?,
+                inside: false,
             });
         }
+        self.spike_checkpoint = Some(SpikeCheckpoint {
+            spawn,
+            field: SpikeField::from_room(level)?,
+            redirects,
+        });
         Ok(())
+    }
+
+    fn update_spike_checkpoint(&mut self) {
+        let height = self.collider_height();
+        let Some(point) = &mut self.spike_checkpoint else {
+            return;
+        };
+        let x = self.actor.horizontal.position();
+        let y = self.actor.vertical.axis.position();
+        let (Some(left), Some(top), Some(right)) =
+            (x.checked_sub(4), y.checked_sub(height), x.checked_add(4))
+        else {
+            return;
+        };
+        for redirect in &mut point.redirects {
+            let inside = redirect.rect.overlaps(left, top, right, y);
+            if inside && !redirect.inside {
+                point.spawn = redirect.spawn;
+            }
+            redirect.inside = inside;
+        }
     }
 
     pub fn spike_respawn_point(&self) -> Option<[i32; 2]> {
@@ -1010,6 +1080,9 @@ impl RoomRun {
                 }
                 if !handing_off && !row.left_bounds && row.side_exit.is_none() {
                     self.advance_crumble_blocks()?;
+                }
+                if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
+                    self.update_spike_checkpoint();
                 }
                 let spike_death = self
                     .spike_checkpoint
