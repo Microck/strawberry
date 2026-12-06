@@ -40,3 +40,9 @@ directory. The preview places background before foreground, chooses
 weighted variants by stable room coordinates, and clips trim for each
 8×8 tile. It does not reproduce chapter-wide stitching, the original
 random stream, parallax, decals, animated overlays or foreground effects.
+
+Hold Shift near a stationary wall to grab it. While holding Shift,
+Up climbs and Down descends; let go to drop. Climbing from the
+normal state and ordinary static ledge hops are experimental.
+Climb jumping, moving walls and a separate climb sprite are not
+implemented.

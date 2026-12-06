@@ -1,6 +1,7 @@
 //! Runtime for one authored room, with explicit checkpoints and exit boundaries.
 
 use crate::{
+    climb::{AttachedClimb, ClimbContact, ClimbMotion},
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
@@ -47,6 +48,62 @@ impl RoomInput {
     }
 }
 
+/// Additional controls for the preview's stationary room climb.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GripInput {
+    pub held: bool,
+    pub motion: ClimbMotion,
+}
+
+impl GripInput {
+    /// An extended replay code. Ordinary input codes leave grab released.
+    pub fn replay(code: u8) -> Option<(RoomInput, Self)> {
+        if let Some(input) = RoomInput::from_code(code) {
+            return Some((input, Self::default()));
+        }
+        let (direction, motion) = match code {
+            b'6' => (Direction::Right, ClimbMotion::Up),
+            b'7' => (Direction::Right, ClimbMotion::Hold),
+            b'8' => (Direction::Right, ClimbMotion::Down),
+            b'U' => (Direction::Left, ClimbMotion::Up),
+            b'H' => (Direction::Left, ClimbMotion::Hold),
+            b'D' => (Direction::Left, ClimbMotion::Down),
+            b'u' => (Direction::Neutral, ClimbMotion::Up),
+            b'h' => (Direction::Neutral, ClimbMotion::Hold),
+            b'd' => (Direction::Neutral, ClimbMotion::Down),
+            _ => return None,
+        };
+        Some((
+            RoomInput {
+                direction,
+                jump_held: false,
+            },
+            Self { held: true, motion },
+        ))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GripState {
+    current: Option<AttachedClimb>,
+    stamina: f32,
+    facing: i32,
+    hop_wait: i32,
+    hop_neutral: f32,
+}
+
+impl Default for GripState {
+    fn default() -> Self {
+        Self {
+            current: None,
+            stamina: 110.0,
+            facing: 1,
+            hop_wait: 0,
+            hop_neutral: 0.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SideExit {
     Left,
@@ -67,6 +124,7 @@ pub struct RoomRun {
     pub collision: RoomCollision,
     pub actor: NormalLocomotion,
     previous_jump_held: bool,
+    grip: GripState,
     neighbors: Vec<(String, Bounds)>,
     ended: bool,
 }
@@ -126,6 +184,7 @@ impl RoomRun {
             collision,
             actor,
             previous_jump_held: false,
+            grip: GripState::default(),
             neighbors,
             ended: false,
         })
@@ -134,26 +193,158 @@ impl RoomRun {
     /// Drive one normal-state frame and report when the actor leaves the
     /// loaded room's bounds. Does not advance further after an exit.
     pub fn step(&mut self, input: RoomInput) -> Option<RoomTick> {
+        self.step_with_grip(input, GripInput::default())
+    }
+
+    pub fn attached(&self) -> bool {
+        self.grip.current.is_some()
+    }
+
+    pub fn stamina(&self) -> f32 {
+        self.grip.stamina
+    }
+
+    /// Drive ordinary movement and stationary-wall grip. Dynamic surfaces,
+    /// jump/dash from a grip, and special regrabs are not supported.
+    pub fn step_with_grip(&mut self, input: RoomInput, grip_input: GripInput) -> Option<RoomTick> {
         if self.ended || !self.in_bounds() {
             return None;
         }
-        let motion = self.actor.step_with_collision(
-            input.direction,
-            JumpInput {
-                pressed: input.jump_held && !self.previous_jump_held,
-                held: input.jump_held,
-            },
-            REFERENCE_DT,
-            |probe, x, y| {
-                let (Some(x), Some(y)) = (
-                    x.checked_sub(self.bounds.left),
-                    y.checked_sub(self.bounds.top),
-                ) else {
-                    return probe != CollisionProbe::OverlappingOneWay;
+        let mut actor = self.actor;
+        let mut grip = self.grip;
+        let collision = &self.collision;
+        let bounds = self.bounds;
+        let local =
+            |x: i32, y: i32| Some((x.checked_sub(bounds.left)?, y.checked_sub(bounds.top)?));
+        let blocked = |probe, x, y| {
+            let Some((x, y)) = local(x, y) else {
+                return true;
+            };
+            collision.blocks_standing(probe, x, y)
+        };
+        let solid = |x, y| blocked(CollisionProbe::Horizontal, x, y);
+        let x = actor.horizontal.position();
+        let y = actor.vertical.axis.position();
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocked(CollisionProbe::Ground, x, y))?;
+        let jump = JumpInput {
+            pressed: input.jump_held && !self.previous_jump_held,
+            held: input.jump_held,
+        };
+        if grounded {
+            grip.stamina = 110.0;
+        }
+        let mut tick = LocomotionTick {
+            before_move_grounded: grounded,
+            jumped: false,
+            blocked_x: false,
+            blocked_y: false,
+        };
+        if let Some(mut climbing) = grip.current {
+            let side = grip.facing;
+            let wall_x = x.checked_add(side)?;
+            let has_wall = solid(wall_x, y);
+            let one_up = y.checked_sub(1)?;
+            let ceiling = solid(x, one_up);
+            let (lx, ly) = local(x, y)?;
+            let hand_x = lx.checked_add(if side > 0 { 4 } else { -5 })?;
+            let hand = |dy: i32| {
+                collision
+                    .terrain
+                    .tile_is_solid(hand_x.div_euclid(8), ly.saturating_sub(dy).div_euclid(8))
+            };
+            let slips_if_idle = !hand(7) && !hand(11);
+            let can_hop = grip_input.held
+                && !jump.pressed
+                && ((has_wall
+                    && !ceiling
+                    && grip_input.motion == ClimbMotion::Up
+                    && climbing.lockout() - REFERENCE_DT <= 0.0
+                    && slips_if_idle)
+                    || (!has_wall && climbing.speed < 0.0));
+            if can_hop || !has_wall || !grip_input.held || jump.pressed {
+                grip.current = None;
+                if can_hop {
+                    actor.vertical.speed = actor.vertical.speed.min(-120.0);
+                    grip.hop_wait = if has_wall { side } else { 0 };
+                    grip.hop_neutral = 0.2;
+                    if !has_wall {
+                        actor.horizontal_speed = 100.0 * side as f32;
+                    }
+                }
+                (tick.blocked_x, tick.blocked_y) =
+                    actor.integrate_velocity(REFERENCE_DT, blocked)?;
+            } else {
+                let contact = ClimbContact {
+                    grounded,
+                    upward_blocked: ceiling,
+                    slips_if_idle,
+                    wall_below: solid(wall_x, y.checked_add(1)?),
                 };
-                self.collision.blocks_standing(probe, x, y)
-            },
-        )?;
+                let result = climbing.step(grip_input.motion, contact, REFERENCE_DT, |ny| {
+                    let probe = if ny < y {
+                        CollisionProbe::Up
+                    } else {
+                        CollisionProbe::Down
+                    };
+                    blocked(probe, x, ny)
+                })?;
+                actor.vertical.axis = climbing.axis;
+                actor.vertical.speed = climbing.speed;
+                grip.stamina = climbing.stamina;
+                grip.current = (!result.exhausted).then_some(climbing);
+                tick.blocked_y = result.blocked;
+            }
+        } else {
+            // The hop defers forward velocity until the standing collider clears
+            // the wall. Briefly suppress horizontal input during this takeoff.
+            if grip.hop_wait != 0 && !solid(x.checked_add(grip.hop_wait)?, y) {
+                actor.horizontal_speed = 100.0 * grip.hop_wait as f32;
+                grip.hop_wait = 0;
+            }
+            let hop_neutral = grip.hop_neutral > 0.0;
+            grip.hop_neutral = (grip.hop_neutral - REFERENCE_DT).max(0.0);
+            let direction = if hop_neutral {
+                Direction::Neutral
+            } else {
+                input.direction
+            };
+            if direction != Direction::Neutral {
+                grip.facing = if direction == Direction::Left { -1 } else { 1 };
+            }
+            let side = grip.facing;
+            let may_attach = grip_input.held
+                && !hop_neutral
+                && grip.stamina >= 20.0
+                && actor.vertical.speed >= 0.0
+                && actor.horizontal_speed * side as f32 >= 0.0
+                && x.checked_add(2 * side).is_some_and(|target| {
+                    (bounds.left..bounds.right).contains(&target) && solid(target, y)
+                });
+            if may_attach {
+                let snap = x.checked_add(side)?;
+                if !solid(snap, y) {
+                    actor.horizontal =
+                        PixelAxis::from_snapshot(snap, actor.horizontal.remainder())?;
+                }
+                let mut climbing =
+                    AttachedClimb::begin(actor.vertical.axis, actor.vertical.speed, grip.stamina)?;
+                actor.vertical =
+                    crate::vertical::NormalVertical::new(actor.vertical.axis, climbing.speed);
+                actor.horizontal_speed = 0.0;
+                (tick.blocked_x, tick.blocked_y) =
+                    actor.integrate_velocity(REFERENCE_DT, blocked)?;
+                climbing.axis = actor.vertical.axis;
+                climbing.speed = actor.vertical.speed;
+                grip.current = Some(climbing);
+            } else {
+                tick = actor.step_with_collision(direction, jump, REFERENCE_DT, blocked)?;
+            }
+        }
+        self.actor = actor;
+        self.grip = grip;
+        let motion = tick;
         self.previous_jump_held = input.jump_held;
         let left_bounds = !self.in_bounds();
         let side_exit = self.side_exit();
@@ -252,6 +443,8 @@ impl RoomRun {
             }
         }
         next.previous_jump_held = self.previous_jump_held;
+        next.grip.stamina = self.grip.stamina;
+        next.grip.facing = self.grip.facing;
         Ok(next)
     }
 
