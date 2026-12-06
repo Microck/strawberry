@@ -121,6 +121,7 @@ impl Default for GripState {
 pub enum SideExit {
     Left,
     Right,
+    Up,
 }
 
 /// A detected exit stops this runner; it does not load or animate another room.
@@ -179,6 +180,12 @@ impl Default for DashControl {
     }
 }
 
+#[derive(Clone, Copy)]
+struct UpHandoff {
+    target_y: i32,
+    remaining: u8,
+}
+
 pub struct RoomRun {
     pub name: String,
     pub bounds: Bounds,
@@ -195,6 +202,8 @@ pub struct RoomRun {
     bridge_rescue: Option<BridgeRescue>,
     bridge_dash: Option<BridgeTutorialDash>,
     ordinary_dash: Option<DashControl>,
+    up_handoff: Option<UpHandoff>,
+    arrival_jump: u8,
     story_active: bool,
     story_walk: Option<ScriptedWalk>,
     story_next_move: u8,
@@ -302,6 +311,8 @@ impl RoomRun {
             bridge_rescue: BridgeRescue::load(room, bounds.left, bounds.top),
             bridge_dash: None,
             ordinary_dash: None,
+            up_handoff: None,
+            arrival_jump: 0,
             story_active: false,
             story_walk: None,
             story_next_move: 0,
@@ -812,6 +823,9 @@ impl RoomRun {
         let Some(mut control) = self.ordinary_dash else {
             return self.step_with_grip(input, grip);
         };
+        if let Some(handoff) = self.up_handoff {
+            return self.step_up_handoff(handoff, input.jump_held);
+        }
         if self.ended || !self.in_bounds() {
             return None;
         }
@@ -869,6 +883,7 @@ impl RoomRun {
                 control.charged = true;
             }
             if pressed
+                && self.arrival_jump == 0
                 && control.charged
                 && control.cooldown == 0.0
                 && self.grip.current.is_none()
@@ -943,7 +958,7 @@ impl RoomRun {
         });
         let jump = JumpInput {
             pressed: jump_buffer.map_or(rising, |remaining| remaining > 0.0),
-            held: input.jump_held,
+            held: input.jump_held || self.arrival_jump != 0,
         };
         if grip.was_sliding {
             grip.slide_remaining = (grip.slide_remaining - dt).max(0.0);
@@ -1143,6 +1158,7 @@ impl RoomRun {
         }
         self.jump_buffer = jump_buffer;
         self.actor = actor;
+        self.arrival_jump = self.arrival_jump.saturating_sub(1);
         self.story_active = false;
         self.grip = grip;
         let motion = tick;
@@ -1160,6 +1176,15 @@ impl RoomRun {
     fn side_exit(&self) -> Option<SideExit> {
         let x = self.actor.horizontal.position();
         let y = self.actor.vertical.axis.position();
+        if self.ordinary_dash.is_some()
+            && !self.grip.crouched
+            && self.actor.vertical.speed < 0.0
+            && f64::from(y) + f64::from(self.actor.vertical.axis.remainder()) - 5.5
+                < f64::from(self.bounds.top)
+            && self.side_neighbor(SideExit::Up).is_some()
+        {
+            return Some(SideExit::Up);
+        }
         if y >= self.bounds.bottom || y.checked_sub(self.collider_height())? < self.bounds.top {
             return None;
         }
@@ -1174,10 +1199,20 @@ impl RoomRun {
     }
 
     fn side_neighbor(&self, side: SideExit) -> Option<&(String, Bounds)> {
-        let offset = match side {
-            SideExit::Left => -8,
-            SideExit::Right => 8,
-        };
+        if side == SideExit::Up {
+            let x = self.actor.horizontal.position();
+            let candidates = self.neighbors.iter().filter(|(_, b)| {
+                let left = i64::from(x) - 4;
+                let right = i64::from(x) + 4;
+                b.bottom == self.bounds.top
+                    && left >= i64::from(b.left)
+                    && right <= i64::from(b.right)
+            });
+            let mut candidates = candidates;
+            let target = candidates.next()?;
+            return candidates.next().is_none().then_some(target);
+        }
+        let offset = if side == SideExit::Left { -8 } else { 8 };
         let target_x = self.actor.horizontal.position().checked_add(offset)?;
         let target_y = self
             .actor
@@ -1200,6 +1235,9 @@ impl RoomRun {
         let (name, bounds) = self
             .side_neighbor(side)
             .ok_or(TerrainError("side room not found"))?;
+        if side == SideExit::Up {
+            return self.enter_up_room(map, name, *bounds);
+        }
         let source_x = self.actor.horizontal.position();
         let target_x = match side {
             SideExit::Left => source_x.min(
@@ -1214,6 +1252,7 @@ impl RoomRun {
                     .checked_add(4)
                     .ok_or(TerrainError("invalid destination left margin"))?,
             ),
+            SideExit::Up => unreachable!(),
         };
         let y = self.actor.vertical.axis.position().min(bounds.bottom - 1);
         let mut actor = self.actor;
@@ -1269,6 +1308,93 @@ impl RoomRun {
             ..control
         });
         Ok(next)
+    }
+
+    fn enter_up_room(
+        &self,
+        map: &Map<'_>,
+        name: &str,
+        bounds: Bounds,
+    ) -> Result<Self, TerrainError> {
+        const INVALID: TerrainError = TerrainError("unsupported upward room handoff");
+        let actor = self.actor;
+        let x = actor.horizontal.position();
+        let y = actor.vertical.axis.position();
+        // An authored 184-pixel room has a 180-pixel traversable height.
+        let trim = if i64::from(bounds.bottom) - i64::from(bounds.top) == 184 {
+            4
+        } else {
+            0
+        };
+        let target_y = bounds.bottom.checked_sub(trim + 5).ok_or(INVALID)?;
+        let gap = i64::from(y) - i64::from(target_y);
+        if !(0..=24).contains(&gap) {
+            return Err(INVALID);
+        }
+        let mut landing = actor;
+        landing.vertical.axis = PixelAxis::new(target_y);
+        let mut next = Self::load(map, name, landing)?;
+        let to_x = x.checked_sub(bounds.left).ok_or(INVALID)?;
+        let from_x = x.checked_sub(self.bounds.left).ok_or(INVALID)?;
+        for step in target_y..=y {
+            let from_y = step.checked_sub(self.bounds.top).ok_or(INVALID)?;
+            let to_y = step.checked_sub(bounds.top).ok_or(INVALID)?;
+            if self
+                .collision
+                .blocks_standing(CollisionProbe::Up, from_x, from_y)
+                || next
+                    .collision
+                    .blocks_standing(CollisionProbe::Up, to_x, to_y)
+            {
+                return Err(INVALID);
+            }
+        }
+        next.actor = actor;
+        next.actor.horizontal_speed = 0.0;
+        next.actor.vertical.start_wall_jump();
+        next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
+            active: None,
+            cooldown: 0.2,
+            ..control
+        });
+        next.up_handoff = Some(UpHandoff {
+            target_y,
+            remaining: 40,
+        });
+        next.previous_jump_held = self.previous_jump_held;
+        next.jump_buffer = self.jump_buffer.map(|_| 0.0);
+        next.grip.facing = self.grip.facing;
+        Ok(next)
+    }
+
+    fn step_up_handoff(&mut self, mut handoff: UpHandoff, jump_held: bool) -> Option<RoomTick> {
+        let axis = &mut self.actor.vertical.axis;
+        if axis.position() > handoff.target_y {
+            axis.advance(-60.0 * REFERENCE_DT)?;
+            if axis.position() <= handoff.target_y {
+                *axis = PixelAxis::new(handoff.target_y);
+            }
+        } else {
+            *axis = PixelAxis::new(handoff.target_y);
+        }
+        self.previous_jump_held = jump_held;
+        handoff.remaining -= 1;
+        if handoff.remaining == 0 {
+            self.up_handoff = None;
+            self.arrival_jump = 11;
+        } else {
+            self.up_handoff = Some(handoff);
+        }
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: false,
+                jumped: false,
+                blocked_x: false,
+                blocked_y: false,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
     }
 
     fn in_bounds(&self) -> bool {

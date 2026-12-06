@@ -96,3 +96,6 @@ updates followed, then a state-change update with no movement.
 In the held-Right trial acceleration began on the next update.
 A longer replay of that input matched 3,575 actor observations and
 212 bridge events across three consecutive fall-and-respawn cycles.
+
+The separate ordinary-dash preview supports a scoped upward handoff. See
+[the Forsaken City comparison](ordinary-dash.md#upward-room-handoff).

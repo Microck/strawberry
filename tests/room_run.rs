@@ -635,3 +635,58 @@ fn ordinary_dash_consumes_one_air_charge_and_refills_on_ground() {
     }
     assert_eq!(run.actor.vertical.axis.position(), 116);
 }
+
+#[test]
+fn upward_handoff_requires_preview_mode_and_locks_input_during_crossing() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{GripInput, SideExit},
+    };
+
+    let mut m = map();
+    m.root.children[0].children.push(Node {
+        name: "level",
+        attributes: vec![
+            ("name", Value::Text("lvl_above".into())),
+            ("x", Value::Short(-32)),
+            ("y", Value::Short(-24)),
+            ("width", Value::Byte(32)),
+            ("height", Value::Byte(32)),
+        ],
+        children: vec![],
+    });
+    let mut actor = checkpoint(-16, 12);
+    actor.vertical.speed = -120.0;
+    let neutral = RoomInput::from_code(b'0').unwrap();
+    let mut legacy = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    assert_eq!(legacy.step(neutral).unwrap().side_exit, None);
+
+    let mut origin = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    origin.enable_ordinary_dash();
+    let exit = origin
+        .step_with_dash(neutral, GripInput::default(), false)
+        .unwrap();
+    assert_eq!(exit.side_exit, Some(SideExit::Up));
+    let mut above = origin.enter_side_room(&m, SideExit::Up).unwrap();
+    assert_eq!(above.name, "lvl_above");
+    assert_eq!(above.actor.horizontal_speed, 0.0);
+    assert_eq!(above.actor.vertical.speed, -105.0);
+    let held = RoomInput {
+        direction: Direction::Right,
+        jump_held: true,
+    };
+    for _ in 0..40 {
+        let row = above
+            .step_with_dash(held, GripInput::default(), true)
+            .unwrap();
+        assert_eq!(row.side_exit, None);
+        assert!(!row.motion.jumped && !row.left_bounds);
+        assert_eq!(above.actor.horizontal.position(), -16);
+    }
+    assert_eq!(above.actor.vertical.axis.position(), 3);
+    above
+        .step_with_dash(held, GripInput::default(), false)
+        .unwrap();
+    assert_eq!(above.actor.vertical.axis.position(), 1);
+    assert!(above.actor.horizontal_speed > 0.0);
+}

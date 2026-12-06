@@ -18,7 +18,6 @@ with `--story-content` and leaves the prologue launcher unchanged. While
 enabled, this mode stops at room bounds instead of using the prologue-only
 fall checkpoint. Dash contact skips advanced wall and floor responses.
 
-
 ## Reference check
 
 CelesteTAS on the local Linux 1.4.0.0 game exercised three stationary dash
@@ -30,5 +29,17 @@ ticks. This does not verify the subsequent normal movement or any collision
 case.
 
 To start directly at Forsaken City's authored arrival with locally supplied
-graphics, use `strawberry-parity play-city-preview <content-dir>`. The
-preview does not yet support the upward exit from the arrival room.
+graphics, use `strawberry-parity play-city-preview <content-dir>`.
+
+## Upward room handoff
+
+The preview can move from the Forsaken City arrival room into the room above
+through the unobstructed shared opening. On entry, control is locked for 40
+updates, including the short upward movement across the boundary. The actor
+then resumes movement with the upward entry jump.
+
+Two native Linux CelesteTAS crossings at distinct horizontal offsets agreed
+with the first 52 destination updates in each Rust replay, with position and
+velocity errors below 0.000001. Camera movement, transitions in other
+directions, obstacles across the opening, and checkpoint logic remain
+outside this comparison.
