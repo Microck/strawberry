@@ -34,3 +34,16 @@ An independent XML reader and width calculation agreed on all 3,974
 glyph records, 2,062 kerning pairs, and 600 width and height probes across
 the six installed files. This is a metrics check, not original textbox
 wrapping, image loading, font fallback, or rendered layout parity.
+
+## Reveal instructions
+
+The English portrait-page compiler resolves bounded local text
+substitutions, emits explicit line breaks and waits, and preserves
+basic color and wave directives. It derives glyph delays from reveal
+speed, English punctuation and escaped punctuation, keeping unsupported
+directives explicit instead of treating them as text.
+
+Both original English node captures match all 516 ordered glyph delays
+and three explicit waits across the 12 pages, at exact floating-point
+precision. This is a compilation check: no font wrap, frame scheduler,
+confirm handling, visual effects or live cutscene playback is implied.

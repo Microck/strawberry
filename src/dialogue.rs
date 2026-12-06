@@ -44,6 +44,159 @@ pub enum PortraitStep<'a> {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RevealPart {
+    Glyph {
+        character: char,
+        delay: f32,
+        wave: bool,
+        color: Option<[u8; 3]>,
+    },
+    LineBreak,
+    Pause(f32),
+}
+
+const REVEAL_LIMIT: usize = 32_768;
+const DEFAULT_REVEAL_DELAY: f32 = 0.01;
+
+/// Compile the English portrait page's supported reveal instructions. This
+/// doesn't run the timer, wrap words, or advance through a dialogue cue.
+pub fn compile_reveal_page(
+    document: &[u8],
+    page: &[DialogueToken<'_>],
+) -> Result<Vec<RevealPart>, DialogueError> {
+    let mut parts = Vec::new();
+    let mut delay = DEFAULT_REVEAL_DELAY;
+    let mut wave = false;
+    let mut color = None;
+    let mut references = 0;
+    let mut ended_content_line = false;
+    for token in page {
+        if ended_content_line && !matches!(token, DialogueToken::LineEnd) {
+            return Err(DialogueError(
+                "multiple physical dialogue lines not supported",
+            ));
+        }
+        match *token {
+            DialogueToken::Text(text) => push_reveal_text(&mut parts, text, delay, wave, color)?,
+            DialogueToken::LineEnd => ended_content_line |= !parts.is_empty(),
+            DialogueToken::Markup("n") => parts.push(RevealPart::LineBreak),
+            DialogueToken::Markup("~") => wave = true,
+            DialogueToken::Markup("/~") => wave = false,
+            DialogueToken::Markup(tag) if tag.starts_with('#') => color = reveal_color(tag)?,
+            DialogueToken::Markup(">>") => delay = DEFAULT_REVEAL_DELAY,
+            DialogueToken::Markup(tag) if tag.starts_with(">> ") => {
+                let speed = tag[3..]
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|s| (0.01..=100.0).contains(s))
+                    .ok_or(DialogueError("invalid dialogue reveal speed"))?;
+                delay = DEFAULT_REVEAL_DELAY / speed;
+            }
+            DialogueToken::Markup(tag) if tag.starts_with('+') => {
+                references += 1;
+                if references > 32 {
+                    return Err(DialogueError("too many dialogue substitutions"));
+                }
+                let words = tokenize_section(document, tag[1..].trim())?;
+                let before = parts.len();
+                let mut ended = false;
+                for word in words {
+                    if ended && !matches!(word, DialogueToken::LineEnd) {
+                        return Err(DialogueError("multiline dialogue substitution"));
+                    }
+                    match word {
+                        DialogueToken::Text(phrase) => {
+                            push_reveal_text(&mut parts, phrase, delay, wave, color)?
+                        }
+                        DialogueToken::Markup(tag) if tag.starts_with('#') => {
+                            color = reveal_color(tag)?
+                        }
+                        DialogueToken::LineEnd => ended |= parts.len() != before,
+                        _ => return Err(DialogueError("unsupported dialogue substitution")),
+                    }
+                }
+                if parts.len() == before {
+                    return Err(DialogueError("empty dialogue substitution"));
+                }
+            }
+            DialogueToken::Markup(tag) => {
+                let seconds = tag
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|s| (0.0..=30.0).contains(s))
+                    .ok_or(DialogueError("unsupported dialogue reveal markup"))?;
+                parts.push(RevealPart::Pause(seconds));
+            }
+            DialogueToken::Portrait(_) | DialogueToken::Cue { .. } => {
+                return Err(DialogueError("expected portrait page contents"))
+            }
+        }
+        if parts.len() > REVEAL_LIMIT {
+            return Err(DialogueError("too many dialogue reveal parts"));
+        }
+    }
+    Ok(parts)
+}
+
+fn reveal_color(tag: &str) -> Result<Option<[u8; 3]>, DialogueError> {
+    if tag == "#" {
+        return Ok(None);
+    }
+    let bad = DialogueError("invalid dialogue color");
+    let hex = tag.strip_prefix("# ").ok_or(bad)?.trim();
+    if hex.len() != 6 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(bad);
+    }
+    Ok(Some([
+        u8::from_str_radix(&hex[0..2], 16).map_err(|_| bad)?,
+        u8::from_str_radix(&hex[2..4], 16).map_err(|_| bad)?,
+        u8::from_str_radix(&hex[4..6], 16).map_err(|_| bad)?,
+    ]))
+}
+
+fn push_reveal_text(
+    parts: &mut Vec<RevealPart>,
+    text: &str,
+    delay: f32,
+    wave: bool,
+    color: Option<[u8; 3]>,
+) -> Result<(), DialogueError> {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let (character, escaped) = if c == '\\' {
+            (
+                chars
+                    .next()
+                    .ok_or(DialogueError("trailing dialogue escape"))?,
+                true,
+            )
+        } else {
+            (c, false)
+        };
+        let pause = if !escaped && chars.peek().is_none_or(|next| next.is_whitespace()) {
+            match character {
+                ',' => 0.15,
+                '.' | '!' | '?' => 0.3,
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
+        if parts.len() >= REVEAL_LIMIT {
+            return Err(DialogueError("too many dialogue reveal parts"));
+        }
+        parts.push(RevealPart::Glyph {
+            character,
+            delay: delay + pause,
+            wave,
+            color,
+        });
+    }
+    Ok(())
+}
+
 /// Group a portrait-driven dialogue section into ordered speaker pages
 /// and standalone cues. This grammar is intentionally narrower than the
 /// tokenizer: inline commands and layouts without portraits need a different
