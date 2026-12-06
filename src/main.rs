@@ -305,7 +305,14 @@ fn replay_room(
 mod sdl_frontend;
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
-const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>] [--story-content <content-dir>]";
+const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>] [--story-content <content-dir> | --ordinary-dash]";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+struct PreviewOptions<'a> {
+    story: Option<&'a Path>,
+    follow: bool,
+    ordinary_dash: bool,
+}
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn play_room(
@@ -315,38 +322,40 @@ fn play_room(
     use strawberry_parity::{
         locomotion::NormalLocomotion, movement::PixelAxis, vertical::NormalVertical,
     };
-    let args: Vec<_> = args.take(9).collect();
+    let mut args = args;
+    let required: Vec<_> = args.by_ref().take(4).collect();
     let usage = || {
         let mode = if follow { "play-route" } else { "play-room" };
         format!("usage: strawberry-parity {mode} {PLAY_USAGE}")
     };
-    let mut options = args.get(4..).ok_or_else(usage)?.chunks_exact(2);
-    let (mut atlas, mut graphics, mut story) = (None, None, None);
-    if !options.remainder().is_empty() {
+    if required.len() != 4 {
         return Err(usage());
     }
-    for pair in &mut options {
-        let [flag, path] = pair else { unreachable!() };
+    let (mut atlas, mut graphics, mut story, mut ordinary_dash) = (None, None, None, false);
+    while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--atlas-dir") if atlas.is_none() && graphics.is_none() => {
-                atlas = Some(Path::new(path))
+                atlas = Some(args.next().ok_or_else(usage)?)
             }
             Some("--graphics-dir") if atlas.is_none() && graphics.is_none() => {
-                graphics = Some(Path::new(path))
+                graphics = Some(args.next().ok_or_else(usage)?)
             }
-            Some("--story-content") if story.is_none() => story = Some(Path::new(path)),
+            Some("--story-content") if story.is_none() && !ordinary_dash => {
+                story = Some(args.next().ok_or_else(usage)?)
+            }
+            Some("--ordinary-dash") if !ordinary_dash && story.is_none() => ordinary_dash = true,
             _ => return Err(usage()),
         }
     }
     let bytes = read_limit(
-        Path::new(&args[0]),
+        Path::new(&required[0]),
         strawberry_parity::map::MAX_MAP_BYTES,
         "map",
     )?;
     let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
-    let room = args[1].to_str().ok_or("invalid room name")?;
+    let room = required[1].to_str().ok_or("invalid room name")?;
     let coord = |i: usize| {
-        args[i]
+        required[i]
             .to_str()
             .and_then(|v| v.parse::<i32>().ok())
             .ok_or("invalid position")
@@ -356,7 +365,18 @@ fn play_room(
         horizontal_speed: 0.0,
         vertical: NormalVertical::new(PixelAxis::new(coord(3)?), 0.0),
     };
-    play_viewport(&map, room, actor, atlas, graphics, story, follow)
+    play_viewport(
+        &map,
+        room,
+        actor,
+        atlas.as_deref().map(Path::new),
+        graphics.as_deref().map(Path::new),
+        PreviewOptions {
+            story: story.as_deref().map(Path::new),
+            follow,
+            ordinary_dash,
+        },
+    )
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -392,8 +412,11 @@ fn play_prologue_preview(
         actor,
         None,
         Some(&content.join("Graphics")),
-        Some(content),
-        true,
+        PreviewOptions {
+            story: Some(content),
+            follow: true,
+            ordinary_dash: false,
+        },
     )
 }
 
@@ -404,15 +427,14 @@ fn play_viewport(
     actor: strawberry_parity::locomotion::NormalLocomotion,
     atlas: Option<&Path>,
     graphics: Option<&Path>,
-    story: Option<&Path>,
-    follow: bool,
+    options: PreviewOptions<'_>,
 ) -> Result<ExitCode, String> {
     use strawberry_parity::room_run::RoomRun;
     sdl_frontend::play(
         map,
         atlas,
         graphics,
-        story,
+        options.story,
         |name| {
             let level = map
                 .root
@@ -432,7 +454,11 @@ fn play_viewport(
         || {
             let mut viewport = RoomRun::load(map, room, actor).map_err(|e| e.to_string())?;
             viewport.enable_buffered_jump();
-            viewport.enable_fall_lifecycle(map);
+            if options.ordinary_dash {
+                viewport.enable_ordinary_dash();
+            } else {
+                viewport.enable_fall_lifecycle(map);
+            }
             if viewport.has_fall_lifecycle() {
                 viewport
                     .enable_bridge_collapse()
@@ -441,7 +467,7 @@ fn play_viewport(
             Ok(viewport)
         },
         |room, side| {
-            if follow {
+            if options.follow {
                 let mut next = room.enter_side_room(map, side).map_err(|e| e.to_string())?;
                 if next.has_fall_lifecycle() {
                     next.enable_bridge_collapse().map_err(|e| e.to_string())?;
