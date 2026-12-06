@@ -380,8 +380,33 @@ fn play_room(
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
-fn play_prologue_preview(
+#[derive(Clone, Copy)]
+enum PreviewChapter {
+    Prologue,
+    ForsakenCity,
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+impl PreviewChapter {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Prologue => "play-prologue-preview",
+            Self::ForsakenCity => "play-city-preview",
+        }
+    }
+
+    fn arrival(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Prologue => ("Maps/0-Intro.bin", "lvl_-1"),
+            Self::ForsakenCity => ("Maps/1-ForsakenCity.bin", "lvl_1"),
+        }
+    }
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_chapter_preview(
     args: impl Iterator<Item = std::ffi::OsString>,
+    chapter: PreviewChapter,
 ) -> Result<ExitCode, String> {
     use strawberry_parity::{
         locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
@@ -389,23 +414,26 @@ fn play_prologue_preview(
     };
     let mut args = args;
     let (Some(content), None) = (args.next(), args.next()) else {
-        return Err("usage: strawberry-parity play-prologue-preview <content-dir>".into());
+        return Err(format!(
+            "usage: strawberry-parity {} <content-dir>",
+            chapter.command()
+        ));
     };
     let content = Path::new(&content);
+    let (map_file, room) = chapter.arrival();
     let bytes = read_limit(
-        &content.join("Maps/0-Intro.bin"),
+        &content.join(map_file),
         strawberry_parity::map::MAX_MAP_BYTES,
-        "prologue map",
+        "chapter map",
     )?;
     let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
-    // The prologue's arrival room has one unambiguous checkpoint.
-    let room = "lvl_-1";
     let [x, y] = RoomRun::single_spawn(&map, room).map_err(|e| e.to_string())?;
     let actor = NormalLocomotion {
         horizontal: PixelAxis::new(x),
         horizontal_speed: 0.0,
         vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
     };
+    let prologue = matches!(chapter, PreviewChapter::Prologue);
     play_viewport(
         &map,
         room,
@@ -413,9 +441,9 @@ fn play_prologue_preview(
         None,
         Some(&content.join("Graphics")),
         PreviewOptions {
-            story: Some(content),
+            story: prologue.then_some(content),
             follow: true,
-            ordinary_dash: false,
+            ordinary_dash: !prologue,
         },
     )
 }
@@ -504,7 +532,12 @@ fn run() -> Result<ExitCode, String> {
             {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
-                println!("usage: strawberry-parity play-prologue-preview <content-dir>");
+                for chapter in [PreviewChapter::Prologue, PreviewChapter::ForsakenCity] {
+                    println!(
+                        "usage: strawberry-parity {} <content-dir>",
+                        chapter.command()
+                    );
+                }
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -520,7 +553,13 @@ fn run() -> Result<ExitCode, String> {
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-route") => return play_room(args, true),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
-        Some("play-prologue-preview") => return play_prologue_preview(args),
+        Some("play-prologue-preview") => {
+            return play_chapter_preview(args, PreviewChapter::Prologue)
+        }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-city-preview") => {
+            return play_chapter_preview(args, PreviewChapter::ForsakenCity)
+        }
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {
                 return Err("usage: strawberry-parity map-info <map.bin>".into());
