@@ -21,6 +21,7 @@ pub struct NormalVertical {
     pub speed: f32,
     grace: f32,
     hold: f32,
+    fall_cap: f32,
 }
 
 impl NormalVertical {
@@ -31,6 +32,7 @@ impl NormalVertical {
             speed,
             grace: 0.0,
             hold: 0.0,
+            fall_cap: 160.0,
         }
     }
 
@@ -50,7 +52,7 @@ impl NormalVertical {
         }
         let mut next = *self;
         let grounded = next.is_grounded(&mut terrain_at_y)?;
-        let jumped = next.update_velocity(input, dt, grounded)?;
+        let jumped = next.update_velocity(input, dt, grounded, false)?;
         let blocked = next.move_axis(dt, terrain_at_y)?;
         *self = next;
         Some(VerticalTick {
@@ -80,11 +82,32 @@ impl NormalVertical {
         self.speed = -105.0;
     }
 
+    pub(crate) fn start_grip(&mut self, speed: f32) {
+        self.grace = 0.0;
+        self.hold = 0.0;
+        self.speed = speed;
+    }
+
+    pub(crate) fn update_fall_cap(&mut self, down: bool, dt: f32) {
+        let target = if down && self.speed >= 160.0 {
+            240.0
+        } else {
+            160.0
+        };
+        let delta = 300.0 * dt;
+        self.fall_cap = if self.fall_cap < target {
+            (self.fall_cap + delta).min(target)
+        } else {
+            (self.fall_cap - delta).max(target)
+        };
+    }
+
     pub(crate) fn update_velocity(
         &mut self,
         input: JumpInput,
         dt: f32,
         grounded: bool,
+        fast_fall_held: bool,
     ) -> Option<bool> {
         if dt <= 0.0 || !dt.is_finite() || !self.speed.is_finite() {
             return None;
@@ -97,6 +120,7 @@ impl NormalVertical {
         if self.hold > 0.0 {
             self.hold -= dt;
         }
+        self.update_fall_cap(fast_fall_held, dt);
         if !grounded {
             let scale = if self.speed.abs() < 40.0 && input.held {
                 0.5
@@ -104,10 +128,10 @@ impl NormalVertical {
                 1.0
             };
             let change = 900.0 * scale * dt;
-            self.speed = if self.speed > 160.0 {
-                (self.speed - change).max(160.0)
+            self.speed = if self.speed > self.fall_cap {
+                (self.speed - change).max(self.fall_cap)
             } else {
-                (self.speed + change).min(160.0)
+                (self.speed + change).min(self.fall_cap)
             };
         }
         if self.hold > 0.0 {

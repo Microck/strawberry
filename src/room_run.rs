@@ -333,8 +333,7 @@ impl RoomRun {
                 }
                 let mut climbing =
                     AttachedClimb::begin(actor.vertical.axis, actor.vertical.speed, grip.stamina)?;
-                actor.vertical =
-                    crate::vertical::NormalVertical::new(actor.vertical.axis, climbing.speed);
+                actor.vertical.start_grip(climbing.speed);
                 actor.horizontal_speed = 0.0;
                 (tick.blocked_x, tick.blocked_y) =
                     actor.integrate_velocity(REFERENCE_DT, blocked)?;
@@ -355,6 +354,7 @@ impl RoomRun {
                     })
                 })
                 .flatten();
+                let fast_fall = grip_input.motion == ClimbMotion::Down;
                 if let Some(side) = wall_jump {
                     let away = if side > 0 {
                         Direction::Left
@@ -366,12 +366,14 @@ impl RoomRun {
                         grip.forced_direction = away;
                     }
                     actor.horizontal_speed = -130.0 * side as f32;
+                    actor.vertical.update_fall_cap(fast_fall, REFERENCE_DT);
                     actor.vertical.start_wall_jump();
                     tick.jumped = true;
                     (tick.blocked_x, tick.blocked_y) =
                         actor.integrate_velocity(REFERENCE_DT, blocked)?;
                 } else {
-                    tick = actor.step_with_collision(direction, jump, REFERENCE_DT, blocked)?;
+                    tick =
+                        actor.step_with_fall(direction, jump, fast_fall, REFERENCE_DT, blocked)?;
                 }
             }
         }
