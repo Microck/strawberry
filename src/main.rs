@@ -313,8 +313,7 @@ fn play_room(
     follow: bool,
 ) -> Result<ExitCode, String> {
     use strawberry_parity::{
-        locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
-        vertical::NormalVertical,
+        locomotion::NormalLocomotion, movement::PixelAxis, vertical::NormalVertical,
     };
     let args: Vec<_> = args.take(9).collect();
     let usage = || {
@@ -357,8 +356,60 @@ fn play_room(
         horizontal_speed: 0.0,
         vertical: NormalVertical::new(PixelAxis::new(coord(3)?), 0.0),
     };
-    sdl_frontend::play(
+    play_viewport(&map, room, actor, atlas, graphics, story, follow)
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_prologue_preview(
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<ExitCode, String> {
+    use strawberry_parity::{
+        locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
+        vertical::NormalVertical,
+    };
+    let mut args = args;
+    let (Some(content), None) = (args.next(), args.next()) else {
+        return Err("usage: strawberry-parity play-prologue-preview <content-dir>".into());
+    };
+    let content = Path::new(&content);
+    let bytes = read_limit(
+        &content.join("Maps/0-Intro.bin"),
+        strawberry_parity::map::MAX_MAP_BYTES,
+        "prologue map",
+    )?;
+    let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
+    // The prologue's arrival room has one unambiguous checkpoint.
+    let room = "lvl_-1";
+    let [x, y] = RoomRun::single_spawn(&map, room).map_err(|e| e.to_string())?;
+    let actor = NormalLocomotion {
+        horizontal: PixelAxis::new(x),
+        horizontal_speed: 0.0,
+        vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+    };
+    play_viewport(
         &map,
+        room,
+        actor,
+        None,
+        Some(&content.join("Graphics")),
+        Some(content),
+        true,
+    )
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_viewport(
+    map: &strawberry_parity::map::Map<'_>,
+    room: &str,
+    actor: strawberry_parity::locomotion::NormalLocomotion,
+    atlas: Option<&Path>,
+    graphics: Option<&Path>,
+    story: Option<&Path>,
+    follow: bool,
+) -> Result<ExitCode, String> {
+    use strawberry_parity::room_run::RoomRun;
+    sdl_frontend::play(
+        map,
         atlas,
         graphics,
         story,
@@ -379,9 +430,9 @@ fn play_room(
             strawberry_parity::terrain::RoomTiles::background(level).map_err(|e| e.to_string())
         },
         || {
-            let mut viewport = RoomRun::load(&map, room, actor).map_err(|e| e.to_string())?;
+            let mut viewport = RoomRun::load(map, room, actor).map_err(|e| e.to_string())?;
             viewport.enable_buffered_jump();
-            viewport.enable_fall_lifecycle(&map);
+            viewport.enable_fall_lifecycle(map);
             if viewport.has_fall_lifecycle() {
                 viewport
                     .enable_bridge_collapse()
@@ -391,9 +442,7 @@ fn play_room(
         },
         |room, side| {
             if follow {
-                let mut next = room
-                    .enter_side_room(&map, side)
-                    .map_err(|e| e.to_string())?;
+                let mut next = room.enter_side_room(map, side).map_err(|e| e.to_string())?;
                 if next.has_fall_lifecycle() {
                     next.enable_bridge_collapse().map_err(|e| e.to_string())?;
                 }
@@ -429,6 +478,7 @@ fn run() -> Result<ExitCode, String> {
             {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
+                println!("usage: strawberry-parity play-prologue-preview <content-dir>");
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -443,6 +493,8 @@ fn run() -> Result<ExitCode, String> {
         Some("play-room") => return play_room(args, false),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-route") => return play_room(args, true),
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-prologue-preview") => return play_prologue_preview(args),
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {
                 return Err("usage: strawberry-parity map-info <map.bin>".into());
