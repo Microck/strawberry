@@ -340,3 +340,41 @@ fn scripted_encounter_queues_then_locks_room_controls() {
         .unwrap();
     assert!(!run.story_locked());
 }
+
+#[test]
+fn buffered_jump_fires_after_landing_and_clears_on_release() {
+    let m = map();
+    let mut actor = checkpoint(-20, 23);
+    actor.vertical.speed = 80.0;
+    let jump = RoomInput::from_code(b'1').unwrap();
+    let neutral = RoomInput::from_code(b'0').unwrap();
+    let mut buffered = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    buffered.enable_buffered_jump();
+    let mut edge = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    let mut release = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    release.enable_buffered_jump();
+    for runner in [&mut buffered, &mut edge, &mut release] {
+        assert!(!runner.step(jump).unwrap().motion.jumped);
+        assert_eq!(runner.actor.vertical.axis.position(), 24);
+    }
+    assert!(buffered.step(jump).unwrap().motion.jumped);
+    assert!(!buffered.step(jump).unwrap().motion.jumped);
+    assert!(!edge.step(jump).unwrap().motion.jumped);
+    assert!(!release.step(neutral).unwrap().motion.jumped);
+    assert!(release.step(jump).unwrap().motion.jumped);
+}
+
+#[test]
+fn buffered_jump_expires_while_held_without_eligibility() {
+    let m = map();
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-20, 12)).unwrap();
+    run.enable_buffered_jump();
+    let jump = RoomInput::from_code(b'1').unwrap();
+    let mut landed = false;
+    for _ in 0..18 {
+        let tick = run.step(jump).unwrap();
+        assert!(!tick.motion.jumped);
+        landed |= tick.motion.before_move_grounded;
+    }
+    assert!(landed);
+}

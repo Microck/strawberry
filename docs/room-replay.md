@@ -53,3 +53,20 @@ An airborne press toward a stationary wall can slow the fall, with
 the limit easing as slide time elapses. Down releases that slide
 limit. Moving walls, wall-slide blockers, and wall effects remain
 outside the room preview.
+
+## Held jump buffering
+
+`replay-buffered` takes the same arguments and 0–5 input codes as
+`replay-room`. It keeps a jump eligible for up to 0.08 seconds while
+the button stays held, so pressing just before landing or reaching a
+wall can still jump. Release, expiry, or a successful jump clears the
+buffer. The existing commands keep their edge-only input semantics for
+older traces that recorded inputs after the original game's buffer.
+
+In a local CelesteTAS v3.47.1 run on Everest 1.6722.0 and Celeste Linux
+1.4.0.0, two repeats of the same 230 inputs produced byte-identical
+exports. At update 215, a held press from update 214 fired a wall jump.
+The edge-only replay passed the first 214 updates but missed it.
+`replay-buffered` matches all 230 position, velocity, room, and normal
+state observations at the export's precision. Those results are not a
+claim of general mod compatibility or a substitute for vanilla tests.
