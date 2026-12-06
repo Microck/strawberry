@@ -296,3 +296,5 @@ pub mod dash;
 pub mod spikes;
 
 mod spring;
+
+pub mod zip_mover;

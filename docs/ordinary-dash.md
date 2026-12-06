@@ -68,3 +68,17 @@ included in this check.
 Two CelesteTAS runs in the second Forsaken City room, one holding jump on later
 bounces, agreed with 346 Rust position and velocity samples within 0.00001.
 Both matched all three bounce ticks.
+
+## Zip mover motor
+
+For a single-target room zip mover, a rider starts a short windup. The block
+accelerates toward the far endpoint, pauses, returns more slowly, and pauses
+again before it can depart. Two native Linux CelesteTAS runs at different
+rider offsets agreed with 798 Rust platform position samples across a full
+round trip and the next departure. 688 samples agreed at f32 precision.
+The maximum difference on either axis was 0.000062 pixels. This check is for
+the motor only, not passenger collision or visual effects.
+
+A separate Linux SDL input replay from the authored City arrival reached
+the fourth room. That verifies reachability in the preview, not that the
+same input clears the original rooms.
