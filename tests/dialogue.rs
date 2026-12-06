@@ -1,5 +1,6 @@
 use strawberry_parity::dialogue::{
-    plan_portrait_dialogue, tokenize_section, DialogueToken, PortraitStep,
+    compile_reveal_page, plan_portrait_dialogue, tokenize_section, DialogueToken, PortraitStep,
+    RevealPart,
 };
 
 #[test]
@@ -112,6 +113,64 @@ fn rejects_dialogue_layouts_that_need_a_different_planner() {
     ] {
         assert!(
             plan_portrait_dialogue(doc.as_bytes(), "A").is_err(),
+            "{doc}"
+        );
+    }
+}
+
+#[test]
+fn compiles_reveal_pauses_inline_style_and_local_substitutions() {
+    let doc = b"TITLE={# ff0000}Ice{#}\nA=[Ada] Hi,{n}{>> 0.5}{~}{+TITLE}{/~}{>>}{0.2} Mr\\. Z!";
+    let plan = plan_portrait_dialogue(doc, "A").unwrap();
+    let PortraitStep::Page { tokens, .. } = &plan.steps[0] else {
+        panic!("expected page");
+    };
+    let parts = compile_reveal_page(doc, tokens).unwrap();
+    let glyph = |character, delay, wave, color| RevealPart::Glyph {
+        character,
+        delay,
+        wave,
+        color,
+    };
+    assert_eq!(
+        parts,
+        [
+            glyph('H', 0.01, false, None),
+            glyph('i', 0.01, false, None),
+            glyph(',', 0.01 + 0.15, false, None),
+            RevealPart::LineBreak,
+            glyph('I', 0.02, true, Some([255, 0, 0])),
+            glyph('c', 0.02, true, Some([255, 0, 0])),
+            glyph('e', 0.02, true, Some([255, 0, 0])),
+            RevealPart::Pause(0.2),
+            glyph(' ', 0.01, false, None),
+            glyph('M', 0.01, false, None),
+            glyph('r', 0.01, false, None),
+            glyph('.', 0.01, false, None),
+            glyph(' ', 0.01, false, None),
+            glyph('Z', 0.01, false, None),
+            glyph('!', 0.01 + 0.3, false, None),
+        ]
+    );
+}
+
+#[test]
+fn rejects_unknown_directives_and_nested_substitutions() {
+    for doc in [
+        "A=[Ada] {>> NaN}Hi",
+        "A=[Ada] {>> 0}Hi",
+        "A=[Ada] {# GGGGGG}Hi",
+        "A=[Ada] {unknown}Hi",
+        "A=[Ada] {+MISSING}",
+        "A=[Ada] {+TITLE}\nTITLE={+TITLE}",
+        "A=[Ada] {+TITLE}\nTITLE=two\nlines",
+    ] {
+        let plan = plan_portrait_dialogue(doc.as_bytes(), "A").unwrap();
+        let PortraitStep::Page { tokens, .. } = &plan.steps[0] else {
+            panic!("expected page");
+        };
+        assert!(
+            compile_reveal_page(doc.as_bytes(), tokens).is_err(),
             "{doc}"
         );
     }
