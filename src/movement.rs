@@ -72,3 +72,55 @@ fn toward(current: f32, target: f32, step: f32) -> f32 {
         }
     }
 }
+
+/// A whole-pixel axis with the fractional movement carried to the next tick.
+///
+/// This only integrates movement. It does not test terrain, resolve a
+/// collision, or implement an actor's response to a blocked move.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PixelAxis {
+    position: i32,
+    remainder: f32,
+}
+
+impl PixelAxis {
+    pub fn new(position: i32) -> Self {
+        Self {
+            position,
+            remainder: 0.0,
+        }
+    }
+
+    /// Restore the fractional part of a captured or saved position. A
+    /// nearest-pixel integrator can carry up to half a pixel on either side.
+    pub fn from_snapshot(position: i32, remainder: f32) -> Option<Self> {
+        (-0.5..=0.5).contains(&remainder).then_some(Self {
+            position,
+            remainder,
+        })
+    }
+
+    pub fn position(self) -> i32 {
+        self.position
+    }
+
+    pub fn remainder(self) -> f32 {
+        self.remainder
+    }
+
+    /// Apply a finite movement in pixels. Returns the signed number of
+    /// pixels moved, or `None` if it cannot be represented. On failure,
+    /// neither the position nor its fractional carry changes.
+    pub fn advance(&mut self, movement: f32) -> Option<i32> {
+        let pending = self.remainder + movement;
+        let rounded = pending.round_ties_even();
+        if !(-2_147_483_648.0..2_147_483_648.0).contains(&rounded) {
+            return None;
+        }
+        let whole = rounded as i32;
+        let position = self.position.checked_add(whole)?;
+        self.remainder = pending - rounded;
+        self.position = position;
+        Some(whole)
+    }
+}
