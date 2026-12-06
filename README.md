@@ -16,7 +16,7 @@ One tile per Rust function. Green means tested in a documented scope, not full p
 
 **Port clock:** Started 6 Dec 2026 at 02:16:41 UTC. Stops when the [full port is verified](docs/parity.md).
 
-<!-- Refresh after scoped progress changes: python3 scripts/render_progress.py -->
+GitHub Actions refreshes the treemap after merges to `main`. PR checks attach a `port-progress` preview.
 
 ## Run the checks
 

@@ -9,6 +9,8 @@ jobs:
   parity:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      progress_changed: ${{ steps.treemap.outputs.changed }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -20,3 +22,72 @@ jobs:
       - run: python3 -m unittest discover -s scripts
       - name: Check allowed repository paths and fixture provenance
         run: python3 scripts/check_tracked.py
+
+      - name: Render progress treemap
+        id: treemap
+        shell: bash
+        run: |
+          svg="$RUNNER_TEMP/port-progress.svg"
+          python3 scripts/render_progress.py --output "$svg"
+          if cmp -s docs/port-progress.svg "$svg"; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Treemap matches the checked-in snapshot." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Treemap changed. The new SVG is available in this run's artifacts." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload progress preview
+        if: github.event_name == 'pull_request' || steps.treemap.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: port-progress
+          path: ${{ runner.temp }}/port-progress.svg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-progress:
+    name: Refresh README treemap
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Microck/strawberry' && needs.parity.outputs.progress_changed == 'true'
+    needs: parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: port-progress
+          path: ${{ runner.temp }}/treemap
+      - name: Publish only the generated SVG
+        shell: bash
+        run: |
+          current_main() {
+            git ls-remote --exit-code origin refs/heads/main | cut -f1
+          }
+          latest="$(current_main)"
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "Main advanced. Its newer run will handle the refresh."
+            exit 0
+          fi
+          svg="$RUNNER_TEMP/treemap/port-progress.svg"
+          [[ -f "$svg" && ! -L "$svg" ]]
+          [[ "$(wc -c < "$svg")" -le 250000 ]]
+          if cmp -s docs/port-progress.svg "$svg"; then
+            exit 0
+          fi
+          cp -- "$svg" docs/port-progress.svg
+          git add -- docs/port-progress.svg
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Refresh README progress treemap'
+          if ! git push origin HEAD:refs/heads/main; then
+            latest="$(current_main)"
+            if [[ "$latest" == "$GITHUB_SHA" ]]; then
+              echo "::error::GitHub rejected the treemap update."
+              exit 1
+            fi
+            echo "Main advanced during publish. Its newer run will handle the refresh."
+          fi

@@ -111,7 +111,7 @@ def render(rows):
     if not rows or any(n <= 0 for n, _, _ in rows):
         raise ValueError("expected nonempty, positive-weight units")
     counts = Counter(status for _, _, status in rows)
-    stats = f"{len(rows)} units · {sum(row[0] for row in rows):,} source lines"
+    stats = f"{len(rows)} functions · {sum(row[0] for row in rows):,} source lines"
     summary = ", ".join(f"{counts[key]} {p[2].lower()}" for key, p in PALETTE.items())
     out = [f'''<svg xmlns="http://www.w3.org/2000/svg" width="860" height="722" viewBox="0 0 860 722" role="img" aria-labelledby="title description">
   <title id="title">Strawberry function progress</title>
@@ -125,7 +125,7 @@ def render(rows):
     out.append('''  </defs>
   <rect x=".5" y=".5" width="859" height="721" rx="15" fill="#121824" stroke="#29354a"/>
   <text x="26" y="23" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Units</text>
-  <text x="834" y="23" text-anchor="end" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Sized by source lines</text>
+  <text x="834" y="23" text-anchor="end" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Sized by Rust source lines</text>
   <g clip-path="url(#mosaic)">''')
     for (lines, label, status), x, y, w, h in pack(rows, 26, 34, 808, 638):
         tip = escape(f"{label} · {lines} source lines · {PALETTE[status][2]}")
