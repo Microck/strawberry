@@ -32,6 +32,13 @@ pub enum CollisionProbe {
     OverlappingOneWay,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct NormalPosture {
+    pub(crate) fast_fall: bool,
+    pub(crate) crouched: bool,
+    pub(crate) slide_cap: Option<f32>,
+}
+
 impl NormalLocomotion {
     /// Resolve Linux 1.4.0.0-style normal motion in X then Y. The caller tests its standing
     /// hitbox at each candidate position. Applies jump boost, but does not
@@ -57,15 +64,14 @@ impl NormalLocomotion {
         dt: f32,
         blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
     ) -> Option<LocomotionTick> {
-        self.step_with_posture(direction, jump, false, false, dt, blocked)
+        self.step_with_posture(direction, jump, NormalPosture::default(), dt, blocked)
     }
 
     pub(crate) fn step_with_posture(
         &mut self,
         direction: Direction,
         jump: JumpInput,
-        fast_fall_held: bool,
-        crouched: bool,
+        posture: NormalPosture,
         dt: f32,
         mut blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
     ) -> Option<LocomotionTick> {
@@ -82,7 +88,7 @@ impl NormalLocomotion {
         let grounded = next
             .vertical
             .is_grounded(|y| blocked(CollisionProbe::Ground, x, y))?;
-        if grounded && crouched {
+        if grounded && posture.crouched {
             let stop = 500.0 * dt;
             next.horizontal_speed = if next.horizontal_speed >= 0.0 {
                 (next.horizontal_speed - stop).max(0.0)
@@ -100,9 +106,13 @@ impl NormalLocomotion {
                 dt,
             );
         }
-        let jumped = next
-            .vertical
-            .update_velocity(jump, dt, grounded, fast_fall_held)?;
+        let jumped = next.vertical.update_velocity(
+            jump,
+            dt,
+            grounded,
+            posture.fast_fall,
+            posture.slide_cap,
+        )?;
         if jumped {
             next.horizontal_speed += match direction {
                 Direction::Left => -40.0,
