@@ -840,3 +840,27 @@ fn enabled_zip_solid_keeps_the_rider_on_top_during_an_unobstructed_cycle() {
     }
     assert_eq!(run.zip_rectangles().next(), Some([-28, 24, -20, 30]));
 }
+
+#[test]
+fn spike_checkpoint_uses_room_entry_and_breaks_ties_in_authored_order() {
+    let mut m = map();
+    let spawn = |x| Node {
+        name: "player",
+        attributes: vec![("x", Value::Byte(x)), ("y", Value::Byte(16))],
+        children: vec![],
+    };
+    let room = &mut m.root.children[0].children[0];
+    room.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![spawn(24), spawn(8)],
+    });
+    let cases = [(-24, -24), (-8, -8), (-16, -8)];
+    for (entry, expected) in cases {
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(entry, 24)).unwrap();
+        run.actor = checkpoint(-31, 24);
+        run.enable_spike_respawn(&m).unwrap();
+        assert_eq!(run.spike_respawn_point(), Some([expected, 24]));
+    }
+    assert!(RoomRun::single_spawn(&m, "lvl_test").is_err());
+}

@@ -99,3 +99,8 @@ A longer replay of that input matched 3,575 actor observations and
 
 The separate ordinary-dash preview supports a scoped upward handoff. See
 [the Forsaken City comparison](ordinary-dash.md#upward-room-handoff).
+
+
+The ordinary-dash Linux preview can select between authored checkpoints on
+room entry. Its scope and reference checks are described in
+[Ordinary dash motion](ordinary-dash.md#stationary-spikes).
