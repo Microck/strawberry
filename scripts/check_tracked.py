@@ -17,7 +17,7 @@ ALLOWED = {
     "src/room_collision.rs", "tests/room_collision.rs", "docs/one-way-terrain.md",
     "src/room_run.rs", "tests/room_run.rs", "docs/room-replay.md",
     "src/atlas.rs", "tests/atlas.rs", "docs/atlas-format.md",
-    "src/sdl_frontend.rs", "docs/debug-viewport.md",
+    "src/sdl_terrain.rs", "src/sdl_frontend.rs", "docs/debug-viewport.md",
     "src/tileset.rs", "tests/tileset.rs", "docs/tileset-format.md",
 }
 

@@ -147,13 +147,14 @@ fn play_room(
         vertical::NormalVertical,
     };
     let args: Vec<_> = args.take(7).collect();
-    let atlas = match args.as_slice() {
-        [_, _, _, _] => None,
-        [_, _, _, _, flag, path] if flag == "--atlas-dir" => Some(Path::new(path)),
+    let (atlas, graphics) = match args.as_slice() {
+        [_, _, _, _] => (None, None),
+        [_, _, _, _, flag, path] if flag == "--atlas-dir" => (Some(Path::new(path)), None),
+        [_, _, _, _, flag, path] if flag == "--graphics-dir" => (None, Some(Path::new(path))),
         _ => {
             let mode = if follow { "play-route" } else { "play-room" };
             return Err(format!(
-                "usage: strawberry-parity {mode} <map.bin> <room> <x> <y> [--atlas-dir <dir>]"
+                "usage: strawberry-parity {mode} <map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>]"
             ));
         }
     };
@@ -177,6 +178,23 @@ fn play_room(
     };
     sdl_frontend::play(
         atlas,
+        graphics,
+        |name| {
+            let level = map
+                .root
+                .children
+                .iter()
+                .filter(|n| n.name == "levels")
+                .flat_map(|n| &n.children)
+                .find(|n| {
+                    n.name == "level" && n.attributes.iter().any(|(key, value)| {
+                        *key == "name"
+                            && matches!(value, strawberry_parity::map::Value::Text(s) if s == name)
+                    })
+                })
+                .ok_or("room artwork not found")?;
+            strawberry_parity::terrain::RoomTiles::background(level).map_err(|e| e.to_string())
+        },
         || RoomRun::load(&map, room, actor).map_err(|e| e.to_string()),
         |room, side| {
             if follow {
@@ -201,8 +219,8 @@ fn run() -> Result<ExitCode, String> {
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-route"));
             #[cfg(all(feature = "sdl2", target_os = "linux"))]
             {
-                println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y> [--atlas-dir <dir>]");
-                println!("usage: strawberry-parity play-route <map.bin> <room> <x> <y> [--atlas-dir <dir>]");
+                println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>]");
+                println!("usage: strawberry-parity play-route <map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>]");
             }
             return Ok(ExitCode::SUCCESS);
         }
