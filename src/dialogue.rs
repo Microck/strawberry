@@ -58,6 +58,81 @@ pub enum RevealPart {
 
 const REVEAL_LIMIT: usize = 32_768;
 const DEFAULT_REVEAL_DELAY: f32 = 0.01;
+const MINIMUM_REVEAL_YIELD: f32 = 0.016;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RevealFrame {
+    pub parts_processed: usize,
+    pub glyphs_visible: usize,
+    pub complete: bool,
+}
+
+/// Advances one open page at a time. Opening, confirm input, closing and
+/// scene cues belong to the controller, not the glyph clock.
+#[derive(Debug)]
+pub struct RevealClock<'a> {
+    parts: &'a [RevealPart],
+    frame: RevealFrame,
+    remaining: f32,
+    buildup: f32,
+}
+
+impl<'a> RevealClock<'a> {
+    pub fn new(parts: &'a [RevealPart]) -> Result<Self, DialogueError> {
+        if parts.len() > REVEAL_LIMIT
+            || parts.iter().any(|part| match *part {
+                RevealPart::Glyph { delay, .. } | RevealPart::Pause(delay) => {
+                    !(0.0..=30.0).contains(&delay)
+                }
+                RevealPart::LineBreak => false,
+            })
+        {
+            return Err(DialogueError("invalid reveal clock instructions"));
+        }
+        Ok(Self {
+            parts,
+            frame: RevealFrame::default(),
+            remaining: 0.0,
+            buildup: 0.0,
+        })
+    }
+
+    /// Advance the current page by one update. Once a yield begins, neither
+    /// the first update nor the update that spends its final fraction can
+    /// process another glyph.
+    pub fn advance(&mut self, dt: f32) -> RevealFrame {
+        if self.frame.complete || !dt.is_finite() || dt <= 0.0 {
+            return self.frame;
+        }
+        if self.remaining > 0.0 {
+            self.remaining -= dt;
+            return self.frame;
+        }
+        while let Some(part) = self.parts.get(self.frame.parts_processed) {
+            self.frame.parts_processed += 1;
+            match *part {
+                RevealPart::LineBreak => {}
+                RevealPart::Pause(seconds) => {
+                    self.remaining = seconds;
+                    return self.frame;
+                }
+                RevealPart::Glyph { delay, .. } => {
+                    self.frame.glyphs_visible += 1;
+                    let effective = delay + self.buildup;
+                    if effective < MINIMUM_REVEAL_YIELD {
+                        self.buildup += effective;
+                    } else {
+                        self.buildup = 0.0;
+                        self.remaining = effective;
+                        return self.frame;
+                    }
+                }
+            }
+        }
+        self.frame.complete = true;
+        self.frame
+    }
+}
 
 /// Compile the English portrait page's supported reveal instructions. This
 /// doesn't run the timer, wrap words, or advance through a dialogue cue.

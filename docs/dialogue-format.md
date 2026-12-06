@@ -47,3 +47,11 @@ Both original English node captures match all 516 ordered glyph delays
 and three explicit waits across the 12 pages, at exact floating-point
 precision. This is a compilation check: no font wrap, frame scheduler,
 confirm handling, visual effects or live cutscene playback is implied.
+
+The open-page clock advances those instructions by world update. It
+batches very short glyph delays and resumes on the update after a
+yield's timer expires. In an original run with no reveal skips, the
+clock matched the visible glyph count and the first complete frame
+on all 1,197 observed updates across the 12 pages, starting when each
+page processed its first glyph or explicit wait. This does not yet
+verify the opening fade, page transitions or confirm response.

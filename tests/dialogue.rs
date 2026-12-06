@@ -1,6 +1,6 @@
 use strawberry_parity::dialogue::{
     compile_reveal_page, plan_portrait_dialogue, tokenize_section, DialogueToken, PortraitStep,
-    RevealPart,
+    RevealClock, RevealFrame, RevealPart,
 };
 
 #[test]
@@ -174,4 +174,36 @@ fn rejects_unknown_directives_and_nested_substitutions() {
             "{doc}"
         );
     }
+}
+
+#[test]
+fn reveal_batches_short_glyphs_and_waits_until_the_update_after_expiry() {
+    let glyph = |character| RevealPart::Glyph {
+        character,
+        delay: 0.01,
+        wave: false,
+        color: None,
+    };
+    let parts = [
+        glyph('a'),
+        glyph('b'),
+        RevealPart::Pause(0.033333335),
+        RevealPart::LineBreak,
+        glyph('c'),
+    ];
+    let mut reveal = RevealClock::new(&parts).unwrap();
+    assert_eq!(reveal.advance(0.0), RevealFrame::default());
+    let frames: Vec<_> = (0..7).map(|_| reveal.advance(0.0166667)).collect();
+    assert_eq!(
+        frames.iter().map(|f| f.glyphs_visible).collect::<Vec<_>>(),
+        [2, 2, 2, 2, 2, 2, 3]
+    );
+    assert_eq!(
+        frames.iter().map(|f| f.parts_processed).collect::<Vec<_>>(),
+        [2, 2, 2, 3, 3, 3, 5]
+    );
+    assert!(frames[..6].iter().all(|f| !f.complete));
+    assert!(frames[6].complete);
+    assert_eq!(reveal.advance(0.0166667), frames[6]);
+    assert!(RevealClock::new(&[RevealPart::Pause(f32::NAN)]).is_err());
 }
