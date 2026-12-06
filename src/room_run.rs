@@ -9,10 +9,12 @@ use crate::{
     room_collision::{coord, BridgeSimulation, RoomCollision},
     story::{self, Encounter, ScriptedWalk, WalkTarget},
     terrain::TerrainError,
-    vertical::JumpInput,
+    vertical::{JumpInput, NormalVertical},
 };
 
 pub const REFERENCE_DT: f32 = 0.0166667;
+const DEATH_RELOAD_TICKS: u8 = 67;
+const RESPAWN_LOCK_TICKS: u8 = 35;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -128,6 +130,35 @@ pub struct RoomTick {
     pub side_exit: Option<SideExit>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LifecycleEvent {
+    Active,
+    Died,
+    Absent,
+    Spawned,
+    Recovering,
+    ControlsReady,
+}
+
+#[derive(Clone, Copy)]
+enum Recovery {
+    Active,
+    Absent(u8),
+    Recovering(u8),
+}
+
+#[derive(Clone, Copy)]
+struct FallCheckpoint {
+    spawn: [i32; 2],
+    maximum_top: i32,
+}
+
+impl FallCheckpoint {
+    fn passed(self, feet: i32, height: i32) -> bool {
+        i64::from(feet) - i64::from(height) > i64::from(self.maximum_top)
+    }
+}
+
 pub struct RoomRun {
     pub name: String,
     pub bounds: Bounds,
@@ -136,6 +167,9 @@ pub struct RoomRun {
     previous_jump_held: bool,
     jump_buffer: Option<f32>,
     bridge_simulation: Option<BridgeSimulation>,
+    lifecycle_enabled: bool,
+    fall_checkpoint: Option<FallCheckpoint>,
+    recovery: Recovery,
     grip: GripState,
     encounter: Option<Encounter>,
     story_active: bool,
@@ -203,6 +237,9 @@ impl RoomRun {
             previous_jump_held: false,
             jump_buffer: None,
             bridge_simulation: None,
+            lifecycle_enabled: false,
+            fall_checkpoint: None,
+            recovery: Recovery::Active,
             grip: GripState::default(),
             encounter: Encounter::load(room, bounds.left, bounds.top),
             story_active: false,
@@ -383,6 +420,178 @@ impl RoomRun {
             self.bridge_simulation = Some(self.collision.bridge_simulation()?);
         }
         Ok(())
+    }
+
+    /// Opt in to the measured fall-and-respawn sequence for a bridge room with
+    /// one in-bounds authored spawn, no respawn redirect or lower neighbor.
+    pub fn enable_fall_lifecycle(&mut self, map: &Map<'_>) {
+        self.lifecycle_enabled = true;
+        self.fall_checkpoint = None;
+        if !self.collision.has_bridge() {
+            return;
+        }
+        let Some(level) = map
+            .root
+            .children
+            .iter()
+            .filter(|n| n.name == "levels")
+            .flat_map(|n| &n.children)
+            .find(|n| room_name(n) == Ok(self.name.as_str()))
+        else {
+            return;
+        };
+        let height = i64::from(self.bounds.bottom) - i64::from(self.bounds.top);
+        let Some(runtime_bottom) =
+            self.bounds
+                .bottom
+                .checked_sub(if height == 184 { 4 } else { 0 })
+        else {
+            return;
+        };
+        let Some(maximum_top) = runtime_bottom.checked_add(4) else {
+            return;
+        };
+        if self.neighbors.iter().any(|(_, b)| {
+            b.left < self.bounds.right
+                && self.bounds.left < b.right
+                && b.top >= runtime_bottom
+                && i64::from(b.top) - i64::from(runtime_bottom) <= 16
+        }) {
+            return;
+        }
+        if level
+            .children
+            .iter()
+            .filter(|n| n.name == "triggers")
+            .flat_map(|n| &n.children)
+            .any(|n| n.name == "respawnTargetTrigger" || n.name == "changeRespawnTrigger")
+        {
+            return;
+        }
+        let mut spawns = level
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|n| &n.children)
+            .filter(|n| n.name == "player");
+        let Some(spawn) = spawns.next() else {
+            return;
+        };
+        if spawns.next().is_some() {
+            return;
+        }
+        let Some(x) = coord(spawn, "x").and_then(|v| self.bounds.left.checked_add(v)) else {
+            return;
+        };
+        let Some(y) = coord(spawn, "y").and_then(|v| self.bounds.top.checked_add(v)) else {
+            return;
+        };
+        if self.bounds.contains(x, y) {
+            self.fall_checkpoint = Some(FallCheckpoint {
+                spawn: [x, y],
+                maximum_top,
+            });
+        }
+    }
+
+    /// Advance the story replay's actor and the optional fall lifecycle.
+    /// Tick the bridge world separately after this call, including during absence.
+    pub fn step_with_lifecycle(
+        &mut self,
+        map: &Map<'_>,
+        input: RoomInput,
+        grip: GripInput,
+    ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
+        let event = match self.recovery {
+            Recovery::Active => {
+                let mut row = self
+                    .step_with_story(input, grip)
+                    .ok_or(TerrainError("invalid actor movement"))?;
+                let x = self.actor.horizontal.position();
+                if row.left_bounds
+                    && x >= self.bounds.left
+                    && x < self.bounds.right
+                    && self.fall_checkpoint.is_some_and(|p| {
+                        p.passed(self.actor.vertical.axis.position(), self.collider_height())
+                    })
+                {
+                    self.actor.horizontal_speed = 0.0;
+                    self.actor.vertical.speed = 0.0;
+                    self.recovery = Recovery::Absent(DEATH_RELOAD_TICKS);
+                    row.left_bounds = false;
+                    return Ok((row, LifecycleEvent::Died));
+                }
+                return Ok((row, LifecycleEvent::Active));
+            }
+            Recovery::Absent(1) => {
+                let [x, y] = self
+                    .fall_checkpoint
+                    .ok_or(TerrainError("missing respawn target"))?
+                    .spawn;
+                let mut fresh = Self::load(
+                    map,
+                    &self.name,
+                    NormalLocomotion {
+                        horizontal: PixelAxis::new(x),
+                        horizontal_speed: 0.0,
+                        vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+                    },
+                )?;
+                fresh.enable_fall_lifecycle(map);
+                if self.bridge_simulation.is_some() {
+                    fresh.enable_bridge_collapse()?;
+                }
+                if self.jump_buffer.is_some() {
+                    fresh.enable_buffered_jump();
+                }
+                fresh.story_completed = self.story_completed;
+                fresh.recovery = Recovery::Recovering(RESPAWN_LOCK_TICKS);
+                *self = fresh;
+                LifecycleEvent::Spawned
+            }
+            Recovery::Absent(remaining) => {
+                self.recovery = Recovery::Absent(remaining - 1);
+                LifecycleEvent::Absent
+            }
+            Recovery::Recovering(0) => {
+                self.previous_jump_held = input.jump_held;
+                self.recovery = Recovery::Active;
+                LifecycleEvent::ControlsReady
+            }
+            Recovery::Recovering(remaining) => {
+                self.previous_jump_held = input.jump_held;
+                self.recovery = Recovery::Recovering(remaining - 1);
+                LifecycleEvent::Recovering
+            }
+        };
+        let ground = !matches!(event, LifecycleEvent::Absent)
+            && self
+                .actor
+                .horizontal
+                .position()
+                .checked_sub(self.bounds.left)
+                .zip(
+                    self.actor
+                        .vertical
+                        .axis
+                        .position()
+                        .checked_sub(self.bounds.top)
+                        .and_then(|y| y.checked_add(1)),
+                )
+                .is_some_and(|(x, y)| self.collision.blocks_standing(CollisionProbe::Ground, x, y));
+        Ok((
+            RoomTick {
+                motion: LocomotionTick {
+                    before_move_grounded: ground,
+                    jumped: false,
+                    blocked_x: false,
+                    blocked_y: false,
+                },
+                left_bounds: false,
+                side_exit: None,
+            },
+            event,
+        ))
     }
 
     /// Call after actor movement, before drawing or the next actor update.
@@ -763,6 +972,9 @@ impl RoomRun {
         if self.bridge_simulation.is_some() {
             next.enable_bridge_collapse()?;
         }
+        if self.lifecycle_enabled {
+            next.enable_fall_lifecycle(map);
+        }
         next.grip.stamina = self.grip.stamina;
         next.grip.facing = self.grip.facing;
         next.grip.crouched = self.grip.crouched;
@@ -771,9 +983,14 @@ impl RoomRun {
     }
 
     fn in_bounds(&self) -> bool {
-        self.bounds.contains(
-            self.actor.horizontal.position(),
-            self.actor.vertical.axis.position(),
-        )
+        let x = self.actor.horizontal.position();
+        let y = self.actor.vertical.axis.position();
+        self.bounds.contains(x, y)
+            || self.fall_checkpoint.is_some_and(|p| {
+                x >= self.bounds.left
+                    && x < self.bounds.right
+                    && y >= self.bounds.bottom
+                    && !p.passed(y, self.collider_height())
+            })
     }
 }

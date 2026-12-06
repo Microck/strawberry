@@ -27,6 +27,7 @@ enum ReplayKind {
     Climb,
     Story,
     Collapse,
+    Lifecycle,
 }
 
 impl ReplayKind {
@@ -38,6 +39,7 @@ impl ReplayKind {
             Self::Climb => "replay-climb",
             Self::Story => "replay-story",
             Self::Collapse => "replay-collapse",
+            Self::Lifecycle => "replay-lifecycle",
         }
     }
 }
@@ -50,13 +52,17 @@ fn replay_room(
         bridge::BridgeEvent,
         locomotion::NormalLocomotion,
         movement::PixelAxis,
-        room_run::{GripInput, RoomInput, RoomRun, SideExit, REFERENCE_DT},
+        room_run::{GripInput, LifecycleEvent, RoomInput, RoomRun, SideExit, REFERENCE_DT},
         vertical::NormalVertical,
     };
     let follow = !matches!(kind, ReplayKind::Room | ReplayKind::Buffered);
-    let story = matches!(kind, ReplayKind::Story | ReplayKind::Collapse);
+    let story = matches!(
+        kind,
+        ReplayKind::Story | ReplayKind::Collapse | ReplayKind::Lifecycle
+    );
     let with_grip = story || matches!(kind, ReplayKind::Climb);
-    let collapse = matches!(kind, ReplayKind::Collapse);
+    let lifecycle = matches!(kind, ReplayKind::Lifecycle);
+    let collapse = lifecycle || matches!(kind, ReplayKind::Collapse);
     let args: Vec<_> = args.take(9).collect();
     if args.len() != 7 + usize::from(collapse) {
         let mut usage = ROOM_USAGE.replace("replay-room", kind.command());
@@ -102,6 +108,9 @@ fn replay_room(
     .map_err(|e| e.to_string())?;
     if matches!(kind, ReplayKind::Buffered) {
         room.enable_buffered_jump();
+    }
+    if lifecycle {
+        room.enable_fall_lifecycle(&map);
     }
     let mut durations = Vec::new();
     if collapse {
@@ -163,6 +172,9 @@ fn replay_room(
     if collapse {
         columns.push_str("\tbridge-events");
     }
+    if lifecycle {
+        columns.push_str("\tlifecycle");
+    }
     writeln!(out, "{columns}").map_err(write_error)?;
     for (i, (input, grip, cue)) in inputs.into_iter().enumerate() {
         if let Some(cue) = cue {
@@ -175,15 +187,25 @@ fn replay_room(
                 return Err(format!("invalid scene cue at tick {}", i + 1));
             }
         }
-        let row = if story {
-            room.step_with_story(input, grip)
+        let (row, phase) = if lifecycle {
+            room.step_with_lifecycle(&map, input, grip)
+                .map_err(|e| format!("lifecycle at tick {}: {e}", i + 1))?
         } else {
-            room.step_with_grip(input, grip)
-        }
-        .ok_or_else(|| format!("invalid motion at tick {}", i + 1))?;
+            let row = if story {
+                room.step_with_story(input, grip)
+            } else {
+                room.step_with_grip(input, grip)
+            }
+            .ok_or_else(|| format!("invalid motion at tick {}", i + 1))?;
+            (row, LifecycleEvent::Active)
+        };
         let mut bridge_error = false;
         let bridge_events = if collapse {
-            room.advance_bridge_world(true, REFERENCE_DT, |min, max| {
+            let player_present = !matches!(
+                phase,
+                LifecycleEvent::Died | LifecycleEvent::Absent | LifecycleEvent::Spawned
+            );
+            room.advance_bridge_world(player_present, REFERENCE_DT, |min, max| {
                 if let Some(duration) = durations.next().filter(|v| (min..=max).contains(v)) {
                     duration
                 } else {
@@ -251,6 +273,17 @@ fn replay_room(
                 let sep = if event_index == 0 { "" } else { "," };
                 write!(out, "{sep}{kind}{bridge}:{plank}").map_err(write_error)?;
             }
+        }
+        if lifecycle {
+            let label = match phase {
+                LifecycleEvent::Active => "-",
+                LifecycleEvent::Died => "died",
+                LifecycleEvent::Absent => "absent",
+                LifecycleEvent::Spawned => "spawned",
+                LifecycleEvent::Recovering => "recovering",
+                LifecycleEvent::ControlsReady => "ready",
+            };
+            write!(out, "\t{label}").map_err(write_error)?;
         }
         writeln!(out).map_err(write_error)?;
         if let Some(side) = row.side_exit.filter(|_| follow) {
@@ -362,6 +395,10 @@ fn run() -> Result<ExitCode, String> {
                 "{} <bridge-durations.txt>",
                 ROOM_USAGE.replace("replay-room", "replay-collapse")
             );
+            println!(
+                "{} <bridge-durations.txt>",
+                ROOM_USAGE.replace("replay-room", "replay-lifecycle")
+            );
             #[cfg(all(feature = "sdl2", target_os = "linux"))]
             {
                 println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>]");
@@ -375,6 +412,7 @@ fn run() -> Result<ExitCode, String> {
         Some("replay-climb") => return replay_room(args, ReplayKind::Climb),
         Some("replay-story") => return replay_room(args, ReplayKind::Story),
         Some("replay-collapse") => return replay_room(args, ReplayKind::Collapse),
+        Some("replay-lifecycle") => return replay_room(args, ReplayKind::Lifecycle),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-room") => return play_room(args, false),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]

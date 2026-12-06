@@ -70,3 +70,28 @@ The edge-only replay passed the first 214 updates but missed it.
 `replay-buffered` matches all 230 position, velocity, room, and normal
 state observations at the export's precision. Those results are not a
 claim of general mod compatibility or a substitute for vanilla tests.
+
+## Bridge fall and respawn
+
+`replay-lifecycle` takes the same arguments and calibrated local durations
+as [collapse replay](one-way-terrain.md#collapse-replay). It adds
+`lifecycle` markers for falling past the lower boundary, player absence,
+the authored spawn, the recovery lock, and the update that returns
+control. Inputs are consumed on world updates, including while the
+player is absent. Position fields on absent rows retain the last actor
+snapshot; those rows do not represent movement.
+
+The opt-in path only extends ordinary downward movement in bridge rooms
+with one valid spawn, without a lower handoff or a respawn redirect.
+It restores the bridge colliders on reload. The playable preview and
+other replays are unchanged. Assists, camera-bound deaths, other
+hazards, and more complex checkpoint selection are not covered.
+
+Four native Linux 1.4.0.0 trials matched 2,773, 2,799, 2,826 and 2,781
+actor observations, all 36 bridge events per trial, and the respawn
+timeline. The replay used the original story cues and initial random
+durations as inputs. Reload took 67 world updates; 35 locked actor
+updates followed, then a state-change update with no movement.
+In the held-Right trial acceleration began on the next update.
+A longer replay of that input matched 3,575 actor observations and
+212 bridge events across three consecutive fall-and-respawn cycles.
