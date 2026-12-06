@@ -133,6 +133,7 @@ pub struct RoomRun {
     pub collision: RoomCollision,
     pub actor: NormalLocomotion,
     previous_jump_held: bool,
+    jump_buffer: Option<f32>,
     grip: GripState,
     encounter: Option<Encounter>,
     story_active: bool,
@@ -198,6 +199,7 @@ impl RoomRun {
             collision,
             actor,
             previous_jump_held: false,
+            jump_buffer: None,
             grip: GripState::default(),
             encounter: Encounter::load(room, bounds.left, bounds.top),
             story_active: false,
@@ -366,6 +368,12 @@ impl RoomRun {
         })
     }
 
+    /// Opt in to the original held jump buffer for supported normal movement.
+    /// Older reference captures inject press edges after the native buffer.
+    pub fn enable_buffered_jump(&mut self) {
+        self.jump_buffer = Some(0.0);
+    }
+
     /// Drive ordinary movement and stationary-wall grip. Dynamic surfaces,
     /// jump/dash from a grip, and special regrabs are not supported.
     pub fn step_with_grip(&mut self, input: RoomInput, grip_input: GripInput) -> Option<RoomTick> {
@@ -391,8 +399,18 @@ impl RoomRun {
         let grounded = actor
             .vertical
             .is_grounded(|y| block_at(CollisionProbe::Ground, x, y, grip.crouched))?;
+        let rising = input.jump_held && !self.previous_jump_held;
+        let mut jump_buffer = self.jump_buffer.map(|remaining| {
+            if rising {
+                0.08
+            } else if input.jump_held {
+                (remaining - REFERENCE_DT).max(0.0)
+            } else {
+                0.0
+            }
+        });
         let jump = JumpInput {
-            pressed: input.jump_held && !self.previous_jump_held,
+            pressed: jump_buffer.map_or(rising, |remaining| remaining > 0.0),
             held: input.jump_held,
         };
         if grip.was_sliding {
@@ -590,7 +608,11 @@ impl RoomRun {
         }
         if tick.jumped {
             grip.slide_remaining = 1.2;
+            if jump_buffer.is_some() {
+                jump_buffer = Some(0.0);
+            }
         }
+        self.jump_buffer = jump_buffer;
         self.actor = actor;
         self.story_active = false;
         self.grip = grip;
@@ -702,6 +724,7 @@ impl RoomRun {
             }
         }
         next.previous_jump_held = self.previous_jump_held;
+        next.jump_buffer = self.jump_buffer.map(|_| 0.0);
         next.grip.stamina = self.grip.stamina;
         next.grip.facing = self.grip.facing;
         next.grip.crouched = self.grip.crouched;

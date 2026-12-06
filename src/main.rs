@@ -22,6 +22,7 @@ const ROOM_USAGE: &str = "usage: strawberry-parity replay-room <map.bin> <room> 
 #[derive(Clone, Copy)]
 enum ReplayKind {
     Room,
+    Buffered,
     Route,
     Climb,
     Story,
@@ -31,6 +32,7 @@ impl ReplayKind {
     fn command(self) -> &'static str {
         match self {
             Self::Room => "replay-room",
+            Self::Buffered => "replay-buffered",
             Self::Route => "replay-route",
             Self::Climb => "replay-climb",
             Self::Story => "replay-story",
@@ -48,7 +50,7 @@ fn replay_room(
         room_run::{GripInput, RoomInput, RoomRun, SideExit},
         vertical::NormalVertical,
     };
-    let follow = !matches!(kind, ReplayKind::Room);
+    let follow = !matches!(kind, ReplayKind::Room | ReplayKind::Buffered);
     let with_grip = matches!(kind, ReplayKind::Climb | ReplayKind::Story);
     let story = matches!(kind, ReplayKind::Story);
     let args: Vec<_> = args.take(8).collect();
@@ -90,6 +92,9 @@ fn replay_room(
         },
     )
     .map_err(|e| e.to_string())?;
+    if matches!(kind, ReplayKind::Buffered) {
+        room.enable_buffered_jump();
+    }
     let bytes = read_limit(Path::new(&args[6]), 36_002, "inputs")?;
     let script = bytes
         .strip_suffix(b"\r\n")
@@ -280,6 +285,7 @@ fn run() -> Result<ExitCode, String> {
         Some("-h" | "--help") => {
             println!("Usage: strawberry-parity compare <reference.tsv> <candidate.tsv>\n       strawberry-parity map-info <map.bin>");
             println!("{ROOM_USAGE}");
+            println!("{}", ROOM_USAGE.replace("replay-room", "replay-buffered"));
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-route"));
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-climb"));
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-story"));
@@ -291,6 +297,7 @@ fn run() -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
         Some("replay-room") => return replay_room(args, ReplayKind::Room),
+        Some("replay-buffered") => return replay_room(args, ReplayKind::Buffered),
         Some("replay-route") => return replay_room(args, ReplayKind::Route),
         Some("replay-climb") => return replay_room(args, ReplayKind::Climb),
         Some("replay-story") => return replay_room(args, ReplayKind::Story),
