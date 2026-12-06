@@ -49,52 +49,78 @@ impl NormalVertical {
             return None;
         }
         let mut next = *self;
-        let grounded = next.speed >= 0.0 && terrain_at_y(next.axis.position().checked_add(1)?);
-        if grounded {
-            next.grace = 0.1;
-        } else if next.grace > 0.0 {
-            next.grace -= dt;
+        let grounded = next.is_grounded(&mut terrain_at_y)?;
+        let jumped = next.update_velocity(input, dt, grounded)?;
+        let blocked = next.move_axis(dt, terrain_at_y)?;
+        *self = next;
+        Some(VerticalTick {
+            before_move_grounded: grounded,
+            jumped,
+            blocked,
+        })
+    }
+
+    pub(crate) fn is_grounded(self, terrain_at_y: impl FnOnce(i32) -> bool) -> Option<bool> {
+        Some(self.speed >= 0.0 && terrain_at_y(self.axis.position().checked_add(1)?))
+    }
+
+    pub(crate) fn update_velocity(
+        &mut self,
+        input: JumpInput,
+        dt: f32,
+        grounded: bool,
+    ) -> Option<bool> {
+        if dt <= 0.0 || !dt.is_finite() || !self.speed.is_finite() {
+            return None;
         }
-        if next.hold > 0.0 {
-            next.hold -= dt;
+        if grounded {
+            self.grace = 0.1;
+        } else if self.grace > 0.0 {
+            self.grace -= dt;
+        }
+        if self.hold > 0.0 {
+            self.hold -= dt;
         }
         if !grounded {
-            let scale = if next.speed.abs() < 40.0 && input.held {
+            let scale = if self.speed.abs() < 40.0 && input.held {
                 0.5
             } else {
                 1.0
             };
             let change = 900.0 * scale * dt;
-            next.speed = if next.speed > 160.0 {
-                (next.speed - change).max(160.0)
+            self.speed = if self.speed > 160.0 {
+                (self.speed - change).max(160.0)
             } else {
-                (next.speed + change).min(160.0)
+                (self.speed + change).min(160.0)
             };
         }
-        if next.hold > 0.0 {
+        if self.hold > 0.0 {
             if input.held {
-                next.speed = next.speed.min(-105.0);
+                self.speed = self.speed.min(-105.0);
             } else {
-                next.hold = 0.0;
+                self.hold = 0.0;
             }
         }
-        let jumped = input.pressed && next.grace > 0.0;
+        let jumped = input.pressed && self.grace > 0.0;
         if jumped {
-            next.grace = 0.0;
-            next.hold = 0.2;
-            next.speed = -105.0;
+            self.grace = 0.0;
+            self.hold = 0.2;
+            self.speed = -105.0;
         }
-        let moved = next
+        Some(jumped)
+    }
+
+    pub(crate) fn move_axis(
+        &mut self,
+        dt: f32,
+        terrain_at_y: impl FnMut(i32) -> bool,
+    ) -> Option<bool> {
+        let moved = self
             .axis
-            .advance_until_blocked(next.speed * dt, terrain_at_y)?;
+            .advance_until_blocked(self.speed * dt, terrain_at_y)?;
         if moved.blocked {
-            next.speed = 0.0;
+            self.speed = 0.0;
         }
-        *self = next;
-        Some(VerticalTick {
-            before_move_grounded: grounded,
-            jumped,
-            blocked: moved.blocked,
-        })
+        Some(moved.blocked)
     }
 }
