@@ -1,6 +1,11 @@
 //! Fixed-step motor for a two-endpoint zip platform.
 
-use crate::{map::Node, room_collision::coord, room_run::REFERENCE_DT, terrain::TerrainError};
+use crate::{
+    map::Node,
+    room_collision::{coord, SolidRect},
+    room_run::REFERENCE_DT,
+    terrain::TerrainError,
+};
 
 const BAD: TerrainError = TerrainError("invalid zip mover");
 const WINDUP: u8 = 6;
@@ -99,9 +104,9 @@ impl ZipMotor {
         }
     }
 
-    pub(crate) fn solid(self) -> ZipSolid {
+    pub(crate) fn solid(self) -> SolidRect {
         let [left, top] = self.position.map(|v| v.round_ties_even() as i32);
-        ZipSolid {
+        SolidRect {
             left,
             top,
             right: left.saturating_add(self.track.size[0]),
@@ -186,26 +191,6 @@ impl ZipLift {
         } else {
             [0.0, 0.0]
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ZipSolid {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
-}
-
-impl ZipSolid {
-    pub fn overlaps(self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
-        left < self.right && self.left < right && top < self.bottom && self.top < bottom
-    }
-
-    pub fn supports(self, x: i32, feet: i32) -> bool {
-        feet == self.top
-            && i64::from(x) - 4 < i64::from(self.right)
-            && i64::from(x) + 4 > i64::from(self.left)
     }
 }
 
