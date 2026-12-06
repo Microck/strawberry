@@ -130,3 +130,19 @@ disappearing.
 An actual SDL route from the City arrival used a crumble block in the
 fifth room and continued to the sixth. This verifies preview reachability,
 not a matched native chapter route.
+
+## Dash blocks
+
+The ordinary-dash preview reads authored dash-block rectangles and shows
+intact blocks as plain brown markers. Walking and dashing into blocks
+with the dash flag disabled stop against them. In a straight horizontal
+burst, the first dash-enabled block stops motion at the contact pixel and
+breaks. The actor starts its rebound at 120 px/s away and 120 px/s up,
+with a short automatic rise. Terrain or another solid at the same probe
+takes precedence over the block.
+
+The break lasts for the current room instance. Maintenance of permanent
+breaks across death and room re-entry, angled dash variants, other break
+sources, and original effects are not covered. Both Linux SDL commands
+were checked for walking contact, break and rebound, a disabled block,
+reset, and quit using a synthetic room. This is not a matched room replay.

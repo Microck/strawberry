@@ -36,6 +36,52 @@ struct Platform {
     collidable: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DashBlock {
+    pub rect: SolidRect,
+    can_dash: bool,
+    pub intact: bool,
+}
+
+impl DashBlock {
+    pub(crate) fn from_room(room: &Node<'_>) -> Result<Vec<Self>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid dash block geometry or dash flag");
+        room.children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|n| &n.children)
+            .filter(|n| n.name == "dashBlock")
+            .map(|n| {
+                let left = coord(n, "x").ok_or(BAD)?;
+                let top = coord(n, "y").ok_or(BAD)?;
+                let right = coord(n, "width")
+                    .filter(|w| (1..=16_384).contains(w))
+                    .and_then(|w| left.checked_add(w))
+                    .ok_or(BAD)?;
+                let bottom = coord(n, "height")
+                    .filter(|h| (1..=16_384).contains(h))
+                    .and_then(|h| top.checked_add(h))
+                    .ok_or(BAD)?;
+                let can_dash = match n.attributes.iter().find(|(k, _)| *k == "canDash") {
+                    None => true,
+                    Some((_, Value::Bool(v))) => *v,
+                    _ => return Err(BAD),
+                };
+                Ok(Self {
+                    rect: SolidRect {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                    can_dash,
+                    intact: true,
+                })
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct BridgeLayout {
     origin: i32,
@@ -51,6 +97,7 @@ pub struct RoomCollision {
     bridges: Vec<BridgeLayout>,
     pub(crate) zip_solids: Vec<Option<SolidRect>>,
     pub(crate) crumbles: Option<Vec<CrumbleBlock>>,
+    pub(crate) dash_blocks: Option<Vec<DashBlock>>,
 }
 
 pub(crate) struct BridgeSimulation(Vec<PlankClock>);
@@ -178,6 +225,7 @@ impl RoomCollision {
             bridges,
             zip_solids: Vec::new(),
             crumbles: None,
+            dash_blocks: None,
         })
     }
 
@@ -275,17 +323,8 @@ impl RoomCollision {
                     && p.top < y
             });
         }
-        self.terrain.overlaps(left, top, right, y)
-            || self
-                .zip_solids
-                .iter()
-                .flatten()
-                .any(|solid| solid.overlaps(left, top, right, y))
-            || self
-                .crumbles
-                .iter()
-                .flatten()
-                .any(|b| b.solid() && b.rect.overlaps(left, top, right, y))
+        self.other_solid_at(left, top, right, y)
+            || self.dash_block_at(left, top, right, y).is_some()
             || (matches!(probe, CollisionProbe::Ground | CollisionProbe::Down)
                 && self.platforms.iter().any(|p| {
                     p.collidable
@@ -293,5 +332,46 @@ impl RoomCollision {
                         && left < p.right
                         && p.left < right
                 }))
+    }
+    fn other_solid_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
+        self.terrain.overlaps(left, top, right, bottom)
+            || self
+                .zip_solids
+                .iter()
+                .flatten()
+                .any(|solid| solid.overlaps(left, top, right, bottom))
+            || self
+                .crumbles
+                .iter()
+                .flatten()
+                .any(|b| b.solid() && b.rect.overlaps(left, top, right, bottom))
+    }
+
+    fn dash_block_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> Option<usize> {
+        self.dash_blocks
+            .as_ref()?
+            .iter()
+            .position(|b| b.intact && b.rect.overlaps(left, top, right, bottom))
+    }
+
+    /// Only break the first blocking object, never a block behind a wall.
+    pub(crate) fn break_horizontal_dash_block(&mut self, x: i32, y: i32) -> bool {
+        let (Some(left), Some(top), Some(right)) =
+            (x.checked_sub(4), y.checked_sub(11), x.checked_add(4))
+        else {
+            return false;
+        };
+        if self.other_solid_at(left, top, right, y) {
+            return false;
+        }
+        let Some(index) = self.dash_block_at(left, top, right, y) else {
+            return false;
+        };
+        let block = &mut self.dash_blocks.as_mut().expect("located dash block")[index];
+        if !block.can_dash {
+            return false;
+        }
+        block.intact = false;
+        true
     }
 }
