@@ -28,8 +28,44 @@ pub(crate) fn coord(node: &Node<'_>, name: &str) -> Option<i32> {
     }
 }
 
+/// Reconstruct only the bridge's intact one-way spans. Artwork variants
+/// have identical spans; the two wider posts repeat on a fixed cadence.
+fn append_intact_bridge(
+    entity: &Node<'_>,
+    platforms: &mut Vec<Platform>,
+) -> Result<(), TerrainError> {
+    const BAD: TerrainError = TerrainError("invalid intact bridge geometry");
+    let mut left = coord(entity, "x").ok_or(BAD)?;
+    let top = coord(entity, "y").ok_or(BAD)?;
+    let width = coord(entity, "width")
+        .filter(|w| (1..=16_384).contains(w))
+        .ok_or(BAD)?;
+    let end = left.checked_add(width).ok_or(BAD)?;
+    let mut nodes = entity.children.iter().filter(|n| n.name == "node");
+    let gap_start = nodes.next().and_then(|n| coord(n, "x")).ok_or(BAD)?;
+    let gap_end = nodes.next().and_then(|n| coord(n, "x")).ok_or(BAD)?;
+    if nodes.next().is_some() || gap_end < gap_start {
+        return Err(BAD);
+    }
+
+    let mut plank = 0;
+    while left < end {
+        let span = if matches!(plank % 11, 0 | 9) { 16 } else { 8 };
+        let right = left.checked_add(span).ok_or(BAD)?;
+        if left < gap_start || left >= gap_end {
+            if platforms.len() >= 16_384 {
+                return Err(TerrainError("too many one-way spans"));
+            }
+            platforms.push(Platform { left, right, top });
+        }
+        left = right;
+        plank += 1;
+    }
+    Ok(())
+}
+
 impl RoomCollision {
-    /// Read authored room solids and recognized stationary platforms.
+    /// Read authored solids and intact one-way platforms. Bridge collapse is not simulated.
     /// Other entities and neighboring rooms are intentionally not loaded.
     pub fn from_room(room: &Node<'_>) -> Result<Self, TerrainError> {
         let terrain = RoomTerrain::from_room(room)?;
@@ -39,8 +75,14 @@ impl RoomCollision {
             .iter()
             .filter(|n| n.name == "entities")
             .flat_map(|n| n.children.iter())
-            .filter(|n| n.name == "jumpThru")
         {
+            if entity.name == "bridge" {
+                append_intact_bridge(entity, &mut platforms)?;
+                continue;
+            }
+            if entity.name != "jumpThru" {
+                continue;
+            }
             let left = coord(entity, "x").ok_or(TerrainError("invalid one-way X"))?;
             let top = coord(entity, "y").ok_or(TerrainError("invalid one-way Y"))?;
             let right = coord(entity, "width")

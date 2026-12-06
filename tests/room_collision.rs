@@ -113,3 +113,34 @@ fn upward_platform_assist_uses_the_collider_without_resetting_speed() {
     assert_eq!(actor.vertical.axis.position(), 41);
     assert_eq!(without.vertical.axis.position(), 42);
 }
+
+#[test]
+fn intact_bridge_uses_plank_widths_and_skips_starts_inside_the_gap() {
+    use CollisionProbe::{Down, Horizontal, Up};
+    let mut level = room(8);
+    let point = |x| node("node", vec![("x", Value::Int(x))], vec![]);
+    let bridge = node(
+        "bridge",
+        vec![
+            ("x", Value::Byte(8)),
+            ("y", Value::Byte(24)),
+            ("width", Value::Int(40)),
+        ],
+        vec![point(28), point(39)],
+    );
+    level.children[0].children.push(bridge);
+    let world = RoomCollision::from_room(&level).unwrap();
+    assert_eq!(
+        world.one_way_spans().collect::<Vec<_>>(),
+        [(16, 24, 40), (8, 24, 24), (24, 32, 24), (40, 48, 24)]
+    );
+    assert!(world.blocks_standing(Down, 34, 25));
+    assert!(!world.blocks_standing(Down, 36, 25));
+    assert!(world.blocks_standing(Down, 37, 25));
+    assert!(!world.blocks_standing(Up, 45, 25));
+    assert!(!world.blocks_standing(Horizontal, 45, 25));
+
+    let b = &mut level.children[0].children[1];
+    b.children.pop();
+    assert!(RoomCollision::from_room(&level).is_err());
+}
