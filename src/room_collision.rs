@@ -40,12 +40,14 @@ struct Platform {
 pub(crate) struct DashBlock {
     pub rect: SolidRect,
     can_dash: bool,
+    pub persistent_id: Option<i32>,
     pub intact: bool,
 }
 
 impl DashBlock {
-    pub(crate) fn from_room(room: &Node<'_>) -> Result<Vec<Self>, TerrainError> {
-        const BAD: TerrainError = TerrainError("invalid dash block geometry or dash flag");
+    pub(crate) fn read_room_blocks(room: &Node<'_>) -> Result<Vec<Self>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid dash block geometry or flags");
+        let mut ids = std::collections::BTreeSet::new();
         room.children
             .iter()
             .filter(|n| n.name == "entities")
@@ -67,7 +69,17 @@ impl DashBlock {
                     Some((_, Value::Bool(v))) => *v,
                     _ => return Err(BAD),
                 };
+                let persistent_id = match n.attributes.iter().find(|(k, _)| *k == "permanent") {
+                    None | Some((_, Value::Bool(false))) => None,
+                    Some((_, Value::Bool(true))) => Some(
+                        coord(n, "id")
+                            .filter(|&id| id >= 0 && ids.insert(id))
+                            .ok_or(TerrainError("missing or duplicate permanent dash block id"))?,
+                    ),
+                    _ => return Err(BAD),
+                };
                 Ok(Self {
+                    persistent_id,
                     rect: SolidRect {
                         left,
                         top,
@@ -355,23 +367,21 @@ impl RoomCollision {
     }
 
     /// Only break the first blocking object, never a block behind a wall.
-    pub(crate) fn break_horizontal_dash_block(&mut self, x: i32, y: i32) -> bool {
+    pub(crate) fn break_horizontal_dash_block(&mut self, x: i32, y: i32) -> Option<DashBlock> {
         let (Some(left), Some(top), Some(right)) =
             (x.checked_sub(4), y.checked_sub(11), x.checked_add(4))
         else {
-            return false;
+            return None;
         };
         if self.other_solid_at(left, top, right, y) {
-            return false;
+            return None;
         }
-        let Some(index) = self.dash_block_at(left, top, right, y) else {
-            return false;
-        };
-        let block = &mut self.dash_blocks.as_mut().expect("located dash block")[index];
+        let index = self.dash_block_at(left, top, right, y)?;
+        let block = self.dash_blocks.as_mut()?.get_mut(index)?;
         if !block.can_dash {
-            return false;
+            return None;
         }
         block.intact = false;
-        true
+        Some(*block)
     }
 }
