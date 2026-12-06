@@ -491,6 +491,7 @@ fn play_viewport(
                 viewport
                     .enable_floor_springs(map)
                     .map_err(|e| e.to_string())?;
+                viewport.enable_zip_movers(map).map_err(|e| e.to_string())?;
             } else {
                 viewport.enable_fall_lifecycle(map);
             }
@@ -507,6 +508,7 @@ fn play_viewport(
                 if options.ordinary_dash {
                     next.enable_spike_respawn(map).map_err(|e| e.to_string())?;
                     next.enable_floor_springs(map).map_err(|e| e.to_string())?;
+                    next.enable_zip_movers(map).map_err(|e| e.to_string())?;
                 }
                 if next.has_fall_lifecycle() {
                     next.enable_bridge_collapse().map_err(|e| e.to_string())?;

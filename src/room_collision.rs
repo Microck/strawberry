@@ -5,6 +5,7 @@ use crate::{
     locomotion::CollisionProbe,
     map::{Node, Value},
     terrain::{RoomTerrain, TerrainError},
+    zip_mover::ZipSolid,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub struct RoomCollision {
     pub terrain: RoomTerrain,
     platforms: Vec<Platform>,
     bridges: Vec<BridgeLayout>,
+    pub(crate) zip_solids: Vec<Option<ZipSolid>>,
 }
 
 pub(crate) struct BridgeSimulation(Vec<PlankClock>);
@@ -153,6 +155,7 @@ impl RoomCollision {
             terrain,
             platforms,
             bridges,
+            zip_solids: Vec::new(),
         })
     }
 
@@ -221,6 +224,11 @@ impl RoomCollision {
             });
         }
         self.terrain.overlaps(left, top, right, y)
+            || self
+                .zip_solids
+                .iter()
+                .flatten()
+                .any(|solid| solid.overlaps(left, top, right, y))
             || (matches!(probe, CollisionProbe::Ground | CollisionProbe::Down)
                 && self.platforms.iter().any(|p| {
                     p.collidable
