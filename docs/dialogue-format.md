@@ -21,3 +21,16 @@ Linux 1.4.0.0 captures confirmed the 12 wait pages and four observed
 cue boundaries with different confirm timing. This checks ordering only;
 text wrapping, reveal timing, camera cues and rendering are not reproduced
 by the planner.
+
+## Bitmap font metrics
+
+The local BMFont reader loads line height, page names, glyph rectangles
+and offsets, advances, and kerning from generated line-oriented XML.
+It does not load or bundle the page images. Glyph and kerning count
+attributes are advisory; both installed Renogare sizes have one glyph
+more than their header declares.
+
+An independent XML reader and width calculation agreed on all 3,974
+glyph records, 2,062 kerning pairs, and 600 width and height probes across
+the six installed files. This is a metrics check, not original textbox
+wrapping, image loading, font fallback, or rendered layout parity.

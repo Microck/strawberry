@@ -16,6 +16,7 @@ CHECKED = {
     "bridge": ("one-way-terrain", "step"),
     "climb": ("climb-kinematics", "begin step"),
     "dialogue": ("dialogue-format", "tokenize_section tokenize_line plan_portrait_dialogue"),
+    "font": ("dialogue-format", "from_xml measure"),
     "locomotion": ("locomotion-oracle", "step_with_posture integrate_velocity"),
     "map": ("map-import", "rest take array byte short text resolved expanded value node decode"),
     "movement": ("horizontal-oracle", "linux_140_horizontal_speed horizontal_speed toward"),
