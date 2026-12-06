@@ -74,3 +74,27 @@ respawns in each interactive command, and repeated the same cycle with
 terrain and player graphics enabled. Planks returned at respawn, the
 actor was hidden during the 67-update absence, and reset and quit
 still worked. This checks preview behavior, not native visual parity.
+
+## English prologue conversation
+
+Pass `--story-content <content-dir>` to either viewport command, with the
+`Content` directory from your own local Linux 1.4.0.0 game copy. It can be
+combined with `--graphics-dir` or `--atlas-dir`. Without it, normal preview
+behavior is unchanged.
+
+Walk toward the first prologue encounter to open the textbox. Read each page
+and press Enter when the arrow appears. Text and glyphs are read from the
+local English dialogue and GUI atlas, not bundled. The preview locks player
+input, plays the two scripted walks at their dialogue cues, and returns
+control after the last page. Enter does not skip a revealing page.
+
+The textbox is a debug presentation. Portraits, original wrapping and
+animation, cue effects, camera pans, and audio are not reproduced here.
+
+Private SDL keyboard-queue runs completed all 12 English pages in both
+commands (including one run with terrain and player graphics), observed both
+scripted walks, and moved again after the textbox closed. A too-early press
+and key repeats did not advance pages. Reset reopened the encounter and
+Escape closed the window. Without the option, both commands reproduced the
+previous 230-update input route and its reset behavior. These are viewport
+checks, not a match of the original scene's presentation or full timing.

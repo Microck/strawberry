@@ -27,7 +27,7 @@ CHECKED = {
     "tileset": ("tileset-format", "decode rule"),
     "vertical": ("vertical-oracle", "update_fall_cap update_velocity move_axis"),
 }
-PREVIEWS = set(CHECKED) | {"lib", "sdl_frontend", "sdl_terrain"}
+PREVIEWS = set(CHECKED) | {"lib", "sdl_dialogue", "sdl_frontend", "sdl_terrain"}
 PALETTE = {
     "checked": ("#26bd42", "#16802d", "Reference-tested"),
     "partial": ("#4e95e8", "#285587", "In progress"),
