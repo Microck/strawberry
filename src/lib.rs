@@ -279,5 +279,6 @@ pub mod map;
 pub mod movement;
 
 pub mod locomotion;
+pub mod room_collision;
 pub mod terrain;
 pub mod vertical;
