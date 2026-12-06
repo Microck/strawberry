@@ -2,11 +2,31 @@
 
 use crate::{
     bridge::{BridgeEvent, PlankClock},
+    crumble::CrumbleBlock,
     locomotion::CollisionProbe,
     map::{Node, Value},
     terrain::{RoomTerrain, TerrainError},
-    zip_mover::ZipSolid,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SolidRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl SolidRect {
+    pub fn overlaps(self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
+        left < self.right && self.left < right && top < self.bottom && self.top < bottom
+    }
+
+    pub fn supports(self, x: i32, feet: i32) -> bool {
+        feet == self.top
+            && i64::from(x) - 4 < i64::from(self.right)
+            && i64::from(x) + 4 > i64::from(self.left)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Platform {
@@ -29,7 +49,8 @@ pub struct RoomCollision {
     pub terrain: RoomTerrain,
     platforms: Vec<Platform>,
     bridges: Vec<BridgeLayout>,
-    pub(crate) zip_solids: Vec<Option<ZipSolid>>,
+    pub(crate) zip_solids: Vec<Option<SolidRect>>,
+    pub(crate) crumbles: Option<Vec<CrumbleBlock>>,
 }
 
 pub(crate) struct BridgeSimulation(Vec<PlankClock>);
@@ -156,6 +177,7 @@ impl RoomCollision {
             platforms,
             bridges,
             zip_solids: Vec::new(),
+            crumbles: None,
         })
     }
 
@@ -190,6 +212,36 @@ impl RoomCollision {
 
     pub(crate) fn has_bridge(&self) -> bool {
         !self.bridges.is_empty()
+    }
+
+    pub(crate) fn advance_crumbles(&mut self, actor: SolidRect) {
+        let Some(blocks) = &mut self.crumbles else {
+            return;
+        };
+        for i in 0..blocks.len() {
+            let b = blocks[i];
+            let rect = b.rect;
+            let top =
+                rect.top == actor.bottom && actor.left < rect.right && rect.left < actor.right;
+            let occupied = !b.solid()
+                && (rect.overlaps(actor.left, actor.top, actor.right, actor.bottom)
+                    || self
+                        .terrain
+                        .overlaps(rect.left, rect.top, rect.right, rect.bottom)
+                    || self
+                        .zip_solids
+                        .iter()
+                        .flatten()
+                        .any(|r| r.overlaps(rect.left, rect.top, rect.right, rect.bottom))
+                    || blocks.iter().enumerate().any(|(j, other)| {
+                        i != j
+                            && other.solid()
+                            && other
+                                .rect
+                                .overlaps(rect.left, rect.top, rect.right, rect.bottom)
+                    }));
+            blocks[i].step(top, occupied);
+        }
     }
 
     /// Test the candidate position of the normal standing collider.
@@ -229,6 +281,11 @@ impl RoomCollision {
                 .iter()
                 .flatten()
                 .any(|solid| solid.overlaps(left, top, right, y))
+            || self
+                .crumbles
+                .iter()
+                .flatten()
+                .any(|b| b.solid() && b.rect.overlaps(left, top, right, y))
             || (matches!(probe, CollisionProbe::Ground | CollisionProbe::Down)
                 && self.platforms.iter().any(|p| {
                     p.collidable

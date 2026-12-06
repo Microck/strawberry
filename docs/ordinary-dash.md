@@ -105,3 +105,21 @@ This does not cover wall jumps or other launches from moving solids.
 The Linux City preview route now reaches the fifth room from the authored
 arrival, using the zip mover in room four before crossing the upper seam.
 This is a played preview route, not a matching original-game replay.
+
+## Crumble blocks
+
+The ordinary-dash preview has solid crumble blocks that warn when stood
+on, disappear, then reform if their space is clear. Leaving early makes a
+warned block disappear after the minimum warning; staying eventually
+breaks it anyway. The preview shows warning and solid states using plain
+markers. Climb-triggered crumbling and original artwork are not included.
+
+Five Linux CelesteTAS runs checked staying on top, leaving at different
+times, and clearing the block so it could reform. All 524 sampled player
+positions and velocities matched, along with the observed solid/absent
+transitions. In the two uninterrupted runs it reformed 121 updates after
+disappearing.
+
+An actual SDL route from the City arrival used a crumble block in the
+fifth room and continued to the sixth. This verifies preview reachability,
+not a matched native chapter route.

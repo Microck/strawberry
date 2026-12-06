@@ -491,7 +491,17 @@ impl Renderer {
             .spike_rectangles()
             .map(|r| (r, (244, 98, 91)))
             .chain(room.spring_rectangles().map(|r| (r, (90, 225, 133))))
-            .chain(room.zip_rectangles().map(|r| (r, (227, 164, 95))));
+            .chain(room.zip_rectangles().map(|r| (r, (227, 164, 95))))
+            .chain(room.crumble_rectangles().map(|(r, warning)| {
+                (
+                    r,
+                    if warning {
+                        (254, 192, 154)
+                    } else {
+                        (164, 158, 238)
+                    },
+                )
+            }));
         for ([left, top, right, bottom], color) in strips {
             let left = (left - origin_x).max(0);
             let top = (top - origin_y).max(0);

@@ -3,11 +3,12 @@
 use crate::{
     bridge::BridgeEvent,
     climb::{AttachedClimb, ClimbContact, ClimbMotion},
+    crumble::CrumbleBlock,
     dash::{DashAim, DashTick, OrdinaryDash, VerticalAim},
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion, NormalPosture},
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
-    room_collision::{coord, BridgeSimulation, RoomCollision},
+    room_collision::{coord, BridgeSimulation, RoomCollision, SolidRect},
     spikes::SpikeField,
     spring::FloorSpring,
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
@@ -647,6 +648,41 @@ impl RoomRun {
         Ok(())
     }
 
+    pub fn enable_crumble_blocks(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        let level = map
+            .root
+            .children
+            .iter()
+            .filter(|n| n.name == "levels")
+            .flat_map(|n| &n.children)
+            .find(|n| room_name(n) == Ok(self.name.as_str()))
+            .ok_or(TerrainError("missing crumble room"))?;
+        self.collision.crumbles = Some(CrumbleBlock::from_room(level)?);
+        Ok(())
+    }
+
+    pub fn crumble_rectangles(&self) -> impl Iterator<Item = ([i64; 4], bool)> + '_ {
+        let x = i64::from(self.bounds.left);
+        let y = i64::from(self.bounds.top);
+        self.collision
+            .crumbles
+            .iter()
+            .flatten()
+            .filter(|b| b.solid())
+            .map(move |b| {
+                let r = b.rect;
+                (
+                    [
+                        x + i64::from(r.left),
+                        y + i64::from(r.top),
+                        x + i64::from(r.right),
+                        y + i64::from(r.bottom),
+                    ],
+                    b.warning(),
+                )
+            })
+    }
+
     pub fn zip_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
         let x = i64::from(self.bounds.left);
         let y = i64::from(self.bounds.top);
@@ -833,6 +869,9 @@ impl RoomRun {
                     row.side_exit = self.side_exit();
                     self.ended = row.left_bounds || row.side_exit.is_some();
                 }
+                if !handing_off && !row.left_bounds && row.side_exit.is_none() {
+                    self.advance_crumble_blocks()?;
+                }
                 let spike_death = self
                     .spike_checkpoint
                     .as_ref()
@@ -881,6 +920,9 @@ impl RoomRun {
                 }
                 if self.zip_movers.is_some() {
                     fresh.enable_zip_movers(map)?;
+                }
+                if self.collision.crumbles.is_some() {
+                    fresh.enable_crumble_blocks(map)?;
                 }
                 if self.lifecycle_enabled {
                     fresh.enable_fall_lifecycle(map);
@@ -939,6 +981,34 @@ impl RoomRun {
             },
             event,
         ))
+    }
+
+    fn advance_crumble_blocks(&mut self) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("crumble player coordinate overflow");
+        if self.collision.crumbles.as_ref().is_none_or(Vec::is_empty) {
+            return Ok(());
+        }
+        let x = self
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(self.bounds.left)
+            .ok_or(BAD)?;
+        let y = self
+            .actor
+            .vertical
+            .axis
+            .position()
+            .checked_sub(self.bounds.top)
+            .ok_or(BAD)?;
+        let actor = SolidRect {
+            left: x.checked_sub(4).ok_or(BAD)?,
+            right: x.checked_add(4).ok_or(BAD)?,
+            top: y.checked_sub(self.collider_height()).ok_or(BAD)?,
+            bottom: y,
+        };
+        self.collision.advance_crumbles(actor);
+        Ok(())
     }
 
     /// The mover advances after the player. A supported rider receives
