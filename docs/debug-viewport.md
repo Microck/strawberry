@@ -88,8 +88,12 @@ local English dialogue and GUI atlas, not bundled. The preview locks player
 input, plays the two scripted walks at their dialogue cues, and returns
 control after the last page. Enter does not skip a revealing page.
 
-The textbox is a debug presentation. Portraits, original wrapping and
-animation, cue effects, camera pans, and audio are not reproduced here.
+The preview now draws the local textbox art, speaker portraits and confirm
+button. Portraits use a still expression frame and are mirrored when the
+script places them on the right. The box closes between speakers or sides
+and at non-silent cues. This is not a pixel match: original portrait
+animation, exact font layout, cue effects, camera pans, and audio remain
+outside the preview.
 
 Private SDL keyboard-queue runs completed all 12 English pages in both
 commands (including one run with terrain and player graphics), observed both
@@ -98,3 +102,8 @@ and key repeats did not advance pages. Reset reopened the encounter and
 Escape closed the window. Without the option, both commands reproduced the
 previous 230-update input route and its reset behavior. These are viewport
 checks, not a match of the original scene's presentation or full timing.
+
+Private tests checked both character skins, all 12 portrait placements and
+flip directions, and the eight textbox close slots against the original
+English scene. This checks speaker presentation and transition order, not
+pixel output or the length of skipped effects.
