@@ -290,3 +290,5 @@ mod story;
 pub mod terrain;
 pub mod tileset;
 pub mod vertical;
+
+pub mod dash;

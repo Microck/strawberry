@@ -24,6 +24,7 @@ ALLOWED = {
     "src/font.rs", "tests/font.rs",
     "docs/port-progress.svg", "scripts/render_progress.py",
     "src/story.rs", "docs/story-replay.md", "src/bridge.rs",
+    "src/dash.rs", "tests/dash.rs", "docs/ordinary-dash.md",
 }
 
 def main():
