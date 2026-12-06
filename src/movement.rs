@@ -1,5 +1,5 @@
-//! Scalar reference-derived subset: horizontal speed only during NormalUpdate.
-//! No collision, state dispatch, input polling or timing behavior is implied.
+//! Per-tick scalar movement and whole-pixel axis integration.
+//! State dispatch, input polling and collision response belong to the caller.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunContext {
@@ -75,12 +75,19 @@ fn toward(current: f32, target: f32, step: f32) -> f32 {
 
 /// A whole-pixel axis with the fractional movement carried to the next tick.
 ///
-/// This only integrates movement. It does not test terrain, resolve a
-/// collision, or implement an actor's response to a blocked move.
+/// This holds an axis position and fractional carry; callers supply geometry
+/// and decide what happens to actor state or velocity after a collision.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PixelAxis {
     position: i32,
     remainder: f32,
+}
+
+/// Result of a whole-pixel move with an optional blocking contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AxisMove {
+    pub moved: i32,
+    pub blocked: bool,
 }
 
 impl PixelAxis {
@@ -112,15 +119,55 @@ impl PixelAxis {
     /// pixels moved, or `None` if it cannot be represented. On failure,
     /// neither the position nor its fractional carry changes.
     pub fn advance(&mut self, movement: f32) -> Option<i32> {
+        let (whole, remainder) = self.quantized(movement)?;
+        let position = self.position.checked_add(whole)?;
+        self.remainder = remainder;
+        self.position = position;
+        Some(whole)
+    }
+
+    /// Check successive whole-pixel positions, stopping before the first
+    /// blocked pixel and zeroing carry on contact. The callback receives the
+    /// candidate coordinate, not the current position. Requests exceeding
+    /// 4096 pixels per update or the axis coordinate range leave it unchanged
+    /// and do not call the callback.
+    pub fn advance_until_blocked(
+        &mut self,
+        movement: f32,
+        mut is_blocked: impl FnMut(i32) -> bool,
+    ) -> Option<AxisMove> {
+        let (whole, remainder) = self.quantized(movement)?;
+        let steps = whole.unsigned_abs();
+        if steps > 4096 {
+            return None;
+        }
+        self.position.checked_add(whole)?;
+        let start = self.position;
+        let step = whole.signum();
+        for _ in 0..steps {
+            let next = self.position + step;
+            if is_blocked(next) {
+                self.remainder = 0.0;
+                return Some(AxisMove {
+                    moved: self.position - start,
+                    blocked: true,
+                });
+            }
+            self.position = next;
+        }
+        self.remainder = remainder;
+        Some(AxisMove {
+            moved: whole,
+            blocked: false,
+        })
+    }
+
+    fn quantized(self, movement: f32) -> Option<(i32, f32)> {
         let pending = self.remainder + movement;
         let rounded = pending.round_ties_even();
         if !(-2_147_483_648.0..2_147_483_648.0).contains(&rounded) {
             return None;
         }
-        let whole = rounded as i32;
-        let position = self.position.checked_add(whole)?;
-        self.remainder = pending - rounded;
-        self.position = position;
-        Some(whole)
+        Some((rounded as i32, pending - rounded))
     }
 }

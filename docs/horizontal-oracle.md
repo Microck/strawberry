@@ -44,3 +44,21 @@ same horizontal inputs, tick interval, and starting snapshot. The
 instrumented original injected a short horizontal axis sequence. This
 checks one unobstructed walk-and-stop scenario only, not the input
 subsystem, spawn behavior, collision, room parity, or a full-game replay.
+
+## Collision-aware pixel stepping
+
+`advance_until_blocked` queries each successive whole-pixel destination,
+stopping before the first blocked pixel and discarding fractional carry
+on contact. The caller supplies the collision query and handles any
+change in velocity or actor state. The original's moving solids, corner
+correction, state-specific responses, and vertical locomotion are not
+implemented by this API.
+
+A private Linux 1.4.0.0 prologue test replayed a held horizontal input
+into a static wall. Two fresh original runs agreed across the checked
+window. With identical initial position, carry, velocity, input, and
+tick interval, the Rust probe matched X position, horizontal velocity,
+fractional carry, and the horizontal contact flag on all 190 checked
+updates (36 contacts). The candidate used room-local authored terrain.
+It did not use reference position or contact to drive subsequent steps.
+This verifies that single grounded wall scenario, not full room parity.

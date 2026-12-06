@@ -65,3 +65,23 @@ fn malformed_layers_do_not_overflow_or_spill_into_neighbors() {
     r.children.push(room(8, 8, Some("0")).children.remove(0));
     assert!(RoomTerrain::from_room(&r).is_err());
 }
+
+#[test]
+fn sweep_against_authored_terrain_stops_with_edges_touching() {
+    use strawberry_parity::movement::{AxisMove, PixelAxis};
+    let t = RoomTerrain::from_room(&room(24, 16, Some("001\n111"))).unwrap();
+    let mut x = PixelAxis::from_snapshot(5, 0.125).unwrap();
+    // An eight-pixel-wide actor stands on the floor, then runs into the wall.
+    assert!(t.overlaps(1, 1, 9, 9));
+    assert!(!t.overlaps(1, 0, 9, 8));
+    assert_eq!(
+        x.advance_until_blocked(18.0, |p| t.overlaps(p - 4, 0, p + 4, 8)),
+        Some(AxisMove {
+            moved: 7,
+            blocked: true,
+        })
+    );
+    assert_eq!(x.position(), 12);
+    assert!(!t.overlaps(8, 0, 16, 8));
+    assert_eq!(x.remainder().to_bits(), 0.0_f32.to_bits());
+}

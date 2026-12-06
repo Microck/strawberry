@@ -84,3 +84,59 @@ fn restored_carry_can_change_the_next_pixel() {
     assert!(PixelAxis::from_snapshot(25, 0.5001).is_none());
     assert!(PixelAxis::from_snapshot(25, f32::NAN).is_none());
 }
+
+#[test]
+fn sweep_stops_before_thin_wall_and_clears_carry() {
+    use strawberry_parity::movement::{AxisMove, PixelAxis};
+    for sign in [-1, 1] {
+        let mut a = PixelAxis::from_snapshot(0, sign as f32 * 0.25).unwrap();
+        let mut scanned = Vec::new();
+        assert_eq!(
+            a.advance_until_blocked(sign as f32 * 6.0, |p| {
+                scanned.push(p);
+                p == sign * 3
+            }),
+            Some(AxisMove {
+                moved: sign * 2,
+                blocked: true,
+            })
+        );
+        assert_eq!(scanned, vec![sign, sign * 2, sign * 3]);
+        assert_eq!(a.position(), sign * 2);
+        assert_eq!(a.remainder().to_bits(), 0.0_f32.to_bits());
+    }
+}
+
+#[test]
+fn sweep_without_contact_matches_unobstructed_integration() {
+    use strawberry_parity::movement::PixelAxis;
+    let mut a = PixelAxis::new(0);
+    let mut b = a;
+    for movement in [0.5, 1.0, -0.75, -0.5, 3.125] {
+        let contact = a.advance_until_blocked(movement, |_| false).unwrap();
+        assert!(!contact.blocked);
+        assert_eq!(Some(contact.moved), b.advance(movement));
+        assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn invalid_or_subpixel_sweeps_do_not_probe_terrain() {
+    use strawberry_parity::movement::{AxisMove, PixelAxis};
+    let mut a = PixelAxis::new(i32::MAX);
+    assert_eq!(
+        a.advance_until_blocked(0.5, |_| panic!("subpixel step must not probe")),
+        Some(AxisMove {
+            moved: 0,
+            blocked: false
+        })
+    );
+    let snapshot = a;
+    for movement in [0.5, -4098.0, f32::NAN] {
+        assert_eq!(
+            a.advance_until_blocked(movement, |_| panic!("invalid step must not probe")),
+            None
+        );
+        assert_eq!(a, snapshot);
+    }
+}
