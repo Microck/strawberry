@@ -83,8 +83,16 @@ impl NormalVertical {
     }
 
     pub(crate) fn start_held_rise(&mut self, speed: f32) {
+        self.start_rise(speed, 0.2);
+    }
+
+    pub(crate) fn start_rebound(&mut self) {
+        self.start_rise(-120.0, 0.15);
+    }
+
+    fn start_rise(&mut self, speed: f32, duration: f32) {
         self.grace = 0.0;
-        self.hold = 0.2;
+        self.hold = duration;
         self.hold_speed = speed;
         self.speed = speed;
     }

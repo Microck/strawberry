@@ -82,6 +82,18 @@ impl OrdinaryDash {
         }
     }
 
+    pub(crate) fn next_is_burst(&self) -> bool {
+        (3..=12).contains(&self.age)
+    }
+
+    pub(crate) fn horizontal_side(&self) -> Option<i32> {
+        match self.aim {
+            [1.0, 0.0] => Some(1),
+            [-1.0, 0.0] => Some(-1),
+            _ => None,
+        }
+    }
+
     /// Advance by one raw fixed tick. Failure leaves the dash and actor intact.
     /// After Exit or Contact, the caller resumes its normal actor dispatch.
     pub fn step(

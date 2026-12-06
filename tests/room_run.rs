@@ -864,3 +864,112 @@ fn spike_checkpoint_uses_room_entry_and_breaks_ties_in_authored_order() {
     }
     assert!(RoomRun::single_spawn(&m, "lvl_test").is_err());
 }
+
+fn dash_block_room(can_dash: bool, wall: bool) -> Map<'static> {
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[1].1 = Value::Short(-96);
+    level.attributes[3].1 = Value::Byte(128);
+    level.attributes[4].1 = Value::Byte(128);
+    let mid = if wall { "0000001000000000" } else { "" };
+    level.children[0].attributes[0].1 =
+        Value::Text(format!("{}{}\n{}", "\n".repeat(13), mid, "1".repeat(16)).into());
+    level.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![Node {
+            name: "dashBlock",
+            attributes: vec![
+                ("x", Value::Byte(48)),
+                ("y", Value::Byte(104)),
+                ("width", Value::Byte(16)),
+                ("height", Value::Byte(8)),
+                ("canDash", Value::Bool(can_dash)),
+            ],
+            children: vec![],
+        }],
+    });
+    m
+}
+
+#[test]
+fn horizontal_burst_breaks_dash_block_at_contact_without_a_second_move() {
+    use strawberry_parity::room_run::GripInput;
+
+    let m = dash_block_room(true, false);
+    for (start, contact, input, speed) in [(-57, -52, b'2', -120.0), (-22, -28, b'4', 120.0)] {
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(start, 120)).unwrap();
+        run.enable_ordinary_dash();
+        run.enable_dash_blocks(&m).unwrap();
+        let direction = RoomInput::from_code(input).unwrap();
+        let neutral = RoomInput::from_code(b'0').unwrap();
+        assert_eq!(
+            run.dash_block_rectangles().collect::<Vec<_>>(),
+            [[-48, 112, -32, 120]]
+        );
+        for frame in 0..5 {
+            let tick = run
+                .step_with_dash(direction, GripInput::default(), frame == 0)
+                .unwrap();
+            assert!(!tick.motion.blocked_x);
+            assert_eq!(run.dash_block_rectangles().count(), 1);
+        }
+        let tick = run
+            .step_with_dash(direction, GripInput::default(), false)
+            .unwrap();
+        assert!(tick.motion.blocked_x);
+        assert!(!tick.motion.blocked_y);
+        assert_eq!(run.dash_block_rectangles().count(), 0);
+        assert_eq!(run.actor.horizontal.position(), contact);
+        assert_eq!(run.actor.horizontal_speed, speed);
+        assert_eq!(run.actor.vertical.axis.position(), 120);
+        assert_eq!(run.actor.vertical.speed, -120.0);
+        for frame in 1..=8 {
+            run.step_with_dash(neutral, GripInput::default(), false)
+                .unwrap();
+            assert_eq!(run.actor.vertical.axis.position(), 120 - 2 * frame);
+            assert_eq!(run.actor.vertical.speed, -120.0);
+        }
+        for _ in 0..2 {
+            run.step_with_dash(neutral, GripInput::default(), false)
+                .unwrap();
+        }
+        assert!(run.actor.vertical.speed > -120.0);
+    }
+}
+
+#[test]
+fn walking_disabled_flag_terrain_and_diagonal_contacts_do_not_break_blocks() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+
+    let right = RoomInput::from_code(b'2').unwrap();
+    let plain = GripInput::default();
+    for (can_dash, wall, motion, pressed) in [
+        (true, false, ClimbMotion::Hold, false),
+        (false, false, ClimbMotion::Hold, true),
+        (true, true, ClimbMotion::Hold, true),
+        (true, false, ClimbMotion::Up, true),
+    ] {
+        let m = dash_block_room(can_dash, wall);
+        let x = if motion == ClimbMotion::Up { -54 } else { -57 };
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(x, 120)).unwrap();
+        run.enable_ordinary_dash();
+        run.enable_dash_blocks(&m).unwrap();
+        let mut hit = false;
+        for frame in 0..30 {
+            let row = run
+                .step_with_dash(right, GripInput { motion, ..plain }, pressed && frame == 0)
+                .unwrap();
+            if row.motion.blocked_x {
+                assert_eq!(run.actor.horizontal_speed, 0.0);
+                hit = true;
+                break;
+            }
+        }
+        assert!(
+            hit,
+            "missing collision: {can_dash}, {wall}, {motion:?}, {pressed}"
+        );
+        assert_eq!(run.dash_block_rectangles().count(), 1);
+    }
+}

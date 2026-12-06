@@ -8,7 +8,7 @@ use crate::{
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion, NormalPosture},
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
-    room_collision::{coord, BridgeSimulation, RoomCollision, SolidRect},
+    room_collision::{coord, BridgeSimulation, DashBlock, RoomCollision, SolidRect},
     spikes::SpikeField,
     spring::FloorSpring,
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
@@ -687,6 +687,39 @@ impl RoomRun {
         Ok(())
     }
 
+    /// Keep authored dash blocks scoped to the City movement preview.
+    pub fn enable_dash_blocks(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        let level = map
+            .root
+            .children
+            .iter()
+            .filter(|n| n.name == "levels")
+            .flat_map(|n| &n.children)
+            .find(|n| room_name(n) == Ok(self.name.as_str()))
+            .ok_or(TerrainError("missing dash block room"))?;
+        self.collision.dash_blocks = Some(DashBlock::from_room(level)?);
+        Ok(())
+    }
+
+    pub fn dash_block_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        let x = i64::from(self.bounds.left);
+        let y = i64::from(self.bounds.top);
+        self.collision
+            .dash_blocks
+            .iter()
+            .flatten()
+            .filter(|b| b.intact)
+            .map(move |b| {
+                let r = b.rect;
+                [
+                    x + i64::from(r.left),
+                    y + i64::from(r.top),
+                    x + i64::from(r.right),
+                    y + i64::from(r.bottom),
+                ]
+            })
+    }
+
     pub fn crumble_rectangles(&self) -> impl Iterator<Item = ([i64; 4], bool)> + '_ {
         let x = i64::from(self.bounds.left);
         let y = i64::from(self.bounds.top);
@@ -949,6 +982,9 @@ impl RoomRun {
                 }
                 if self.collision.crumbles.is_some() {
                     fresh.enable_crumble_blocks(map)?;
+                }
+                if self.collision.dash_blocks.is_some() {
+                    fresh.enable_dash_blocks(map)?;
                 }
                 if self.lifecycle_enabled {
                     fresh.enable_fall_lifecycle(map);
@@ -1217,6 +1253,7 @@ impl RoomRun {
             blocked_y: false,
         };
         if let Some(mut dash) = control.active {
+            let bursting = dash.next_is_burst();
             let phase = dash.step(
                 &mut actor,
                 DashAim {
@@ -1240,6 +1277,24 @@ impl RoomRun {
             {
                 motion.blocked_x = horizontal;
                 motion.blocked_y = vertical;
+                if bursting && horizontal {
+                    if let Some(side) = dash.horizontal_side() {
+                        let x = actor
+                            .horizontal
+                            .position()
+                            .checked_sub(bounds.left)
+                            .and_then(|x| x.checked_add(side));
+                        let y = actor.vertical.axis.position().checked_sub(bounds.top);
+                        if let (Some(x), Some(y)) = (x, y) {
+                            if self.collision.break_horizontal_dash_block(x, y) {
+                                // Contact already integrated this tick; rise begins next tick.
+                                actor.horizontal_speed = -120.0 * side as f32;
+                                actor.vertical.start_rebound();
+                                self.automatic_jump = true;
+                            }
+                        }
+                    }
+                }
             }
             control.active = match phase {
                 DashTick::Contact { .. } | DashTick::Exit => None,
