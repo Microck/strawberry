@@ -219,3 +219,11 @@ The Rust preview matched all 370 crystal-availability samples, including the
 return 152 raw updates after each pickup. Both original starts restored one
 dash before the next ground contact. This comparison does not establish
 later wall-grab or full-route motion parity.
+
+The pickup collision extends 8 pixels to either side, 6 pixels above
+the authored position and 8 below; merely touching an edge does not
+consume it. Twenty-four native starts checked the vertical sides of the
+hitbox and the approach near a horizontal edge. A falling pickup in a
+separate room-seven route now agrees with the original on contact, its
+three frozen updates and the continuation, within a 200-update matching
+movement prefix. The complete room route still differs later.

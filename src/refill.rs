@@ -61,7 +61,7 @@ impl DashRefill {
         self.ready()
             && px + 4 > x - 8
             && px - 4 < x + 8
-            && py > y - 8
+            && py > y - 6
             && py - if crouched { 6 } else { 11 } < y + 8
     }
 
