@@ -277,3 +277,5 @@ pub fn open_trace(path: &std::path::Path) -> io::Result<io::BufReader<std::fs::F
 
 pub mod map;
 pub mod movement;
+
+pub mod terrain;
