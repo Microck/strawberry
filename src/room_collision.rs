@@ -52,6 +52,10 @@ impl RoomCollision {
         Ok(Self { terrain, platforms })
     }
 
+    pub fn one_way_spans(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
+        self.platforms.iter().map(|p| (p.left, p.right, p.top))
+    }
+
     pub fn one_way_count(&self) -> usize {
         self.platforms.len()
     }

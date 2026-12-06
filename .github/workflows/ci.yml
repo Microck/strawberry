@@ -15,7 +15,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.85.1 --profile minimal --component rustfmt --component clippy
       - run: cargo fmt --check
-      - run: cargo clippy --locked --offline --all-targets -- -D warnings
+      - run: cargo clippy --locked --offline --all-targets --all-features -- -D warnings
       - run: cargo test --locked --offline
       - run: python3 -m unittest discover -s scripts
       - name: Check allowed repository paths and fixture provenance

@@ -4,3 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 publish = false
+
+[features]
+# Linux opt-in debug viewport using the system SDL2 runtime.
+sdl2 = []

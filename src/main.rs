@@ -120,6 +120,41 @@ fn replay_room(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+mod sdl_frontend;
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_room(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode, String> {
+    use strawberry_parity::{
+        locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
+        vertical::NormalVertical,
+    };
+    let args: Vec<_> = args.take(5).collect();
+    if args.len() != 4 {
+        return Err("usage: strawberry-parity play-room <map.bin> <room> <x> <y>".into());
+    }
+    let bytes = read_limit(
+        Path::new(&args[0]),
+        strawberry_parity::map::MAX_MAP_BYTES,
+        "map",
+    )?;
+    let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
+    let room = args[1].to_str().ok_or("invalid room name")?;
+    let coord = |i: usize| {
+        args[i]
+            .to_str()
+            .and_then(|v| v.parse::<i32>().ok())
+            .ok_or("invalid position")
+    };
+    let actor = NormalLocomotion {
+        horizontal: PixelAxis::new(coord(2)?),
+        horizontal_speed: 0.0,
+        vertical: NormalVertical::new(PixelAxis::new(coord(3)?), 0.0),
+    };
+    sdl_frontend::play(|| RoomRun::load(&map, room, actor).map_err(|e| e.to_string()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run() -> Result<ExitCode, String> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
@@ -127,9 +162,13 @@ fn run() -> Result<ExitCode, String> {
         Some("-h" | "--help") => {
             println!("Usage: strawberry-parity compare <reference.tsv> <candidate.tsv>\n       strawberry-parity map-info <map.bin>");
             println!("{ROOM_USAGE}");
+            #[cfg(all(feature = "sdl2", target_os = "linux"))]
+            println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y>");
             return Ok(ExitCode::SUCCESS);
         }
         Some("replay-room") => return replay_room(args),
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-room") => return play_room(args),
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {
                 return Err("usage: strawberry-parity map-info <map.bin>".into());
