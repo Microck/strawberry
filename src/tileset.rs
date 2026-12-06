@@ -282,7 +282,7 @@ impl<'a> Tilesets<'a> {
     /// The material's rows followed by the direct source's authored rows, if any.
     /// This preserves weighted duplicate variants and does not recurse into the
     /// source's copy field. Mask priority and runtime tile selection are separate.
-    pub fn rules(&self, id: u8) -> Option<impl Iterator<Item = &Rule<'a>>> {
+    pub fn rules(&self, id: u8) -> Option<impl Iterator<Item = &Rule<'a>> + Clone> {
         let set = self.sets.get(&id)?;
         let copied = set.copy.and_then(|id| self.sets.get(&id));
         Some(
@@ -290,5 +290,65 @@ impl<'a> Tilesets<'a> {
                 .iter()
                 .chain(copied.into_iter().flat_map(|source| &source.rules)),
         )
+    }
+    /// Pick one static preview tile from a room-local neighborhood. This uses
+    /// stable coordinate-based variation, not the native chapter RNG stream.
+    pub fn preview_tile(
+        &self,
+        id: u8,
+        x: i32,
+        y: i32,
+        mut occupied: impl FnMut(i32, i32) -> Option<u8>,
+    ) -> Option<[u8; 2]> {
+        let set = self.sets.get(&id)?;
+        let same_fill = |other: u8| {
+            other == id
+                || !set
+                    .ignores
+                    .split(',')
+                    .any(|token| token == "*" || token.as_bytes() == [other])
+        };
+        let mut sample = |dx: i32, dy: i32| {
+            occupied(x.saturating_add(dx), y.saturating_add(dy)).is_some_and(same_fill)
+        };
+        let adjacent: [bool; 9] =
+            std::array::from_fn(|i| sample(i as i32 % 3 - 1, i as i32 / 3 - 1));
+        let rules = self.rules(id)?;
+        let seed = (x as u32).wrapping_mul(0x9e37_79b9)
+            ^ (y as u32).wrapping_mul(0x85eb_ca6b)
+            ^ u32::from(id).wrapping_mul(0xc2b2_ae35);
+        let seed = (seed ^ (seed >> 16)) as usize;
+        if adjacent.into_iter().all(|filled| filled) {
+            let category = if [(-2, 0), (2, 0), (0, -2), (0, 2)]
+                .into_iter()
+                .all(|(dx, dy)| sample(dx, dy))
+            {
+                Mask::Center
+            } else {
+                Mask::Padding
+            };
+            let mut variants = rules
+                .filter(|rule| rule.mask == category)
+                .flat_map(|rule| &rule.tiles);
+            let count = variants.clone().count();
+            return if count == 0 {
+                None
+            } else {
+                variants.nth(seed % count).copied()
+            };
+        }
+        let best = rules
+            .filter_map(|rule| {
+                let Mask::Neighbors(mask) = rule.mask else {
+                    return None;
+                };
+                mask.into_iter()
+                    .zip(adjacent)
+                    .all(|(want, actual)| want.is_none_or(|value| value == actual))
+                    .then_some((mask.iter().filter(|v| v.is_none()).count(), rule))
+            })
+            .min_by_key(|(wildcards, _)| *wildcards)?
+            .1;
+        best.tiles.get(seed % best.tiles.len()).copied()
     }
 }

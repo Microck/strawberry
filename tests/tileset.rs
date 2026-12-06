@@ -65,3 +65,32 @@ fn rejects_partial_invalid_and_untrusted_inputs() {
     assert!(Tilesets::decode(&[0xff]).is_err());
     assert!(Tilesets::decode(&vec![b' '; MAX_TILESET_BYTES + 1]).is_err());
 }
+
+#[test]
+fn preview_chooses_specific_edges_and_distinguishes_padding_from_center() {
+    let rules = Tilesets::decode(
+        br#"<Data><Tileset id="a" path="a" ignores="*">
+        <set mask="xxx-x1x-xxx" tiles="1,0"/>
+        <set mask="xxx-x10-xxx" tiles="2,0"/>
+        <set mask="center" tiles="3,0"/>
+        <set mask="padding" tiles="4,0"/>
+        </Tileset></Data>"#,
+    )
+    .unwrap();
+    assert_eq!(
+        rules.preview_tile(b'a', 0, 0, |x, y| Some(if (x, y) == (1, 0) {
+            b'b'
+        } else {
+            b'a'
+        })),
+        Some([2, 0])
+    );
+    assert_eq!(
+        rules.preview_tile(b'a', 0, 0, |x, y| ((x, y) != (2, 0)).then_some(b'a')),
+        Some([4, 0])
+    );
+    assert_eq!(
+        rules.preview_tile(b'a', 0, 0, |_, _| Some(b'a')),
+        Some([3, 0])
+    );
+}

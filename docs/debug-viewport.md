@@ -33,3 +33,10 @@ preview intervals. The geometric terrain and camera remain unchanged.
 Hair, effects, and the original animation state machine are not
 implemented. No original textures are bundled, and a missing or
 incompatible atlas results in an error rather than a silent fallback.
+
+Use `--graphics-dir <dir>` instead of `--atlas-dir` to preview both
+terrain layers and the player. Point it to the local `Content/Graphics`
+directory. The preview places background before foreground, chooses
+weighted variants by stable room coordinates, and clips trim for each
+8×8 tile. It does not reproduce chapter-wide stitching, the original
+random stream, parallax, decals, animated overlays or foreground effects.

@@ -1,6 +1,7 @@
 //! Linux-only SDL2 debug viewport; game mechanics remain in the Rust library.
 
 use std::{
+    collections::{btree_map::Entry, BTreeMap},
     ffi::{c_char, c_int, c_void, CStr, CString},
     path::Path,
     ptr::NonNull,
@@ -12,7 +13,12 @@ use strawberry_parity::{
     atlas::{Atlas, Sprite, Texture},
     movement::Direction,
     room_run::{RoomInput, RoomRun, SideExit},
+    terrain::RoomTiles,
 };
+
+#[path = "sdl_terrain.rs"]
+mod terrain_preview;
+use terrain_preview::{RoomPicture, TerrainArt};
 
 const WIDTH: i32 = 320;
 const HEIGHT: i32 = 180;
@@ -259,53 +265,79 @@ impl Animation {
     }
 }
 
-struct PlayerFrames<'a>(Vec<FrameTexture<'a>>);
+struct GameplayAssets<'a> {
+    dir: &'a Path,
+    atlas: Atlas,
+    pages: BTreeMap<usize, Texture>,
+}
 
-impl<'a> PlayerFrames<'a> {
-    fn load(renderer: &'a Renderer, dir: &Path) -> Result<Self, String> {
+impl<'a> GameplayAssets<'a> {
+    fn open(dir: &'a Path) -> Result<Self, String> {
         let meta = super::read_limit(
             &dir.join("Gameplay.meta"),
             4 * 1024 * 1024,
             "gameplay atlas metadata",
         )?;
         let atlas = Atlas::decode(&meta).map_err(|e| e.to_string())?;
-        let mut pages = std::collections::BTreeMap::new();
+        Ok(Self {
+            dir,
+            atlas,
+            pages: BTreeMap::new(),
+        })
+    }
+
+    fn upload<'r>(
+        &mut self,
+        renderer: &'r Renderer,
+        key: &str,
+        valid: impl FnOnce(Sprite) -> bool,
+    ) -> Result<FrameTexture<'r>, String> {
+        let sprite = *self
+            .atlas
+            .sprites
+            .get(key)
+            .ok_or_else(|| format!("missing atlas texture: {key}"))?;
+        if !valid(sprite) {
+            return Err(format!("invalid atlas texture dimensions: {key}"));
+        }
+        if !self.pages.contains_key(&sprite.page) && self.pages.len() >= 4 {
+            return Err("textures span too many gameplay pages".into());
+        }
+        let page = match self.pages.entry(sprite.page) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let stem = &self.atlas.page_stems[sprite.page];
+                let data = super::read_limit(
+                    &self.dir.join(format!("{stem}.data")),
+                    80 * 1024 * 1024,
+                    "gameplay atlas page",
+                )?;
+                e.insert(Texture::decode(&data).map_err(|e| e.to_string())?)
+            }
+        };
+        let rgba: Vec<_> = page
+            .region(sprite.rect)
+            .ok_or_else(|| format!("texture outside atlas: {key}"))?
+            .flatten()
+            .copied()
+            .collect();
+        renderer.upload(sprite, &rgba)
+    }
+}
+
+struct PlayerFrames<'a>(Vec<FrameTexture<'a>>);
+
+impl<'a> PlayerFrames<'a> {
+    fn load(renderer: &'a Renderer, assets: &mut GameplayAssets<'_>) -> Result<Self, String> {
         let mut frames = Vec::new();
         for (prefix, count) in [("idle", 9), ("runFast", 12), ("jumpSlow", 4)] {
             for index in 0..count {
                 let key = format!("characters/player/{prefix}{index:02}");
-                let sprite = *atlas
-                    .sprites
-                    .get(&key)
-                    .ok_or_else(|| format!("missing atlas frame: {key}"))?;
-                if !pages.contains_key(&sprite.page) && pages.len() >= 4 {
-                    return Err("player frames span too many gameplay pages".into());
-                }
-                let page = match pages.entry(sprite.page) {
-                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(e) => {
-                        let stem = &atlas.page_stems[sprite.page];
-                        let data = super::read_limit(
-                            &dir.join(format!("{stem}.data")),
-                            80 * 1024 * 1024,
-                            "gameplay atlas page",
-                        )?;
-                        e.insert(Texture::decode(&data).map_err(|e| e.to_string())?)
-                    }
-                };
-                if sprite.untrimmed_size != [32, 32]
-                    || sprite.rect.width > 32
-                    || sprite.rect.height > 32
-                {
-                    return Err(format!("invalid player frame dimensions: {key}"));
-                }
-                let rgba: Vec<[u8; 4]> = page
-                    .region(sprite.rect)
-                    .ok_or_else(|| format!("player frame outside atlas: {key}"))?
-                    .flatten()
-                    .copied()
-                    .collect();
-                frames.push(renderer.upload(sprite, &rgba)?);
+                frames.push(assets.upload(renderer, &key, |sprite| {
+                    sprite.untrimmed_size == [32, 32]
+                        && sprite.rect.width <= 32
+                        && sprite.rect.height <= 32
+                })?);
             }
         }
         Ok(Self(frames))
@@ -329,6 +361,9 @@ impl Renderer {
     fn upload(&self, sprite: Sprite, pixels: &[[u8; 4]]) -> Result<FrameTexture<'_>, String> {
         let w = i32::from(sprite.rect.width);
         let h = i32::from(sprite.rect.height);
+        if pixels.len() != w as usize * h as usize {
+            return Err("pixel buffer does not match texture bounds".into());
+        }
         let handle = NonNull::new(unsafe { SDL_CreateTexture(self.0.as_ptr(), RGBA32, 0, w, h) })
             .ok_or_else(sdl_error)?;
         let frame = FrameTexture {
@@ -351,6 +386,7 @@ impl Renderer {
     fn draw(
         &self,
         room: &RoomRun,
+        terrain: Option<&RoomPicture<'_>>,
         frames: Option<&PlayerFrames<'_>>,
         animation: &Animation,
     ) -> Result<(), String> {
@@ -375,11 +411,15 @@ impl Renderer {
             .clamp(0, (room_h - HEIGHT).max(0));
         self.color((21, 25, 38))?;
         check(unsafe { SDL_RenderClear(self.0.as_ptr()) })?;
-        self.color((91, 111, 148))?;
-        for ty in camera_y / 8..=(camera_y + HEIGHT) / 8 {
-            for tx in camera_x / 8..=(camera_x + WIDTH) / 8 {
-                if room.collision.terrain.tile_is_solid(tx, ty) {
-                    self.fill(tx * 8 - camera_x, ty * 8 - camera_y, 8, 8)?;
+        if let Some(terrain) = terrain {
+            terrain.draw(camera_x, camera_y)?;
+        } else {
+            self.color((91, 111, 148))?;
+            for ty in camera_y / 8..=(camera_y + HEIGHT) / 8 {
+                for tx in camera_x / 8..=(camera_x + WIDTH) / 8 {
+                    if room.collision.terrain.tile_is_solid(tx, ty) {
+                        self.fill(tx * 8 - camera_x, ty * 8 - camera_y, 8, 8)?;
+                    }
                 }
             }
         }
@@ -431,6 +471,8 @@ impl Keys {
 
 pub fn play(
     atlas_dir: Option<&Path>,
+    graphics_dir: Option<&Path>,
+    mut background: impl FnMut(&str) -> Result<RoomTiles, String>,
     mut load: impl FnMut() -> Result<RoomRun, String>,
     mut follow: impl FnMut(&RoomRun, SideExit) -> Result<Option<RoomRun>, String>,
 ) -> Result<(), String> {
@@ -455,15 +497,31 @@ pub fn play(
             .ok_or_else(sdl_error)?,
     );
     check(unsafe { SDL_RenderSetLogicalSize(renderer.0.as_ptr(), WIDTH, HEIGHT) })?;
-    let frames = atlas_dir
-        .map(|dir| PlayerFrames::load(&renderer, dir))
-        .transpose()?;
+    let graphics_atlas = graphics_dir.map(|dir| dir.join("Atlases"));
+    let rules = graphics_dir.map(TerrainArt::rules).transpose()?;
+    let (frames, art) = if let Some(dir) = atlas_dir.or(graphics_atlas.as_deref()) {
+        let mut assets = GameplayAssets::open(dir)?;
+        let frames = PlayerFrames::load(&renderer, &mut assets)?;
+        let art = rules
+            .as_ref()
+            .map(|(fg, bg)| TerrainArt::load(&renderer, &mut assets, fg, bg))
+            .transpose()?;
+        (Some(frames), art)
+    } else {
+        (None, None)
+    };
+    let mut picture = |room: &RoomRun| -> Result<Option<RoomPicture<'_>>, String> {
+        art.as_ref()
+            .map(|art| art.prepare(room, background(&room.name)?))
+            .transpose()
+    };
     let mut animation = Animation::default();
     let mut room = load()?;
+    let mut terrain = picture(&room)?;
     let mut keys = Keys::default();
     let mut ended = false;
     let mut next = Instant::now();
-    renderer.draw(&room, frames.as_ref(), &animation)?;
+    renderer.draw(&room, terrain.as_ref(), frames.as_ref(), &animation)?;
     loop {
         let mut event = Event { pad: [0; 7] };
         while unsafe { SDL_PollEvent(&mut event) } == 1 {
@@ -483,6 +541,7 @@ pub fn play(
                         SCAN_SPACE => keys.jump = held,
                         SCAN_R if held && bytes[13] == 0 => {
                             room = load()?;
+                            terrain = picture(&room)?;
                             animation = Animation::default();
                             ended = false;
                             next = Instant::now();
@@ -509,6 +568,7 @@ pub fn play(
                 if let Some(side) = row.side_exit {
                     if let Some(next_room) = follow(&room, side)? {
                         room = next_room;
+                        terrain = picture(&room)?;
                         ended = false;
                         let status = CString::new(format!(
                             "Strawberry debug | {}",
@@ -527,7 +587,7 @@ pub fn play(
                     };
                 }
             }
-            renderer.draw(&room, frames.as_ref(), &animation)?;
+            renderer.draw(&room, terrain.as_ref(), frames.as_ref(), &animation)?;
             next = next.checked_add(FRAME).unwrap_or(now);
             if now.saturating_duration_since(next) > FRAME * 4 {
                 next = now + FRAME;
