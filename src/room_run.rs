@@ -494,6 +494,10 @@ impl RoomRun {
         }
     }
 
+    pub fn has_fall_lifecycle(&self) -> bool {
+        self.fall_checkpoint.is_some()
+    }
+
     /// Advance the story replay's actor and the optional fall lifecycle.
     /// Tick the bridge world separately after this call, including during absence.
     pub fn step_with_lifecycle(
@@ -502,11 +506,30 @@ impl RoomRun {
         input: RoomInput,
         grip: GripInput,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
+        self.advance_lifecycle(map, input, grip, Self::step_with_story)
+    }
+
+    /// Run the measured bridge lifecycle without enabling scripted story cues.
+    pub fn step_playable_lifecycle(
+        &mut self,
+        map: &Map<'_>,
+        input: RoomInput,
+        grip: GripInput,
+    ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
+        self.advance_lifecycle(map, input, grip, Self::step_with_grip)
+    }
+
+    fn advance_lifecycle(
+        &mut self,
+        map: &Map<'_>,
+        input: RoomInput,
+        grip: GripInput,
+        move_actor: fn(&mut Self, RoomInput, GripInput) -> Option<RoomTick>,
+    ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
         let event = match self.recovery {
             Recovery::Active => {
-                let mut row = self
-                    .step_with_story(input, grip)
-                    .ok_or(TerrainError("invalid actor movement"))?;
+                let mut row =
+                    move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
                 let x = self.actor.horizontal.position();
                 if row.left_bounds
                     && x >= self.bounds.left

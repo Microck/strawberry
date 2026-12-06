@@ -32,8 +32,9 @@ the original bridge collapse, visual variants, or full-room play.
 
 The separate bridge model queues shaking planks and reports when their
 collision should be released. It uses world time, not the player update
-count. It is wired to room collision in the opt-in replay below; the
-playable preview and the other replays still use intact geometry.
+count. It is wired to room collision in the opt-in replay below and
+in the [playable bridge preview](debug-viewport.md). Older replays
+still use intact geometry.
 
 Two private Linux 1.4.0.0 captures recorded 18 queue events and 18
 releases each. The model reproduced their world ticks and plank order

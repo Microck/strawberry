@@ -344,6 +344,7 @@ fn play_room(
         vertical: NormalVertical::new(PixelAxis::new(coord(3)?), 0.0),
     };
     sdl_frontend::play(
+        &map,
         atlas,
         graphics,
         |name| {
@@ -365,13 +366,23 @@ fn play_room(
         || {
             let mut viewport = RoomRun::load(&map, room, actor).map_err(|e| e.to_string())?;
             viewport.enable_buffered_jump();
+            viewport.enable_fall_lifecycle(&map);
+            if viewport.has_fall_lifecycle() {
+                viewport
+                    .enable_bridge_collapse()
+                    .map_err(|e| e.to_string())?;
+            }
             Ok(viewport)
         },
         |room, side| {
             if follow {
-                room.enter_side_room(&map, side)
-                    .map(Some)
-                    .map_err(|e| e.to_string())
+                let mut next = room
+                    .enter_side_room(&map, side)
+                    .map_err(|e| e.to_string())?;
+                if next.has_fall_lifecycle() {
+                    next.enable_bridge_collapse().map_err(|e| e.to_string())?;
+                }
+                Ok(Some(next))
             } else {
                 Ok(None)
             }
