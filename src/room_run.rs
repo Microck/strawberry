@@ -3,6 +3,7 @@
 use crate::{
     bridge::BridgeEvent,
     climb::{AttachedClimb, ClimbContact, ClimbMotion},
+    dash::{DashAim, DashTick, OrdinaryDash, VerticalAim},
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion, NormalPosture},
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
@@ -159,6 +160,25 @@ impl FallCheckpoint {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DashControl {
+    active: Option<OrdinaryDash>,
+    charged: bool,
+    cooldown: f32,
+    refill_delay: f32,
+}
+
+impl Default for DashControl {
+    fn default() -> Self {
+        Self {
+            active: None,
+            charged: true,
+            cooldown: 0.0,
+            refill_delay: 0.0,
+        }
+    }
+}
+
 pub struct RoomRun {
     pub name: String,
     pub bounds: Bounds,
@@ -174,6 +194,7 @@ pub struct RoomRun {
     encounter: Option<Encounter>,
     bridge_rescue: Option<BridgeRescue>,
     bridge_dash: Option<BridgeTutorialDash>,
+    ordinary_dash: Option<DashControl>,
     story_active: bool,
     story_walk: Option<ScriptedWalk>,
     story_next_move: u8,
@@ -280,6 +301,7 @@ impl RoomRun {
             encounter: Encounter::load(room, bounds.left, bounds.top),
             bridge_rescue: BridgeRescue::load(room, bounds.left, bounds.top),
             bridge_dash: None,
+            ordinary_dash: None,
             story_active: false,
             story_walk: None,
             story_next_move: 0,
@@ -770,6 +792,117 @@ impl RoomRun {
         self.step_with_grip_dt(input, grip_input, REFERENCE_DT)
     }
 
+    /// Turn on the stationary-room dash preview, independent of scripted scenes.
+    pub fn enable_ordinary_dash(&mut self) {
+        self.ordinary_dash.get_or_insert_with(DashControl::default);
+    }
+
+    pub fn has_ordinary_dash(&self) -> bool {
+        self.ordinary_dash.is_some()
+    }
+
+    /// Drive preview dash or ordinary movement. The charge refills on the
+    /// ground; caller passes a button edge, not its held state.
+    pub fn step_with_dash(
+        &mut self,
+        input: RoomInput,
+        grip: GripInput,
+        pressed: bool,
+    ) -> Option<RoomTick> {
+        let Some(mut control) = self.ordinary_dash else {
+            return self.step_with_grip(input, grip);
+        };
+        if self.ended || !self.in_bounds() {
+            return None;
+        }
+        let collision = &self.collision;
+        let bounds = self.bounds;
+        let blocked = |probe, x: i32, y: i32| {
+            let (Some(x), Some(y)) = (x.checked_sub(bounds.left), y.checked_sub(bounds.top)) else {
+                return true;
+            };
+            collision.blocks_standing(probe, x, y)
+        };
+        let mut actor = self.actor;
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocked(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+        let mut motion = LocomotionTick {
+            before_move_grounded: grounded,
+            jumped: false,
+            blocked_x: false,
+            blocked_y: false,
+        };
+        if let Some(mut dash) = control.active {
+            let phase = dash.step(
+                &mut actor,
+                DashAim {
+                    horizontal: input.direction,
+                    vertical: match grip.motion {
+                        ClimbMotion::Up => VerticalAim::Up,
+                        ClimbMotion::Hold => VerticalAim::Neutral,
+                        ClimbMotion::Down => VerticalAim::Down,
+                    },
+                },
+                blocked,
+            )?;
+            if !matches!(phase, DashTick::Freeze(_)) {
+                control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
+                control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
+            }
+            if let DashTick::Contact {
+                horizontal,
+                vertical,
+            } = phase
+            {
+                motion.blocked_x = horizontal;
+                motion.blocked_y = vertical;
+            }
+            control.active = match phase {
+                DashTick::Contact { .. } | DashTick::Exit => None,
+                _ => Some(dash),
+            };
+        } else {
+            control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
+            control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
+            if grounded && control.refill_delay == 0.0 {
+                control.charged = true;
+            }
+            if pressed
+                && control.charged
+                && control.cooldown == 0.0
+                && self.grip.current.is_none()
+                && !self.grip.crouched
+            {
+                let facing = if self.grip.facing < 0 {
+                    Direction::Left
+                } else {
+                    Direction::Right
+                };
+                control.active = Some(OrdinaryDash::start(&mut actor, facing));
+                control.charged = false;
+                control.cooldown = 0.2;
+                control.refill_delay = 0.1;
+                self.jump_buffer = self.jump_buffer.map(|_| 0.0);
+            } else {
+                let row = self.step_with_grip(input, grip)?;
+                self.ordinary_dash = Some(control);
+                return Some(row);
+            }
+        }
+        self.ordinary_dash = Some(control);
+        self.actor = actor;
+        self.previous_jump_held = input.jump_held;
+        let left_bounds = !self.in_bounds();
+        let side_exit = self.side_exit();
+        self.ended = left_bounds || side_exit.is_some();
+        Some(RoomTick {
+            motion,
+            left_bounds,
+            side_exit,
+        })
+    }
+
     fn step_with_grip_dt(
         &mut self,
         input: RoomInput,
@@ -1131,6 +1264,10 @@ impl RoomRun {
         next.grip.facing = self.grip.facing;
         next.grip.crouched = self.grip.crouched;
         next.story_completed = self.story_completed;
+        next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
+            active: None,
+            ..control
+        });
         Ok(next)
     }
 

@@ -591,3 +591,47 @@ fn single_spawn_requires_one_valid_world_position() {
     entities[0].attributes[0].1 = Value::Byte(32);
     assert!(RoomRun::single_spawn(&m, "lvl_test").is_err());
 }
+
+#[test]
+fn ordinary_dash_consumes_one_air_charge_and_refills_on_ground() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[1].1 = Value::Short(-96);
+    level.attributes[3].1 = Value::Byte(128);
+    level.attributes[4].1 = Value::Byte(128);
+    let floor = "1".repeat(16);
+    level.children[0].attributes[0].1 = Value::Text(format!("{}{}", "\n".repeat(14), floor).into());
+
+    let neutral = RoomInput::from_code(b'0').unwrap();
+    let grip = GripInput::default();
+    let up = GripInput {
+        motion: ClimbMotion::Up,
+        ..grip
+    };
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-72, 120)).unwrap();
+    run.enable_ordinary_dash();
+    run.step_with_dash(neutral, up, true).unwrap();
+    for _ in 0..3 {
+        run.step_with_dash(neutral, up, false).unwrap();
+        assert_eq!(run.actor.vertical.axis.position(), 120);
+    }
+    for _ in 0..11 {
+        run.step_with_dash(neutral, up, false).unwrap();
+    }
+    assert_eq!(run.actor.vertical.axis.position(), 78);
+    assert_eq!(run.actor.vertical.speed, -120.0);
+    run.step_with_dash(neutral, up, true).unwrap();
+    assert!(run.actor.vertical.speed < -100.0);
+
+    for _ in 0..90 {
+        run.step_with_dash(neutral, grip, false).unwrap();
+    }
+    assert_eq!(run.actor.vertical.axis.position(), 120);
+    run.step_with_dash(neutral, up, true).unwrap();
+    for _ in 0..4 {
+        run.step_with_dash(neutral, up, false).unwrap();
+    }
+    assert_eq!(run.actor.vertical.axis.position(), 116);
+}

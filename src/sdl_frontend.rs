@@ -609,7 +609,10 @@ pub fn play(
 ) -> Result<(), String> {
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
-    let title = if story_content.is_some() {
+    let mut room = load()?;
+    let title = if room.has_ordinary_dash() {
+        c"Strawberry debug | Arrows, Space, Shift grab, X dash, R reset, Esc quit"
+    } else if story_content.is_some() {
         c"Strawberry debug | Arrows, Space, Shift grab, Enter dialogue, R reset, Esc quit"
     } else {
         c"Strawberry debug | Arrows, Space, Shift grab, R reset, Esc quit"
@@ -655,7 +658,6 @@ pub fn play(
             .transpose()
     };
     let mut animation = Animation::default();
-    let mut room = load()?;
     let mut terrain = picture(&room)?;
     let mut keys = Keys::default();
     let mut ended = false;
@@ -803,7 +805,7 @@ pub fn play(
                     (row, LifecycleEvent::Active)
                 } else {
                     (
-                        room.step_with_grip(input, keys.grip())
+                        room.step_with_dash(input, keys.grip(), dash_edge)
                             .ok_or("invalid room motion")?,
                         LifecycleEvent::Active,
                     )
