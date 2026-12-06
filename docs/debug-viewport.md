@@ -44,7 +44,8 @@ random stream, parallax, decals, animated overlays or foreground effects.
 Hold Shift near a stationary wall to grab it. While holding Shift,
 Up climbs and Down descends; let go to drop. Away from a grip,
 Down allows fast-fall once the player reaches ordinary falling speed.
-Grounded crouching is not implemented. Climbing from the
+On the ground, Down engages the shorter crouch collider and slows
+horizontal movement. The asset preview does not have a crouch pose. Climbing from the
 normal state and ordinary static ledge hops are experimental.
 Space can launch an ordinary stationary-wall jump while airborne
 and not grabbing. Jumping while attached, moving walls and a separate

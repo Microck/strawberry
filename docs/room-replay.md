@@ -45,5 +45,6 @@ and the following extended grip codes:
 
 This covers a stationary room wall and ordinary airborne wall jumps
 with grab released. Down also changes the airborne fall-speed limit.
-Moving surfaces, jumps from an attached grip, grounded crouching, and
-dash/grab interactions remain out of scope.
+Grounded crouching uses the shorter collider and ground friction.
+Moving surfaces, jumps from an attached grip, and dash/grab interactions
+remain out of scope.

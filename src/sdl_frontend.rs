@@ -446,7 +446,8 @@ impl Renderer {
             frames.draw(animation, x, y)?;
         } else {
             self.color((241, 107, 137))?;
-            self.fill(x.saturating_sub(4), y.saturating_sub(11), 8, 11)?;
+            let height = room.collider_height();
+            self.fill(x.saturating_sub(4), y.saturating_sub(height), 8, height)?;
         }
         unsafe { SDL_RenderPresent(self.0.as_ptr()) };
         Ok(())
