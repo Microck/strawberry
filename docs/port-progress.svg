@@ -15,7 +15,7 @@
   </defs>
   <rect x=".5" y=".5" width="859" height="721" rx="15" fill="#121824" stroke="#29354a"/>
   <text x="26" y="23" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Units</text>
-  <text x="834" y="23" text-anchor="end" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Sized by source lines</text>
+  <text x="834" y="23" text-anchor="end" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Sized by Rust source lines</text>
   <g clip-path="url(#mosaic)">
     <rect x="26.000" y="34.000" width="25.524" height="18.899" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::fmt (src/atlas.rs:16) · 3 source lines · In progress</title></rect>
     <rect x="26.000" y="52.899" width="25.524" height="37.798" fill="url(#partial)" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>atlas::error (src/atlas.rs:29) · 6 source lines · In progress</title></rect>
@@ -183,6 +183,6 @@
     <rect x="26" y="690" width="10" height="10" rx="3" fill="#26bd42"/><text x="42" y="699">Reference-tested</text>
     <rect x="161" y="690" width="10" height="10" rx="3" fill="#4e95e8"/><text x="177" y="699">In progress</text>
     <rect x="265" y="690" width="10" height="10" rx="3" fill="#3b4454"/><text x="281" y="699">Not assessed</text>
-    <text x="834" y="699" text-anchor="end">160 units · 3,206 source lines</text>
+    <text x="834" y="699" text-anchor="end">160 functions · 3,206 source lines</text>
   </g>
 </svg>
