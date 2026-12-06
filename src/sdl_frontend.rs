@@ -12,8 +12,9 @@ use std::{
 use strawberry_parity::{
     atlas::{Atlas, Sprite, Texture},
     climb::ClimbMotion,
+    map::Map,
     movement::Direction,
-    room_run::{GripInput, RoomInput, RoomRun, SideExit},
+    room_run::{GripInput, LifecycleEvent, RoomInput, RoomRun, SideExit, REFERENCE_DT},
     terrain::RoomTiles,
 };
 
@@ -394,6 +395,7 @@ impl Renderer {
         terrain: Option<&RoomPicture<'_>>,
         frames: Option<&PlayerFrames<'_>>,
         animation: &Animation,
+        player_visible: bool,
     ) -> Result<(), String> {
         let x = room
             .actor
@@ -442,12 +444,14 @@ impl Renderer {
         }
         let x = x.saturating_sub(camera_x);
         let y = y.saturating_sub(camera_y);
-        if let Some(frames) = frames {
-            frames.draw(animation, x, y)?;
-        } else {
-            self.color((241, 107, 137))?;
-            let height = room.collider_height();
-            self.fill(x.saturating_sub(4), y.saturating_sub(height), 8, height)?;
+        if player_visible {
+            if let Some(frames) = frames {
+                frames.draw(animation, x, y)?;
+            } else {
+                self.color((241, 107, 137))?;
+                let height = room.collider_height();
+                self.fill(x.saturating_sub(4), y.saturating_sub(height), 8, height)?;
+            }
         }
         unsafe { SDL_RenderPresent(self.0.as_ptr()) };
         Ok(())
@@ -489,7 +493,28 @@ impl Keys {
     }
 }
 
+// Repeatable preview timing. Native replay supplies captured random durations
+// instead; the game's global random stream is not reproduced here.
+struct ShakeRng(u32);
+
+impl Default for ShakeRng {
+    fn default() -> Self {
+        Self(0xd23e_ac19)
+    }
+}
+
+impl ShakeRng {
+    fn sample(&mut self, min: f32, max: f32) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        let fraction = (self.0 >> 8) as f32 / 16_777_216.0;
+        min + (max - min) * fraction
+    }
+}
+
 pub fn play(
+    map: &Map<'_>,
     atlas_dir: Option<&Path>,
     graphics_dir: Option<&Path>,
     mut background: impl FnMut(&str) -> Result<RoomTiles, String>,
@@ -540,8 +565,16 @@ pub fn play(
     let mut terrain = picture(&room)?;
     let mut keys = Keys::default();
     let mut ended = false;
+    let mut player_visible = true;
+    let mut shake = ShakeRng::default();
     let mut next = Instant::now();
-    renderer.draw(&room, terrain.as_ref(), frames.as_ref(), &animation)?;
+    renderer.draw(
+        &room,
+        terrain.as_ref(),
+        frames.as_ref(),
+        &animation,
+        player_visible,
+    )?;
     loop {
         let mut event = Event { pad: [0; 7] };
         while unsafe { SDL_PollEvent(&mut event) } == 1 {
@@ -568,6 +601,8 @@ pub fn play(
                             terrain = picture(&room)?;
                             animation = Animation::default();
                             ended = false;
+                            player_visible = true;
+                            shake = ShakeRng::default();
                             next = Instant::now();
                             unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
                         }
@@ -581,15 +616,50 @@ pub fn play(
         if now >= next {
             if !ended {
                 let input = keys.input();
-                let row = room
-                    .step_with_grip(input, keys.grip())
-                    .ok_or("invalid room motion")?;
-                animation.update(
-                    input.direction,
-                    row.motion.before_move_grounded && !row.motion.jumped,
-                    room.actor.horizontal_speed,
-                    room.actor.vertical.speed,
-                );
+                let (row, phase) = if room.has_fall_lifecycle() {
+                    let step = room
+                        .step_playable_lifecycle(map, input, keys.grip())
+                        .map_err(|e| e.to_string())?;
+                    let actor_present = !matches!(
+                        step.1,
+                        LifecycleEvent::Died | LifecycleEvent::Absent | LifecycleEvent::Spawned
+                    );
+                    room.advance_bridge_world(actor_present, REFERENCE_DT, |min, max| {
+                        shake.sample(min, max)
+                    });
+                    step
+                } else {
+                    (
+                        room.step_with_grip(input, keys.grip())
+                            .ok_or("invalid room motion")?,
+                        LifecycleEvent::Active,
+                    )
+                };
+                player_visible = !matches!(phase, LifecycleEvent::Died | LifecycleEvent::Absent);
+                match phase {
+                    LifecycleEvent::Active => animation.update(
+                        input.direction,
+                        row.motion.before_move_grounded && !row.motion.jumped,
+                        room.actor.horizontal_speed,
+                        room.actor.vertical.speed,
+                    ),
+                    LifecycleEvent::Died => unsafe {
+                        SDL_SetWindowTitle(window.0.as_ptr(), c"Strawberry debug | Fell".as_ptr());
+                    },
+                    LifecycleEvent::Spawned => {
+                        animation = Animation::default();
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Respawning".as_ptr(),
+                            )
+                        };
+                    }
+                    LifecycleEvent::ControlsReady => unsafe {
+                        SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr());
+                    },
+                    LifecycleEvent::Absent | LifecycleEvent::Recovering => {}
+                }
                 ended = row.left_bounds || row.side_exit.is_some();
                 if let Some(side) = row.side_exit {
                     if let Some(next_room) = follow(&room, side)? {
@@ -613,7 +683,13 @@ pub fn play(
                     };
                 }
             }
-            renderer.draw(&room, terrain.as_ref(), frames.as_ref(), &animation)?;
+            renderer.draw(
+                &room,
+                terrain.as_ref(),
+                frames.as_ref(),
+                &animation,
+                player_visible,
+            )?;
             next = next.checked_add(FRAME).unwrap_or(now);
             if now.saturating_duration_since(next) > FRAME * 4 {
                 next = now + FRAME;
@@ -628,6 +704,18 @@ pub fn play(
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn preview_shake_samples_are_repeatable_and_bounded() {
+        let mut a = ShakeRng::default();
+        let mut b = ShakeRng::default();
+        let first = a.sample(0.1, 0.5);
+        assert_eq!(first, b.sample(0.1, 0.5));
+        assert_ne!(first, a.sample(0.1, 0.5));
+        for _ in 0..100 {
+            assert!((0.1..=0.3).contains(&b.sample(0.1, 0.3)));
+        }
+    }
 
     #[test]
     fn asymmetric_trim_mirrors_around_the_player_pivot() {

@@ -83,8 +83,9 @@ snapshot; those rows do not represent movement.
 
 The opt-in path only extends ordinary downward movement in bridge rooms
 with one valid spawn, without a lower handoff or a respawn redirect.
-It restores the bridge colliders on reload. The playable preview and
-other replays are unchanged. Assists, camera-bound deaths, other
+It restores the bridge colliders on reload. The [playable preview](debug-viewport.md)
+uses the same lifecycle with local shake timings; older replays are unchanged.
+Assists, camera-bound deaths, other
 hazards, and more complex checkpoint selection are not covered.
 
 Four native Linux 1.4.0.0 trials matched 2,773, 2,799, 2,826 and 2,781

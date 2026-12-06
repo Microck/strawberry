@@ -59,3 +59,18 @@ interactive command and matched every rendered actor position against buffered
 replay from the same integer checkpoint, including a wall jump one update
 after pressing Space. The previous edge-only build missed that jump. Reset
 and quit were checked in both commands, plus one side handoff in `play-route`.
+
+In the bridge room, the normal controls now drive the bridge collapse.
+After a fall, the actor disappears, the room reloads at its authored
+spawn, and the short respawn pause ends before movement resumes. This
+only applies to bridge rooms with one valid spawn and no lower handoff
+or checkpoint redirect. Preview shake durations use a repeatable local
+random stream, not the original game's shared stream. The bridge drawing
+removes released planks; it does not draw the original shake or fall
+effects, death animation, or screen wipe.
+
+Private SDL keyboard-queue tests observed two consecutive falls and
+respawns in each interactive command, and repeated the same cycle with
+terrain and player graphics enabled. Planks returned at respawn, the
+actor was hidden during the 67-update absence, and reset and quit
+still worked. This checks preview behavior, not native visual parity.
