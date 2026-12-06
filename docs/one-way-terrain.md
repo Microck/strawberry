@@ -26,3 +26,18 @@ Native Linux captures matched all 85 spans at entry and respawn in
 two separate runs. All 27 original maps still load room collision
 for their 824 room records. This is a geometry check, not a test of
 the original bridge collapse, visual variants, or full-room play.
+
+
+## Collapse timing model
+
+The separate bridge model queues shaking planks and reports when their
+collision should be released. It uses world time, not the player update
+count. Room collision and the playable preview still use intact geometry.
+
+Two private Linux 1.4.0.0 captures recorded 18 queue events and 18
+releases each. The model reproduced their world ticks and plank order
+from captured player positions and the native initial random durations.
+In both runs the last plank took 11 world updates after queuing, though
+the player only updated three times before dying. This checks the early
+collapse scheduler and shake lifetime, not the random stream, later
+collapse thresholds in a live crossing, death, respawn, or the renderer.
