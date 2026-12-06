@@ -275,4 +275,5 @@ pub fn open_trace(path: &std::path::Path) -> io::Result<io::BufReader<std::fs::F
     std::fs::File::open(path).map(io::BufReader::new)
 }
 
+pub mod map;
 pub mod movement;

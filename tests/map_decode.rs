@@ -1,0 +1,127 @@
+use strawberry_parity::map::{self, Value};
+
+fn short(v: &mut Vec<u8>, i: u16) {
+    v.extend(i.to_le_bytes());
+}
+fn text(v: &mut Vec<u8>, s: &str) {
+    assert!(s.len() < 128);
+    v.push(s.len() as u8);
+    v.extend(s.as_bytes());
+}
+
+fn prefix() -> Vec<u8> {
+    let mut v = Vec::new();
+    text(&mut v, "CELESTE MAP");
+    text(&mut v, "synthetic");
+    short(&mut v, 4);
+    for s in ["Map", "levels", "level", "property"] {
+        text(&mut v, s);
+    }
+    v
+}
+
+fn example() -> Vec<u8> {
+    let mut v = prefix();
+    short(&mut v, 0);
+    v.push(0);
+    short(&mut v, 1);
+    short(&mut v, 1);
+    v.push(0);
+    short(&mut v, 1);
+    short(&mut v, 2);
+    v.push(8);
+    for (tag, payload) in [
+        (0, vec![1]),
+        (1, vec![255]),
+        (2, (-4i16).to_le_bytes().to_vec()),
+        (3, 70_000i32.to_le_bytes().to_vec()),
+        (4, 0.125f32.to_le_bytes().to_vec()),
+        (5, vec![1, 0]),
+        (6, vec![2, 0xc3, 0xa9]),
+        (7, vec![4, 0, 3, b'a', 2, b'b']),
+    ] {
+        short(&mut v, 3);
+        v.push(tag);
+        v.extend(payload);
+    }
+    short(&mut v, 0);
+    v
+}
+
+#[test]
+fn nested_map_preserves_scalar_and_string_encodings() {
+    let bytes = example();
+    let m = map::decode(&bytes).unwrap();
+    assert_eq!(m.name, "synthetic");
+    let r = &m.root.children[0].children[0];
+    assert_eq!(r.name, "level");
+    assert_eq!(
+        r.attributes.iter().map(|(_, x)| x).collect::<Vec<_>>(),
+        vec![
+            &Value::Bool(true),
+            &Value::Byte(255),
+            &Value::Short(-4),
+            &Value::Int(70_000),
+            &Value::Float(0.125),
+            &Value::Text("levels".into()),
+            &Value::Text("é".into()),
+            &Value::Text("aaabb".into())
+        ]
+    );
+}
+
+#[test]
+fn rejects_every_truncated_prefix_and_trailing_data() {
+    let mut bytes = example();
+    for n in 0..bytes.len() {
+        assert!(
+            map::decode(&bytes[..n]).is_err(),
+            "accepted truncated prefix {n}"
+        );
+    }
+    bytes.push(0);
+    assert_eq!(
+        map::decode(&bytes).unwrap_err().reason,
+        "trailing data after root node"
+    );
+}
+
+#[test]
+fn bounds_bad_index_and_excessive_depth() {
+    let mut bytes = prefix();
+    let offset = bytes.len();
+    short(&mut bytes, 10);
+    bytes.push(0);
+    short(&mut bytes, 0);
+    assert_eq!(map::decode(&bytes).unwrap_err().offset, offset + 2);
+    let mut bytes = prefix();
+    for _ in 0..70 {
+        short(&mut bytes, 0);
+        bytes.push(0);
+        short(&mut bytes, 1);
+    }
+    short(&mut bytes, 0);
+    bytes.push(0);
+    short(&mut bytes, 0);
+    assert_eq!(
+        map::decode(&bytes).unwrap_err().reason,
+        "maximum nesting depth exceeded"
+    );
+}
+
+#[test]
+fn command_reads_a_synthetic_map() {
+    let p = std::env::temp_dir().join(format!("strawberry-{}-map.bin", std::process::id()));
+    std::fs::write(&p, example()).unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_strawberry-parity"))
+        .arg("map-info")
+        .arg(&p)
+        .output();
+    std::fs::remove_file(p).unwrap();
+    let result = result.unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "synthetic: 1 room records (Map)\n"
+    );
+}

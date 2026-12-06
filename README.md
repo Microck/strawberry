@@ -40,3 +40,5 @@ recordings, local configuration, or transfer URLs, even to this private repo.
 The [horizontal movement source oracle](docs/horizontal-oracle.md) checks
 one Rust routine against an isolated build of publicly released C#. It is
 independent of the installed-game parity gate.
+
+Use [map import](docs/map-import.md) to inspect an actual local game map.
