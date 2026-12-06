@@ -1,0 +1,27 @@
+"""Reject accidental commits of reference data before using CI artifacts."""
+import subprocess
+from pathlib import Path
+
+ALLOWED = {
+    ".gitignore", ".github/workflows/ci.yml", "Cargo.toml", "Cargo.lock",
+    "rust-toolchain.toml", "README.md", "docs/parity.md", "docs/trace-v1.md",
+    "src/lib.rs", "src/main.rs", "tests/parity.rs", "tests/fixtures/same.tsv",
+    "tests/fixtures/changed.tsv", "scripts/check_tracked.py",
+    "scripts/check_reference.py", "scripts/test_check_reference.py",
+}
+
+def main():
+    names = {p.decode() for p in subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0") if p}
+    if names - ALLOWED:
+        raise SystemExit("Unapproved tracked paths: " + ", ".join(sorted(names - ALLOWED)))
+    for name in sorted(names):
+        path = Path(name)
+        if path.is_symlink() or path.stat().st_size > 250_000:
+            raise SystemExit(f"Unexpected link or oversized file: {name}")
+        if name.startswith("tests/fixtures/") and not path.read_bytes().startswith(
+            b"strawberry-trace-v1\tsynthetic\t" + b"0" * 64 + b"\t"
+        ):
+            raise SystemExit(f"Fixture is not marked synthetic: {name}")
+
+if __name__ == "__main__":
+    main()
