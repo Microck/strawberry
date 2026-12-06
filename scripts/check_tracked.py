@@ -14,6 +14,7 @@ ALLOWED = {
     "src/terrain.rs", "tests/terrain.rs", "docs/room-terrain.md",
     "src/vertical.rs", "tests/vertical.rs", "docs/vertical-oracle.md",
     "src/locomotion.rs", "tests/locomotion.rs", "docs/locomotion-oracle.md",
+    "src/room_collision.rs", "tests/room_collision.rs", "docs/one-way-terrain.md",
 }
 
 def main():

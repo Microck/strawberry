@@ -20,6 +20,18 @@ pub struct LocomotionTick {
     pub blocked_y: bool,
 }
 
+/// A query for an adjacent pixel. Down and Ground may check one-way platforms;
+/// horizontal and upward queries must ignore them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollisionProbe {
+    Ground,
+    Horizontal,
+    Up,
+    Down,
+    /// Current standing overlap with a one-way platform eligible for assist.
+    OverlappingOneWay,
+}
+
 impl NormalLocomotion {
     /// Resolve Linux 1.4.0.0-style normal motion in X then Y. The caller tests its standing
     /// hitbox at each candidate position. Applies jump boost, but does not
@@ -32,6 +44,19 @@ impl NormalLocomotion {
         dt: f32,
         mut blocked: impl FnMut(i32, i32) -> bool,
     ) -> Option<LocomotionTick> {
+        self.step_with_collision(direction, jump, dt, |probe, x, y| {
+            probe != CollisionProbe::OverlappingOneWay && blocked(x, y)
+        })
+    }
+
+    /// Like `step`, but distinguishes ground and downward one-way queries.
+    pub fn step_with_collision(
+        &mut self,
+        direction: Direction,
+        jump: JumpInput,
+        dt: f32,
+        mut blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+    ) -> Option<LocomotionTick> {
         if dt <= 0.0
             || !dt.is_finite()
             || !self.horizontal_speed.is_finite()
@@ -42,7 +67,9 @@ impl NormalLocomotion {
         let mut next = *self;
         let x = next.horizontal.position();
         let y = next.vertical.axis.position();
-        let grounded = next.vertical.is_grounded(|y| blocked(x, y))?;
+        let grounded = next
+            .vertical
+            .is_grounded(|y| blocked(CollisionProbe::Ground, x, y))?;
         next.horizontal_speed = linux_140_horizontal_speed(
             next.horizontal_speed,
             direction,
@@ -60,15 +87,35 @@ impl NormalLocomotion {
                 Direction::Right => 40.0,
             };
         }
+        if !grounded
+            && next.vertical.speed <= 0.0
+            && blocked(CollisionProbe::OverlappingOneWay, x, y)
+        {
+            // Moving up through an eligible one-way platform adds a small
+            // pre-sweep displacement without changing the actor's velocity.
+            next.vertical
+                .axis
+                .advance_until_blocked(-40.0 * dt, |y| blocked(CollisionProbe::Up, x, y))?;
+        }
+        let y = next.vertical.axis.position();
         let blocked_x = next
             .horizontal
-            .advance_until_blocked(next.horizontal_speed * dt, |x| blocked(x, y))?
+            .advance_until_blocked(next.horizontal_speed * dt, |x| {
+                blocked(CollisionProbe::Horizontal, x, y)
+            })?
             .blocked;
         if blocked_x {
             next.horizontal_speed = 0.0;
         }
         let x = next.horizontal.position();
-        let blocked_y = next.vertical.move_axis(dt, |y| blocked(x, y))?;
+        let vertical_probe = if next.vertical.speed < 0.0 {
+            CollisionProbe::Up
+        } else {
+            CollisionProbe::Down
+        };
+        let blocked_y = next
+            .vertical
+            .move_axis(dt, |y| blocked(vertical_probe, x, y))?;
         *self = next;
         Some(LocomotionTick {
             before_move_grounded: grounded,
