@@ -282,6 +282,7 @@ pub mod atlas;
 pub mod bridge;
 pub mod climb;
 pub mod dialogue;
+pub mod font;
 pub mod locomotion;
 pub mod room_collision;
 pub mod room_run;

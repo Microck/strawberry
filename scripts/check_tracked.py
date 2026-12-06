@@ -21,6 +21,7 @@ ALLOWED = {
     "src/tileset.rs", "tests/tileset.rs", "docs/tileset-format.md",
     "src/climb.rs", "tests/climb.rs", "docs/climb-kinematics.md",
     "src/dialogue.rs", "tests/dialogue.rs", "docs/dialogue-format.md",
+    "src/font.rs", "tests/font.rs",
     "docs/port-progress.svg", "scripts/render_progress.py",
     "src/story.rs", "docs/story-replay.md", "src/bridge.rs",
 }
