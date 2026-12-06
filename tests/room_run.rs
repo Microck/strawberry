@@ -75,9 +75,7 @@ fn held_jump_generates_one_press_and_invalid_checkpoints_fail() {
     assert!(RoomInput::from_code(b'6').is_none());
 }
 
-#[test]
-fn detects_side_exit_with_ready_adjacent_room_before_center_crosses() {
-    use strawberry_parity::room_run::SideExit;
+fn adjacent_map() -> Map<'static> {
     let mut m = map();
     m.root.children[0].children.push(Node {
         name: "level",
@@ -90,6 +88,13 @@ fn detects_side_exit_with_ready_adjacent_room_before_center_crosses() {
         ],
         children: vec![],
     });
+    m
+}
+
+#[test]
+fn detects_side_exit_with_ready_adjacent_room_before_center_crosses() {
+    use strawberry_parity::room_run::SideExit;
+    let m = adjacent_map();
     let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-16, 24)).unwrap();
     let right = RoomInput::from_code(b'2').unwrap();
     for _ in 0..60 {
@@ -97,9 +102,42 @@ fn detects_side_exit_with_ready_adjacent_room_before_center_crosses() {
         if row.side_exit == Some(SideExit::Right) {
             assert!(!row.left_bounds);
             assert!(run.actor.horizontal.position() < 0);
+            assert!(run.enter_side_room(&m, SideExit::Left).is_err());
+            let mut next = run.enter_side_room(&m, SideExit::Right).unwrap();
+            assert_eq!(next.name, "lvl_neighbor");
+            assert_eq!(next.actor.horizontal.position(), 4);
+            assert_eq!(next.actor.horizontal.remainder(), 0.0);
+            assert_eq!(
+                next.actor.horizontal_speed,
+                run.actor.horizontal_speed.round_ties_even()
+            );
+            assert!(next.step(right).is_some());
             assert!(run.step(right).is_none());
             return;
         }
     }
     panic!("expected right exit");
+}
+
+#[test]
+fn side_handoff_does_not_skip_blocked_destination_tiles() {
+    use strawberry_parity::room_run::SideExit;
+    let mut m = adjacent_map();
+    m.root.children[0].children[1].children.push(Node {
+        name: "solids",
+        attributes: vec![("innerText", Value::Text("1000\n1000".into()))],
+        children: vec![],
+    });
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-16, 24)).unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    for _ in 0..60 {
+        if run.step(right).unwrap().side_exit == Some(SideExit::Right) {
+            assert_eq!(
+                run.enter_side_room(&m, SideExit::Right).err().unwrap().0,
+                "side exit landing is obstructed"
+            );
+            return;
+        }
+    }
+    panic!("expected obstructed right exit");
 }

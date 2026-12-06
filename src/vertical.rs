@@ -60,6 +60,12 @@ impl NormalVertical {
         })
     }
 
+    pub(crate) fn finish_side_transition(&mut self, y: i32) {
+        self.axis = PixelAxis::new(y);
+        self.speed = self.speed.round_ties_even();
+        self.grace = 0.0;
+    }
+
     pub(crate) fn is_grounded(self, terrain_at_y: impl FnOnce(i32) -> bool) -> Option<bool> {
         Some(self.speed >= 0.0 && terrain_at_y(self.axis.position().checked_add(1)?))
     }

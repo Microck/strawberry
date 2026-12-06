@@ -18,3 +18,18 @@ command matched the motion through the last update **before** that room
 change. This is a fixed route in one room, not native input handling,
 rendering, transitions, full room coverage, or chapter parity. The
 original maps, controls replay and captured state are kept out of Git.
+
+## Replay across a side exit
+
+`replay-route` accepts the same arguments and adds a room-name column.
+It follows unobstructed horizontal handoffs in the map, resetting
+fractional carries and rounding exit momentum before the next room's
+first normal update. It skips non-player transition time, audiovisual
+effects, and controls during that period. It does not handle vertical
+or obstructed transitions.
+
+Through one prologue right-side handoff, the native Linux original and
+the Rust command matched 279 normal updates, including 19 in the
+adjacent room. The original captured room identities were verified
+in two fresh runs. This does not compare the intervening animation,
+camera easing, other transition directions, or other room pairs.
