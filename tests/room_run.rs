@@ -254,3 +254,27 @@ fn ground_crouch_can_restore_full_height_when_open() {
     run.step(idle).unwrap();
     assert_eq!(run.collider_height(), 11);
 }
+
+#[test]
+fn wall_slide_limits_airborne_downward_motion_until_down_is_held() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+
+    let mut m = map();
+    m.root.children[0].children[0].children[0].attributes[0].1 =
+        Value::Text("0001\n0001\n0001\n1111".into());
+    let mut actor = checkpoint(-12, 24);
+    actor.vertical.speed = 80.0;
+    let mut run = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    run.step(right).unwrap();
+    assert!(run.actor.vertical.speed > 64.999 && run.actor.vertical.speed < 65.0);
+    run.step_with_grip(
+        right,
+        GripInput {
+            held: false,
+            motion: ClimbMotion::Down,
+        },
+    )
+    .unwrap();
+    assert_eq!(run.actor.vertical.speed, 80.0);
+}

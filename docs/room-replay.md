@@ -48,3 +48,8 @@ with grab released. Down also changes the airborne fall-speed limit.
 Grounded crouching uses the shorter collider and ground friction.
 Moving surfaces, jumps from an attached grip, and dash/grab interactions
 remain out of scope.
+
+An airborne press toward a stationary wall can slow the fall, with
+the limit easing as slide time elapses. Down releases that slide
+limit. Moving walls, wall-slide blockers, and wall effects remain
+outside the room preview.

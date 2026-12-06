@@ -52,7 +52,7 @@ impl NormalVertical {
         }
         let mut next = *self;
         let grounded = next.is_grounded(&mut terrain_at_y)?;
-        let jumped = next.update_velocity(input, dt, grounded, false)?;
+        let jumped = next.update_velocity(input, dt, grounded, false, None)?;
         let blocked = next.move_axis(dt, terrain_at_y)?;
         *self = next;
         Some(VerticalTick {
@@ -108,6 +108,7 @@ impl NormalVertical {
         dt: f32,
         grounded: bool,
         fast_fall_held: bool,
+        slide_cap: Option<f32>,
     ) -> Option<bool> {
         if dt <= 0.0 || !dt.is_finite() || !self.speed.is_finite() {
             return None;
@@ -128,10 +129,11 @@ impl NormalVertical {
                 1.0
             };
             let change = 900.0 * scale * dt;
-            self.speed = if self.speed > self.fall_cap {
-                (self.speed - change).max(self.fall_cap)
+            let cap = slide_cap.unwrap_or(self.fall_cap);
+            self.speed = if self.speed > cap {
+                (self.speed - change).max(cap)
             } else {
-                (self.speed + change).min(self.fall_cap)
+                (self.speed + change).min(cap)
             };
         }
         if self.hold > 0.0 {

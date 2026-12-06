@@ -2,7 +2,7 @@
 
 use crate::{
     climb::{AttachedClimb, ClimbContact, ClimbMotion},
-    locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
+    locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion, NormalPosture},
     map::{Map, Node, Value},
     movement::{Direction, PixelAxis},
     room_collision::{coord, RoomCollision},
@@ -92,6 +92,8 @@ struct GripState {
     forced_move: f32,
     forced_direction: Direction,
     crouched: bool,
+    slide_remaining: f32,
+    was_sliding: bool,
 }
 
 impl Default for GripState {
@@ -104,6 +106,8 @@ impl Default for GripState {
             forced_move: 0.0,
             forced_direction: Direction::Neutral,
             crouched: false,
+            slide_remaining: 1.2,
+            was_sliding: false,
         }
     }
 }
@@ -245,8 +249,13 @@ impl RoomRun {
             pressed: input.jump_held && !self.previous_jump_held,
             held: input.jump_held,
         };
+        if grip.was_sliding {
+            grip.slide_remaining = (grip.slide_remaining - REFERENCE_DT).max(0.0);
+            grip.was_sliding = false;
+        }
         if grounded {
             grip.stamina = 110.0;
+            grip.slide_remaining = 1.2;
         }
         let mut tick = LocomotionTick {
             before_move_grounded: grounded,
@@ -352,6 +361,7 @@ impl RoomRun {
                 climbing.axis = actor.vertical.axis;
                 climbing.speed = actor.vertical.speed;
                 grip.current = Some(climbing);
+                grip.slide_remaining = 1.2;
             } else {
                 let down = grip_input.motion == ClimbMotion::Down;
                 if grounded {
@@ -362,6 +372,31 @@ impl RoomRun {
                     }
                 }
                 let posture_collision = |probe, x, y| block_at(probe, x, y, grip.crouched);
+                let toward = if grip.facing > 0 {
+                    Direction::Right
+                } else {
+                    Direction::Left
+                };
+                let slide_cap = if !grounded
+                    && !down
+                    && !grip.crouched
+                    && actor.vertical.speed >= 0.0
+                    && grip.slide_remaining > 0.0
+                    && (direction == toward || (direction == Direction::Neutral && grip_input.held))
+                    && x.checked_add(side * 2).is_some_and(|target| {
+                        i64::from(target) - 4 >= i64::from(bounds.left)
+                            && i64::from(target) + 4 < i64::from(bounds.right)
+                    })
+                    && x.checked_add(side).is_some_and(|target| solid(target, y))
+                {
+                    grip.was_sliding = true;
+                    // The reference Linux runtime keeps the multiply-add intermediate
+                    // wider than the returned scalar at this call site.
+                    let ratio = grip.slide_remaining / 1.2;
+                    Some((160.0 - 140.0 * f64::from(ratio)) as f32)
+                } else {
+                    None
+                };
                 let wall_jump = (jump.pressed
                     && !grip_input.held
                     && !grip.crouched
@@ -396,13 +431,19 @@ impl RoomRun {
                     tick = actor.step_with_posture(
                         direction,
                         jump,
-                        down,
-                        grip.crouched,
+                        NormalPosture {
+                            fast_fall: down,
+                            crouched: grip.crouched,
+                            slide_cap,
+                        },
                         REFERENCE_DT,
                         posture_collision,
                     )?;
                 }
             }
+        }
+        if tick.jumped {
+            grip.slide_remaining = 1.2;
         }
         self.actor = actor;
         self.grip = grip;
