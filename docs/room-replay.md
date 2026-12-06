@@ -44,5 +44,6 @@ and the following extended grip codes:
 - `u`, `h`, `d`: no horizontal direction with up, hold or down.
 
 This covers a stationary room wall and ordinary airborne wall jumps
-with grab released. Moving surfaces, jumps from an attached grip,
-fast-fall, and dash/grab interactions remain out of scope.
+with grab released. Down also changes the airborne fall-speed limit.
+Moving surfaces, jumps from an attached grip, grounded crouching, and
+dash/grab interactions remain out of scope.

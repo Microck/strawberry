@@ -181,3 +181,29 @@ fn normal_airborne_jump_near_a_static_wall_moves_away() {
     assert!(run.actor.horizontal_speed < -125.0);
     assert_eq!(run.actor.vertical.speed, -105.0);
 }
+
+#[test]
+fn airborne_down_raises_then_releases_the_fall_limit() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[4].1 = Value::Int(1000);
+    level.children.clear();
+    let mut actor = checkpoint(-16, 100);
+    actor.vertical.speed = 160.0;
+    let mut run = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let down = GripInput {
+        held: false,
+        motion: ClimbMotion::Down,
+    };
+    run.step_with_grip(idle, down).unwrap();
+    assert!(run.actor.vertical.speed > 165.0 && run.actor.vertical.speed < 165.001);
+    run.step(idle).unwrap();
+    assert_eq!(run.actor.vertical.speed, 160.0);
+    for _ in 0..30 {
+        run.step_with_grip(idle, down).unwrap();
+    }
+    assert_eq!(run.actor.vertical.speed, 240.0);
+}

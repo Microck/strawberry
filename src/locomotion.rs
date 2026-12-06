@@ -55,6 +55,17 @@ impl NormalLocomotion {
         direction: Direction,
         jump: JumpInput,
         dt: f32,
+        blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+    ) -> Option<LocomotionTick> {
+        self.step_with_fall(direction, jump, false, dt, blocked)
+    }
+
+    pub(crate) fn step_with_fall(
+        &mut self,
+        direction: Direction,
+        jump: JumpInput,
+        fast_fall_held: bool,
+        dt: f32,
         mut blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
     ) -> Option<LocomotionTick> {
         if dt <= 0.0
@@ -79,7 +90,9 @@ impl NormalLocomotion {
             },
             dt,
         );
-        let jumped = next.vertical.update_velocity(jump, dt, grounded)?;
+        let jumped = next
+            .vertical
+            .update_velocity(jump, dt, grounded, fast_fall_held)?;
         if jumped {
             next.horizontal_speed += match direction {
                 Direction::Left => -40.0,
