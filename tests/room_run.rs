@@ -407,10 +407,7 @@ fn side_handoff_keeps_buffered_mode_in_the_next_room() {
     assert!(next.step(jump).unwrap().motion.jumped);
 }
 
-#[test]
-fn bridge_plank_remains_solid_until_its_world_timer_releases_it() {
-    use strawberry_parity::{bridge::BridgeEvent, locomotion::CollisionProbe::Ground};
-
+fn bridge_map() -> Map<'static> {
     let mut m = map();
     let level = &mut m.root.children[0].children[0];
     level.attributes = vec![
@@ -447,8 +444,21 @@ fn bridge_plank_remains_solid_until_its_world_timer_releases_it() {
                 ],
                 children: vec![],
             },
+            Node {
+                name: "player",
+                attributes: vec![("x", Value::Byte(6)), ("y", Value::Byte(32))],
+                children: vec![],
+            },
         ],
     }];
+    m
+}
+
+#[test]
+fn bridge_plank_remains_solid_until_its_world_timer_releases_it() {
+    use strawberry_parity::{bridge::BridgeEvent, locomotion::CollisionProbe::Ground};
+
+    let m = bridge_map();
     let mut run = RoomRun::load(&m, "lvl_test", checkpoint(112, 32)).unwrap();
     let dt = strawberry_parity::room_run::REFERENCE_DT;
     assert!(run
@@ -469,4 +479,91 @@ fn bridge_plank_remains_solid_until_its_world_timer_releases_it() {
     assert!(!run.collision.blocks_standing(Ground, 6, 33));
     assert!(run.collision.blocks_standing(Ground, 6, 57));
     assert!(run.collision.blocks_standing(Ground, 180, 33));
+}
+
+#[test]
+fn fall_waits_for_the_collider_and_reloads_before_returning_control() {
+    use strawberry_parity::{
+        locomotion::CollisionProbe::Ground,
+        room_run::{GripInput, LifecycleEvent, REFERENCE_DT},
+    };
+
+    let m = bridge_map();
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(112, 32)).unwrap();
+    run.enable_fall_lifecycle(&m);
+    run.enable_bridge_collapse().unwrap();
+    run.advance_bridge_world(true, REFERENCE_DT, |_, _| 0.1);
+    for _ in 0..5 {
+        run.advance_bridge_world(false, REFERENCE_DT, |_, _| unreachable!());
+    }
+    assert!(!run.collision.blocks_standing(Ground, 6, 33));
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let grip = GripInput::default();
+    // At feet y=95, the standing collider top is exactly bottom+4.
+    run.actor = checkpoint(220, 95);
+    assert_eq!(
+        run.step_with_lifecycle(&m, idle, grip).unwrap().1,
+        LifecycleEvent::Active
+    );
+    run.actor.vertical.speed = 160.0;
+    assert_eq!(
+        run.step_with_lifecycle(&m, idle, grip).unwrap().1,
+        LifecycleEvent::Died
+    );
+    assert_eq!(run.actor.vertical.speed, 0.0);
+    for _ in 0..66 {
+        assert_eq!(
+            run.step_with_lifecycle(&m, right, grip).unwrap().1,
+            LifecycleEvent::Absent
+        );
+    }
+    assert_eq!(
+        run.step_with_lifecycle(&m, right, grip).unwrap().1,
+        LifecycleEvent::Spawned
+    );
+    assert!(run.collision.blocks_standing(Ground, 6, 33));
+    for _ in 0..35 {
+        assert_eq!(
+            run.step_with_lifecycle(&m, right, grip).unwrap().1,
+            LifecycleEvent::Recovering
+        );
+        assert_eq!(run.actor, checkpoint(6, 32));
+    }
+    assert_eq!(
+        run.step_with_lifecycle(&m, right, grip).unwrap().1,
+        LifecycleEvent::ControlsReady
+    );
+    assert_eq!(run.actor, checkpoint(6, 32));
+    assert_eq!(
+        run.step_with_lifecycle(&m, right, grip).unwrap().1,
+        LifecycleEvent::Active
+    );
+    assert!(run.actor.horizontal_speed > 0.0);
+}
+
+#[test]
+fn a_room_with_multiple_spawn_markers_keeps_the_existing_bounds_stop() {
+    use strawberry_parity::room_run::{GripInput, LifecycleEvent};
+    let mut m = bridge_map();
+    m.root.children[0].children[0].children[0]
+        .children
+        .push(Node {
+            name: "player",
+            attributes: vec![("x", Value::Byte(8)), ("y", Value::Byte(32))],
+            children: vec![],
+        });
+    let mut actor = checkpoint(220, 79);
+    actor.vertical.speed = 160.0;
+    let mut run = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    run.enable_fall_lifecycle(&m);
+    let (row, phase) = run
+        .step_with_lifecycle(
+            &m,
+            RoomInput::from_code(b'0').unwrap(),
+            GripInput::default(),
+        )
+        .unwrap();
+    assert!(row.left_bounds);
+    assert_eq!(phase, LifecycleEvent::Active);
 }

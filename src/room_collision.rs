@@ -185,6 +185,10 @@ impl RoomCollision {
         self.one_way_spans().count()
     }
 
+    pub(crate) fn has_bridge(&self) -> bool {
+        !self.bridges.is_empty()
+    }
+
     /// Test the candidate position of the normal standing collider.
     /// Coordinates are room-local. For Ground/Down, the previous Y must be
     /// exactly one pixel above the candidate. A one-way platform stops the
