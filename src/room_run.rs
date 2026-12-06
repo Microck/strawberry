@@ -13,7 +13,7 @@ use crate::{
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
     terrain::TerrainError,
     vertical::{JumpInput, NormalVertical},
-    zip_mover::{ZipMotor, ZipTrack},
+    zip_mover::{ZipLift, ZipMotor, ZipTrack},
 };
 
 pub const REFERENCE_DT: f32 = 0.0166667;
@@ -216,6 +216,7 @@ pub struct RoomRun {
     automatic_jump: bool,
     floor_springs: Option<Vec<FloorSpring>>,
     zip_movers: Option<Vec<ZipMotor>>,
+    zip_lift: ZipLift,
     story_active: bool,
     story_walk: Option<ScriptedWalk>,
     story_next_move: u8,
@@ -348,6 +349,7 @@ impl RoomRun {
             automatic_jump: false,
             floor_springs: None,
             zip_movers: None,
+            zip_lift: ZipLift::default(),
             story_active: false,
             story_walk: None,
             story_next_move: 0,
@@ -641,6 +643,7 @@ impl RoomRun {
             .collect();
         self.collision.zip_solids = motors.iter().map(|m| Some(m.solid())).collect();
         self.zip_movers = Some(motors);
+        self.zip_lift = ZipLift::default();
         Ok(())
     }
 
@@ -818,6 +821,7 @@ impl RoomRun {
         let event = match self.recovery {
             Recovery::Active => {
                 let handing_off = self.up_handoff.is_some();
+                self.zip_lift.age();
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
                 if !handing_off
@@ -945,6 +949,7 @@ impl RoomRun {
             return Ok(false);
         };
         let crouched = self.grip.crouched;
+        let origin = [self.bounds.left, self.bounds.top];
         let mut carried = false;
         for (i, motor) in motors.iter_mut().enumerate() {
             let from = motor.solid();
@@ -962,6 +967,7 @@ impl RoomRun {
                 .checked_sub(self.bounds.top)
                 .ok_or(BAD)?;
             let rider = self.actor.vertical.speed >= 0.0 && from.supports(x, y);
+            let before = motor.world_position(origin);
             // The motor arms after the player's landing settles, not
             // while a downward step merely reaches the top plane.
             motor.step(rider && self.actor.vertical.speed == 0.0);
@@ -988,6 +994,8 @@ impl RoomRun {
                 })
                 .ok_or(BAD)?;
                 self.actor = actor;
+                self.zip_lift
+                    .renew(before, motor.world_position(origin), to.top != from.top);
                 carried = true;
             }
             self.collision.zip_solids[i] = Some(to);
@@ -1408,6 +1416,7 @@ impl RoomRun {
                             fast_fall: down,
                             crouched: grip.crouched,
                             slide_cap,
+                            jump_lift: self.zip_lift.boost(),
                         },
                         dt,
                         posture_collision,

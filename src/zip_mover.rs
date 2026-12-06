@@ -86,6 +86,19 @@ impl ZipMotor {
         self.position
     }
 
+    pub(crate) fn world_position(self, origin: [i32; 2]) -> [f32; 2] {
+        let shifted =
+            |p: [i32; 2]| std::array::from_fn(|i| (i64::from(p[i]) + i64::from(origin[i])) as f32);
+        let start = shifted(self.track.start);
+        let end = shifted(self.track.end);
+        match self.leg {
+            Leg::Outward(t) => interpolate(start, end, t),
+            Leg::Returning(t) => interpolate(end, start, t),
+            Leg::FarHold(_) => end,
+            _ => start,
+        }
+    }
+
     pub(crate) fn solid(self) -> ZipSolid {
         let [left, top] = self.position.map(|v| v.round_ties_even() as i32);
         ZipSolid {
@@ -121,17 +134,57 @@ impl ZipMotor {
         } else {
             (self.track.start, self.track.end)
         };
-        let fraction = 1.0 - (progress * std::f32::consts::FRAC_PI_2).cos();
         self.position = if progress == 1.0 {
             to.map(|v| v as f32)
         } else {
-            std::array::from_fn(|i| from[i] as f32 + (to[i] as f32 - from[i] as f32) * fraction)
+            interpolate(from.map(|v| v as f32), to.map(|v| v as f32), progress)
         };
         match (returning, progress == 1.0) {
             (false, false) => Leg::Outward(progress),
             (false, true) => Leg::FarHold(FAR_HOLD),
             (true, false) => Leg::Returning(progress),
             (true, true) => Leg::HomeHold(HOME_HOLD),
+        }
+    }
+}
+
+fn interpolate(from: [f32; 2], to: [f32; 2], progress: f32) -> [f32; 2] {
+    let fraction = 1.0 - (progress * std::f32::consts::FRAC_PI_2).cos();
+    std::array::from_fn(|i| from[i] + (to[i] - from[i]) * fraction)
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ZipLift {
+    speed: [f32; 2],
+    age_left: f32,
+}
+
+impl ZipLift {
+    pub fn renew(&mut self, before: [f32; 2], after: [f32; 2], moved_vertically: bool) {
+        let dx = (after[0] - before[0]) / REFERENCE_DT;
+        let dy = if moved_vertically {
+            (after[1] - before[1]) / REFERENCE_DT
+        } else {
+            0.0
+        };
+        if dx != 0.0 || dy != 0.0 {
+            self.speed = [dx, dy];
+            self.age_left = 0.16;
+        }
+    }
+
+    pub fn age(&mut self) {
+        self.age_left = (self.age_left - REFERENCE_DT).max(0.0);
+    }
+
+    pub fn boost(self) -> [f32; 2] {
+        if self.age_left > 0.0 {
+            [
+                self.speed[0].clamp(-250.0, 250.0),
+                self.speed[1].clamp(-130.0, 0.0),
+            ]
+        } else {
+            [0.0, 0.0]
         }
     }
 }
@@ -153,5 +206,29 @@ impl ZipSolid {
         feet == self.top
             && i64::from(x) - 4 < i64::from(self.right)
             && i64::from(x) + 4 > i64::from(self.left)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ZipLift;
+
+    #[test]
+    fn jump_lift_caps_components_and_expires_after_nine_following_ticks() {
+        let mut lift = ZipLift::default();
+        assert_eq!(lift.boost(), [0.0, 0.0]);
+        lift.renew([0.0, 0.0], [8.0, -4.0], true);
+        for _ in 0..9 {
+            lift.age();
+            assert_eq!(lift.boost(), [250.0, -130.0]);
+        }
+        lift.renew([8.0, -4.0], [8.0, -4.0], true);
+        lift.age();
+        assert_eq!(lift.boost(), [0.0, 0.0]);
+
+        lift.renew([4.0, 0.0], [-4.0, 4.0], true);
+        assert_eq!(lift.boost(), [-250.0, 0.0]);
+        lift.renew([0.0, 0.0], [8.0, -4.0], false);
+        assert_eq!(lift.boost(), [250.0, 0.0]);
     }
 }

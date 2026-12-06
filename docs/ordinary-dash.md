@@ -89,3 +89,19 @@ displacement. The two native neutral-input profiles above matched all 726
 player position and velocity samples from the first falling tick through
 the trip and next departure. Side pushes, crushing, lift boosts, attached
 riders, and audiovisual effects are not covered by this check.
+
+### Jumping off a mover
+
+An ordinary jump can inherit recent zip mover motion. Horizontal inheritance
+is capped in either direction, and downward motion does not lower the jump.
+The most recent nonzero carry expires after a short grace period.
+
+Four native CelesteTAS runs checked jumps during outward and return travel,
+before the first departure, and after the platform had paused at the far
+end. The Rust preview matched all 267 player position and velocity samples
+from the first falling tick through the first 12 updates of each jump.
+This does not cover wall jumps or other launches from moving solids.
+
+The Linux City preview route now reaches the fifth room from the authored
+arrival, using the zip mover in room four before crossing the upper seam.
+This is a played preview route, not a matching original-game replay.

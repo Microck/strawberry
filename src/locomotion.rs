@@ -37,6 +37,7 @@ pub(crate) struct NormalPosture {
     pub(crate) fast_fall: bool,
     pub(crate) crouched: bool,
     pub(crate) slide_cap: Option<f32>,
+    pub(crate) jump_lift: [f32; 2],
 }
 
 impl NormalLocomotion {
@@ -119,6 +120,13 @@ impl NormalLocomotion {
                 Direction::Neutral => 0.0,
                 Direction::Right => 40.0,
             };
+            if posture.jump_lift[0] != 0.0 {
+                next.horizontal_speed += posture.jump_lift[0];
+            }
+            if posture.jump_lift[1] != 0.0 {
+                next.vertical
+                    .start_held_rise(next.vertical.speed + posture.jump_lift[1]);
+            }
         }
         if !grounded
             && next.vertical.speed <= 0.0
