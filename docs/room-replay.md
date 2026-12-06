@@ -33,3 +33,15 @@ the Rust command matched 279 normal updates, including 19 in the
 adjacent room. The original captured room identities were verified
 in two fresh runs. This does not compare the intervening animation,
 camera easing, other transition directions, or other room pairs.
+
+`replay-climb` uses the same arguments and room-following output as
+`replay-route`, adding `attached` and `stamina-bits` columns.
+It accepts ordinary input codes `0`–`5` (which release the grip)
+and the following extended grip codes:
+
+- `6`, `7`, `8`: face right with up, hold or down.
+- `U`, `H`, `D`: face left with up, hold or down.
+- `u`, `h`, `d`: no horizontal direction with up, hold or down.
+
+This covers a stationary room wall, not moving surfaces, wall jumps
+or dash/grab interactions.

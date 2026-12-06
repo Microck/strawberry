@@ -22,16 +22,19 @@ const ROOM_USAGE: &str = "usage: strawberry-parity replay-room <map.bin> <room> 
 fn replay_room(
     args: impl Iterator<Item = std::ffi::OsString>,
     follow: bool,
+    with_grip: bool,
 ) -> Result<ExitCode, String> {
     use strawberry_parity::{
         locomotion::NormalLocomotion,
         movement::PixelAxis,
-        room_run::{RoomInput, RoomRun, SideExit},
+        room_run::{GripInput, RoomInput, RoomRun, SideExit},
         vertical::NormalVertical,
     };
     let args: Vec<_> = args.take(8).collect();
     if args.len() != 7 {
-        return Err(if follow {
+        return Err(if with_grip {
+            ROOM_USAGE.replace("replay-room", "replay-climb")
+        } else if follow {
             ROOM_USAGE.replace("replay-room", "replay-route")
         } else {
             ROOM_USAGE.to_string()
@@ -85,16 +88,25 @@ fn replay_room(
         .copied()
         .enumerate()
         .map(|(i, b)| {
-            RoomInput::from_code(b).ok_or_else(|| format!("invalid input at tick {}", i + 1))
+            let step = if with_grip {
+                GripInput::replay(b)
+            } else {
+                RoomInput::from_code(b).map(|input| (input, GripInput::default()))
+            };
+            step.ok_or_else(|| format!("invalid input at tick {}", i + 1))
         })
         .collect::<Result<_, _>>()?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     let write_error = |e: io::Error| format!("writing replay: {e}");
-    writeln!(out,"tick\tx\ty\tvx-bits\tvy-bits\tcarry-x-bits\tcarry-y-bits\tblocked-x\tblocked-y\tgrounded\texit")
-        .map_err(write_error)?;
-    for (i, input) in inputs.into_iter().enumerate() {
+    let mut columns = "tick\tx\ty\tvx-bits\tvy-bits\tcarry-x-bits\tcarry-y-bits\tblocked-x\tblocked-y\tgrounded\texit".to_string();
+    if with_grip {
+        columns.insert_str(0, "room\t");
+        columns.push_str("\tattached\tstamina-bits");
+    }
+    writeln!(out, "{columns}").map_err(write_error)?;
+    for (i, (input, grip)) in inputs.into_iter().enumerate() {
         let row = room
-            .step(input)
+            .step_with_grip(input, grip)
             .ok_or_else(|| format!("invalid motion at tick {}", i + 1))?;
         let a = room.actor;
         let exit = match (row.side_exit, row.left_bounds) {
@@ -106,7 +118,7 @@ fn replay_room(
         if follow {
             write!(out, "{}\t", room.name.escape_default()).map_err(write_error)?;
         }
-        writeln!(
+        write!(
             out,
             "{}\t{}\t{}\t{:08x}\t{:08x}\t{:08x}\t{:08x}\t{}\t{}\t{}\t{}",
             i + 1,
@@ -122,6 +134,16 @@ fn replay_room(
             exit
         )
         .map_err(write_error)?;
+        if with_grip {
+            write!(
+                out,
+                "\t{}\t{:08x}",
+                u8::from(room.attached()),
+                room.stamina().to_bits()
+            )
+            .map_err(write_error)?;
+        }
+        writeln!(out).map_err(write_error)?;
         if let Some(side) = row.side_exit.filter(|_| follow) {
             room = room
                 .enter_side_room(&map, side)
@@ -217,6 +239,7 @@ fn run() -> Result<ExitCode, String> {
             println!("Usage: strawberry-parity compare <reference.tsv> <candidate.tsv>\n       strawberry-parity map-info <map.bin>");
             println!("{ROOM_USAGE}");
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-route"));
+            println!("{}", ROOM_USAGE.replace("replay-room", "replay-climb"));
             #[cfg(all(feature = "sdl2", target_os = "linux"))]
             {
                 println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>]");
@@ -224,8 +247,9 @@ fn run() -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        Some("replay-room") => return replay_room(args, false),
-        Some("replay-route") => return replay_room(args, true),
+        Some("replay-room") => return replay_room(args, false, false),
+        Some("replay-route") => return replay_room(args, true, false),
+        Some("replay-climb") => return replay_room(args, true, true),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-room") => return play_room(args, false),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]

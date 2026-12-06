@@ -141,3 +141,27 @@ fn side_handoff_does_not_skip_blocked_destination_tiles() {
     }
     panic!("expected obstructed right exit");
 }
+
+#[test]
+fn grip_enters_stationary_wall_climbs_and_releases() {
+    use strawberry_parity::room_run::GripInput;
+
+    let mut m = map();
+    m.root.children[0].children[0].children[0].attributes[0].1 =
+        Value::Text("0001\n0001\n0001\n1111".into());
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-13, 32)).unwrap();
+    let (right, up_grab) = GripInput::replay(b'6').unwrap();
+    run.step_with_grip(right, up_grab).unwrap();
+    assert!(run.attached());
+    assert_eq!(run.actor.horizontal.position(), -12);
+    for _ in 0..10 {
+        run.step_with_grip(right, up_grab).unwrap();
+    }
+    assert!(run.attached());
+    assert!(run.stamina() < 110.0);
+    assert!(run.actor.vertical.axis.position() < 32);
+    let stopped_y = run.actor.vertical.axis.position();
+    run.step(RoomInput::from_code(b'0').unwrap()).unwrap();
+    assert!(!run.attached());
+    assert!(run.actor.vertical.axis.position() <= stopped_y);
+}

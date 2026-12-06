@@ -11,8 +11,9 @@ use std::{
 
 use strawberry_parity::{
     atlas::{Atlas, Sprite, Texture},
+    climb::ClimbMotion,
     movement::Direction,
-    room_run::{RoomInput, RoomRun, SideExit},
+    room_run::{GripInput, RoomInput, RoomRun, SideExit},
     terrain::RoomTiles,
 };
 
@@ -44,6 +45,10 @@ const SCAN_ESCAPE: i32 = 41;
 const SCAN_SPACE: i32 = 44;
 const SCAN_RIGHT: i32 = 79;
 const SCAN_LEFT: i32 = 80;
+const SCAN_DOWN: i32 = 81;
+const SCAN_UP: i32 = 82;
+const SCAN_LEFT_SHIFT: i32 = 225;
+const SCAN_RIGHT_SHIFT: i32 = 229;
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
 #[repr(C)]
@@ -453,6 +458,10 @@ struct Keys {
     left: bool,
     right: bool,
     jump: bool,
+    up: bool,
+    down: bool,
+    left_shift: bool,
+    right_shift: bool,
 }
 
 impl Keys {
@@ -467,6 +476,16 @@ impl Keys {
             jump_held: self.jump,
         }
     }
+    fn grip(&self) -> GripInput {
+        GripInput {
+            held: self.left_shift || self.right_shift,
+            motion: match (self.up, self.down) {
+                (true, false) => ClimbMotion::Up,
+                (false, true) => ClimbMotion::Down,
+                _ => ClimbMotion::Hold,
+            },
+        }
+    }
 }
 
 pub fn play(
@@ -478,7 +497,7 @@ pub fn play(
 ) -> Result<(), String> {
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
-    let title = c"Strawberry debug | Arrows, Space, R reset, Esc quit";
+    let title = c"Strawberry debug | Arrows, Space, Shift grab, R reset, Esc quit";
     let window = Window(
         NonNull::new(unsafe {
             SDL_CreateWindow(
@@ -539,6 +558,10 @@ pub fn play(
                         SCAN_LEFT => keys.left = held,
                         SCAN_RIGHT => keys.right = held,
                         SCAN_SPACE => keys.jump = held,
+                        SCAN_UP => keys.up = held,
+                        SCAN_DOWN => keys.down = held,
+                        SCAN_LEFT_SHIFT => keys.left_shift = held,
+                        SCAN_RIGHT_SHIFT => keys.right_shift = held,
                         SCAN_R if held && bytes[13] == 0 => {
                             room = load()?;
                             terrain = picture(&room)?;
@@ -557,7 +580,9 @@ pub fn play(
         if now >= next {
             if !ended {
                 let input = keys.input();
-                let row = room.step(input).ok_or("invalid room motion")?;
+                let row = room
+                    .step_with_grip(input, keys.grip())
+                    .ok_or("invalid room motion")?;
                 animation.update(
                     input.direction,
                     row.motion.before_move_grounded && !row.motion.jumped,

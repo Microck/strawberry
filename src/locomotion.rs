@@ -97,6 +97,22 @@ impl NormalLocomotion {
                 .axis
                 .advance_until_blocked(-40.0 * dt, |y| blocked(CollisionProbe::Up, x, y))?;
         }
+        let (blocked_x, blocked_y) = next.integrate_velocity(dt, &mut blocked)?;
+        *self = next;
+        Some(LocomotionTick {
+            before_move_grounded: grounded,
+            jumped,
+            blocked_x,
+            blocked_y,
+        })
+    }
+
+    pub(crate) fn integrate_velocity(
+        &mut self,
+        dt: f32,
+        mut blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+    ) -> Option<(bool, bool)> {
+        let mut next = *self;
         let y = next.vertical.axis.position();
         let blocked_x = next
             .horizontal
@@ -117,11 +133,6 @@ impl NormalLocomotion {
             .vertical
             .move_axis(dt, |y| blocked(vertical_probe, x, y))?;
         *self = next;
-        Some(LocomotionTick {
-            before_move_grounded: grounded,
-            jumped,
-            blocked_x,
-            blocked_y,
-        })
+        Some((blocked_x, blocked_y))
     }
 }
