@@ -106,6 +106,31 @@ impl OrdinaryDash {
         aim: DashAim,
         blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
     ) -> Option<DashTick> {
+        self.advance(actor, aim, blocked, true)
+    }
+
+    /// The room preview can keep a horizontally obstructed burst alive when
+    /// it knows the contact came from static tiles rather than an entity.
+    pub(crate) fn step_with_room_contact(
+        &mut self,
+        actor: &mut NormalLocomotion,
+        aim: DashAim,
+        blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+    ) -> Option<DashTick> {
+        self.advance(actor, aim, blocked, false)
+    }
+
+    pub(crate) fn has_remaining_ticks(&self) -> bool {
+        self.age < 14
+    }
+
+    fn advance(
+        &mut self,
+        actor: &mut NormalLocomotion,
+        aim: DashAim,
+        blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+        end_on_contact: bool,
+    ) -> Option<DashTick> {
         let mut next = *self;
         let mut candidate = *actor;
         next.age += 1;
@@ -127,7 +152,9 @@ impl OrdinaryDash {
                 };
                 let (horizontal, vertical) = candidate.integrate_velocity(REFERENCE_DT, blocked)?;
                 if horizontal || vertical {
-                    next.age = 14;
+                    if end_on_contact {
+                        next.age = 14;
+                    }
                     DashTick::Contact {
                         horizontal,
                         vertical,

@@ -1,6 +1,9 @@
 //! Runtime for one authored room, with explicit checkpoints and exit boundaries.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::{
     bridge::BridgeEvent,
@@ -1335,7 +1338,8 @@ impl RoomRun {
         };
         if let Some(mut dash) = control.active {
             let bursting = dash.next_is_burst();
-            let phase = dash.step(
+            let tile_contact = Cell::new(false);
+            let phase = dash.step_with_room_contact(
                 &mut actor,
                 DashAim {
                     horizontal: input.direction,
@@ -1345,7 +1349,17 @@ impl RoomRun {
                         ClimbMotion::Down => VerticalAim::Down,
                     },
                 },
-                blocked,
+                |probe, x, y| {
+                    let hit = blocked(probe, x, y);
+                    if hit && probe == CollisionProbe::Horizontal {
+                        tile_contact.set(
+                            x.checked_sub(bounds.left)
+                                .zip(y.checked_sub(bounds.top))
+                                .is_some_and(|(x, y)| collision.tile_blocks_standing(x, y)),
+                        );
+                    }
+                    hit
+                },
             )?;
             if !matches!(phase, DashTick::Freeze(_)) {
                 control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
@@ -1383,13 +1397,22 @@ impl RoomRun {
                     }
                 }
             }
-            if phase == DashTick::Exit {
+            let tile_side = tile_contact.get()
+                && matches!(
+                    phase,
+                    DashTick::Contact {
+                        horizontal: true,
+                        vertical: false
+                    }
+                );
+            if phase == DashTick::Exit || tile_side && !dash.has_remaining_ticks() {
                 // A free dash leaves automatic jump enabled until landing or
                 // another launch. Near the apex the normal gravity step still
                 // treats Jump as held, even if the player released the button.
                 self.automatic_jump = true;
             }
             control.active = match phase {
+                DashTick::Contact { .. } if tile_side && dash.has_remaining_ticks() => Some(dash),
                 DashTick::Contact { .. } | DashTick::Exit => None,
                 _ => Some(dash),
             };
