@@ -20,6 +20,7 @@ ALLOWED = {
     "src/sdl_terrain.rs", "src/sdl_frontend.rs", "docs/debug-viewport.md",
     "src/tileset.rs", "tests/tileset.rs", "docs/tileset-format.md",
     "src/climb.rs", "tests/climb.rs", "docs/climb-kinematics.md",
+    "src/dialogue.rs", "tests/dialogue.rs", "docs/dialogue-format.md",
 }
 
 def main():
