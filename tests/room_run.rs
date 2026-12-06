@@ -378,3 +378,31 @@ fn buffered_jump_expires_while_held_without_eligibility() {
     }
     assert!(landed);
 }
+
+#[test]
+fn side_handoff_keeps_buffered_mode_in_the_next_room() {
+    use strawberry_parity::room_run::SideExit;
+
+    let mut m = adjacent_map();
+    m.root.children[0].children[1].children.push(Node {
+        name: "solids",
+        attributes: vec![("innerText", Value::Text("0000\n0000\n1111".into()))],
+        children: vec![],
+    });
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-16, 24)).unwrap();
+    run.enable_buffered_jump();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let mut next = (0..60)
+        .find_map(|_| {
+            (run.step(right).unwrap().side_exit == Some(SideExit::Right))
+                .then(|| run.enter_side_room(&m, SideExit::Right).unwrap())
+        })
+        .expect("expected right exit");
+
+    // Set up an airborne press just above the destination floor.
+    next.actor.vertical = NormalVertical::new(PixelAxis::new(23), 80.0);
+    let jump = RoomInput::from_code(b'1').unwrap();
+    assert!(!next.step(jump).unwrap().motion.jumped);
+    assert_eq!(next.actor.vertical.axis.position(), 24);
+    assert!(next.step(jump).unwrap().motion.jumped);
+}

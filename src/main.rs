@@ -264,7 +264,11 @@ fn play_room(
                 .ok_or("room artwork not found")?;
             strawberry_parity::terrain::RoomTiles::background(level).map_err(|e| e.to_string())
         },
-        || RoomRun::load(&map, room, actor).map_err(|e| e.to_string()),
+        || {
+            let mut viewport = RoomRun::load(&map, room, actor).map_err(|e| e.to_string())?;
+            viewport.enable_buffered_jump();
+            Ok(viewport)
+        },
         |room, side| {
             if follow {
                 room.enter_side_room(&map, side)
