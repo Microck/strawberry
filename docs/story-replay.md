@@ -28,5 +28,6 @@ textbox renderer or independently reproduced cue timing.
 Two further native runs walked into the fourth prologue room after
 the scene. Independent Rust replays matched 2,531 and 2,535 updates,
 respectively, from the checkpoint through the third right-side handoff.
-They diverge at the bridge, where the original is grounded and the
-Rust runner does not yet have the bridge's collision surface.
+With the intact bridge spans loaded, all 2,628 and 2,632 updates
+in the two recorded route segments match. Neither segment validates
+the falling planks, death, respawn, or the end of the prologue.

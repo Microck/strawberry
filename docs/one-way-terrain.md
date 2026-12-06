@@ -17,3 +17,12 @@ axis contacts. The original's contact was a one-way platform; leaving
 out the upward assist created 18 differing rows. This tests that seeded
 scenario, not a naturally played room or a room transition. No original
 game data or captured trajectory is committed.
+
+## Intact bridge preview
+
+The room loader also reconstructs the bridge's one-way plank spans,
+including its wider posts and the gap specified by two map nodes.
+Native Linux captures matched all 85 spans at entry and respawn in
+two separate runs. All 27 original maps still load room collision
+for their 824 room records. This is a geometry check, not a test of
+the original bridge collapse, visual variants, or full-room play.
