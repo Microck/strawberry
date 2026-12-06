@@ -208,7 +208,41 @@ fn room_bounds(room: &Node<'_>) -> Result<Bounds, TerrainError> {
     })
 }
 
+fn authored_spawn(room: &Node<'_>, bounds: Bounds) -> Option<[i32; 2]> {
+    let mut spawns = room
+        .children
+        .iter()
+        .filter(|n| n.name == "entities")
+        .flat_map(|n| &n.children)
+        .filter(|n| n.name == "player");
+    let spawn = spawns.next()?;
+    if spawns.next().is_some() {
+        return None;
+    }
+    let x = bounds.left.checked_add(coord(spawn, "x")?)?;
+    let y = bounds.top.checked_add(coord(spawn, "y")?)?;
+    bounds.contains(x, y).then_some([x, y])
+}
+
 impl RoomRun {
+    /// Resolve a room's only authored player spawn in world coordinates.
+    /// A room with multiple, missing, or invalid spawns needs an explicit start.
+    pub fn single_spawn(map: &Map<'_>, name: &str) -> Result<[i32; 2], TerrainError> {
+        let mut rooms = map
+            .root
+            .children
+            .iter()
+            .filter(|n| n.name == "levels")
+            .flat_map(|n| &n.children)
+            .filter(|n| n.name == "level" && room_name(n) == Ok(name));
+        let room = rooms.next().ok_or(TerrainError("room not found"))?;
+        if rooms.next().is_some() {
+            return Err(TerrainError("ambiguous room name"));
+        }
+        authored_spawn(room, room_bounds(room)?)
+            .ok_or(TerrainError("room needs one valid player spawn"))
+    }
+
     pub fn load(map: &Map<'_>, name: &str, actor: NormalLocomotion) -> Result<Self, TerrainError> {
         let levels = map
             .root
@@ -477,29 +511,8 @@ impl RoomRun {
         {
             return;
         }
-        let mut spawns = level
-            .children
-            .iter()
-            .filter(|n| n.name == "entities")
-            .flat_map(|n| &n.children)
-            .filter(|n| n.name == "player");
-        let Some(spawn) = spawns.next() else {
-            return;
-        };
-        if spawns.next().is_some() {
-            return;
-        }
-        let Some(x) = coord(spawn, "x").and_then(|v| self.bounds.left.checked_add(v)) else {
-            return;
-        };
-        let Some(y) = coord(spawn, "y").and_then(|v| self.bounds.top.checked_add(v)) else {
-            return;
-        };
-        if self.bounds.contains(x, y) {
-            self.fall_checkpoint = Some(FallCheckpoint {
-                spawn: [x, y],
-                maximum_top,
-            });
+        if let Some(spawn) = authored_spawn(level, self.bounds) {
+            self.fall_checkpoint = Some(FallCheckpoint { spawn, maximum_top });
         }
     }
 

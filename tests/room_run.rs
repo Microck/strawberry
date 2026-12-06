@@ -567,3 +567,27 @@ fn a_room_with_multiple_spawn_markers_keeps_the_existing_bounds_stop() {
     assert!(row.left_bounds);
     assert_eq!(phase, LifecycleEvent::Active);
 }
+
+#[test]
+fn single_spawn_requires_one_valid_world_position() {
+    let mut m = map();
+    assert!(RoomRun::single_spawn(&m, "lvl_test").is_err());
+    let spawn = || Node {
+        name: "player",
+        attributes: vec![("x", Value::Byte(12)), ("y", Value::Byte(16))],
+        children: vec![],
+    };
+    m.root.children[0].children[0].children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![spawn()],
+    });
+    assert_eq!(RoomRun::single_spawn(&m, "lvl_test").unwrap(), [-20, 24]);
+    let entities = &mut m.root.children[0].children[0].children[1].children;
+    entities.push(spawn());
+    assert!(RoomRun::single_spawn(&m, "lvl_test").is_err());
+    let entities = &mut m.root.children[0].children[0].children[1].children;
+    entities.pop();
+    entities[0].attributes[0].1 = Value::Byte(32);
+    assert!(RoomRun::single_spawn(&m, "lvl_test").is_err());
+}

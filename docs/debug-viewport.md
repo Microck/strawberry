@@ -3,7 +3,22 @@
 Build with `cargo build --locked --offline --features sdl2` on Linux
 with the SDL2 runtime installed. On Debian/Ubuntu the runtime library
 is provided by `libsdl2-2.0-0`. The normal build remains independent of
-SDL. Open a room from your own local game copy using:
+SDL. To start the prologue preview at the authored arrival-room spawn:
+
+`strawberry-parity play-prologue-preview <content-dir>`
+
+Point it at your local game's `Content` directory. This uses the local
+player and terrain graphics, enables the English encounter, and follows
+room exits. It starts at the spawn, not the original menu or arrival
+cinematic. It stops at the prologue exit without loading chapter one.
+
+A private SDL keyboard-queue run used this launcher from the authored
+spawn, crossed all four room handoffs, confirmed all 12 English pages,
+crossed the collapsing bridge, completed the dash lesson, and reached
+the preview exit. Reset restarted the launcher and Escape closed it.
+This checks the playable preview, not original prologue parity.
+
+Open a room from your own local game copy using:
 
 `strawberry-parity play-room <map.bin> <room> <x> <y>`
 
