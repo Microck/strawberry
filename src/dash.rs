@@ -1,0 +1,131 @@
+//! Fixed-step ordinary dash motion. Inventory and state entry belong to the caller.
+
+use crate::{
+    locomotion::{CollisionProbe, NormalLocomotion},
+    movement::Direction,
+    room_run::REFERENCE_DT,
+};
+
+/// Digital aim sampled when the burst launches, not when the button was pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerticalAim {
+    Up,
+    Neutral,
+    Down,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DashAim {
+    pub horizontal: Direction,
+    pub vertical: VerticalAim,
+}
+
+impl DashAim {
+    fn unit(self, facing: Direction) -> [f32; 2] {
+        let horizontal =
+            if self.horizontal == Direction::Neutral && self.vertical == VerticalAim::Neutral {
+                if facing == Direction::Left {
+                    Direction::Left
+                } else {
+                    Direction::Right
+                }
+            } else {
+                self.horizontal
+            };
+        let x = match horizontal {
+            Direction::Left => -1.0,
+            Direction::Neutral => 0.0,
+            Direction::Right => 1.0,
+        };
+        let y = match self.vertical {
+            VerticalAim::Up => -1.0,
+            VerticalAim::Neutral => 0.0,
+            VerticalAim::Down => 1.0,
+        };
+        let scale = if x != 0.0 && y != 0.0 {
+            std::f32::consts::FRAC_1_SQRT_2
+        } else {
+            1.0
+        };
+        [x * scale, y * scale]
+    }
+}
+
+/// Phase represented by the just-completed step, including the entry tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DashTick {
+    Freeze(u8),
+    Windup,
+    Burst,
+    Exit,
+    Contact { horizontal: bool, vertical: bool },
+}
+
+/// Straight flight in a stationary room. A contact ends this preview dash;
+/// the original game's state-specific correction and special exits are separate.
+#[derive(Clone, Copy, Debug)]
+pub struct OrdinaryDash {
+    age: u8,
+    facing: Direction,
+    aim: [f32; 2],
+}
+
+impl OrdinaryDash {
+    /// Enter on the accepted button edge; the next three ticks do not move.
+    pub fn start(actor: &mut NormalLocomotion, facing: Direction) -> Self {
+        actor.horizontal_speed = 0.0;
+        actor.vertical.start_grip(0.0);
+        Self {
+            age: 0,
+            facing,
+            aim: [0.0; 2],
+        }
+    }
+
+    /// Advance by one raw fixed tick. Failure leaves the dash and actor intact.
+    /// After Exit or Contact, the caller resumes its normal actor dispatch.
+    pub fn step(
+        &mut self,
+        actor: &mut NormalLocomotion,
+        aim: DashAim,
+        blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+    ) -> Option<DashTick> {
+        let mut next = *self;
+        let mut candidate = *actor;
+        next.age += 1;
+        let tick = match next.age {
+            1..=2 => DashTick::Freeze(3 - next.age),
+            3 => DashTick::Windup,
+            4..=14 => {
+                if next.age == 4 {
+                    next.aim = aim.unit(next.facing);
+                }
+                let exit = next.age == 14;
+                let [x, y] = next.aim;
+                let speed = if exit { 160.0 } else { 240.0 };
+                candidate.horizontal_speed = x * speed;
+                candidate.vertical.speed = if exit && y < 0.0 {
+                    y * speed * 0.75
+                } else {
+                    y * speed
+                };
+                let (horizontal, vertical) = candidate.integrate_velocity(REFERENCE_DT, blocked)?;
+                if horizontal || vertical {
+                    next.age = 14;
+                    DashTick::Contact {
+                        horizontal,
+                        vertical,
+                    }
+                } else if exit {
+                    DashTick::Exit
+                } else {
+                    DashTick::Burst
+                }
+            }
+            _ => return None,
+        };
+        *self = next;
+        *actor = candidate;
+        Some(tick)
+    }
+}
