@@ -21,6 +21,7 @@ ALLOWED = {
     "src/tileset.rs", "tests/tileset.rs", "docs/tileset-format.md",
     "src/climb.rs", "tests/climb.rs", "docs/climb-kinematics.md",
     "src/dialogue.rs", "tests/dialogue.rs", "docs/dialogue-format.md",
+    "docs/port-progress.svg",
 }
 
 def main():
