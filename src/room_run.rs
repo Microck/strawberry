@@ -13,6 +13,7 @@ use crate::{
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
     terrain::TerrainError,
     vertical::{JumpInput, NormalVertical},
+    zip_mover::{ZipMotor, ZipTrack},
 };
 
 pub const REFERENCE_DT: f32 = 0.0166667;
@@ -214,12 +215,33 @@ pub struct RoomRun {
     up_handoff: Option<UpHandoff>,
     automatic_jump: bool,
     floor_springs: Option<Vec<FloorSpring>>,
+    zip_movers: Option<Vec<ZipMotor>>,
     story_active: bool,
     story_walk: Option<ScriptedWalk>,
     story_next_move: u8,
     story_completed: bool,
     neighbors: Vec<(String, Bounds)>,
     ended: bool,
+}
+
+fn move_zip_rider(
+    axis: &mut PixelAxis,
+    mut local: i32,
+    delta: i32,
+    mut blocked: impl FnMut(i32) -> bool,
+) -> Option<i32> {
+    let sign = delta.signum();
+    let mut position = axis.position();
+    for _ in 0..delta.unsigned_abs() {
+        let next = local.checked_add(sign)?;
+        if blocked(next) {
+            break;
+        }
+        position = position.checked_add(sign)?;
+        local = next;
+    }
+    *axis = PixelAxis::from_snapshot(position, axis.remainder())?;
+    Some(local)
 }
 
 fn room_name<'n>(room: &'n Node<'_>) -> Result<&'n str, TerrainError> {
@@ -325,6 +347,7 @@ impl RoomRun {
             up_handoff: None,
             automatic_jump: false,
             floor_springs: None,
+            zip_movers: None,
             story_active: false,
             story_walk: None,
             story_next_move: 0,
@@ -603,6 +626,37 @@ impl RoomRun {
         Ok(())
     }
 
+    pub fn enable_zip_movers(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        let level = map
+            .root
+            .children
+            .iter()
+            .filter(|n| n.name == "levels")
+            .flat_map(|n| &n.children)
+            .find(|n| room_name(n) == Ok(self.name.as_str()))
+            .ok_or(TerrainError("missing zip mover room"))?;
+        let motors: Vec<_> = ZipTrack::from_room(level)?
+            .into_iter()
+            .map(ZipMotor::new)
+            .collect();
+        self.collision.zip_solids = motors.iter().map(|m| Some(m.solid())).collect();
+        self.zip_movers = Some(motors);
+        Ok(())
+    }
+
+    pub fn zip_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        let x = i64::from(self.bounds.left);
+        let y = i64::from(self.bounds.top);
+        self.collision.zip_solids.iter().flatten().map(move |r| {
+            [
+                x + i64::from(r.left),
+                y + i64::from(r.top),
+                x + i64::from(r.right),
+                y + i64::from(r.bottom),
+            ]
+        })
+    }
+
     pub fn spring_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
         self.floor_springs
             .iter()
@@ -766,6 +820,15 @@ impl RoomRun {
                 let handing_off = self.up_handoff.is_some();
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
+                if !handing_off
+                    && !row.left_bounds
+                    && row.side_exit.is_none()
+                    && self.advance_zip_movers()?
+                {
+                    row.left_bounds = !self.in_bounds();
+                    row.side_exit = self.side_exit();
+                    self.ended = row.left_bounds || row.side_exit.is_some();
+                }
                 let spike_death = self
                     .spike_checkpoint
                     .as_ref()
@@ -811,6 +874,9 @@ impl RoomRun {
                 }
                 if self.floor_springs.is_some() {
                     fresh.enable_floor_springs(map)?;
+                }
+                if self.zip_movers.is_some() {
+                    fresh.enable_zip_movers(map)?;
                 }
                 if self.lifecycle_enabled {
                     fresh.enable_fall_lifecycle(map);
@@ -869,6 +935,64 @@ impl RoomRun {
             },
             event,
         ))
+    }
+
+    /// The mover advances after the player. A supported rider receives
+    /// integer displacement without spending the actor's fractional carry.
+    fn advance_zip_movers(&mut self) -> Result<bool, TerrainError> {
+        const BAD: TerrainError = TerrainError("zip mover coordinate overflow");
+        let Some(motors) = &mut self.zip_movers else {
+            return Ok(false);
+        };
+        let crouched = self.grip.crouched;
+        let mut carried = false;
+        for (i, motor) in motors.iter_mut().enumerate() {
+            let from = motor.solid();
+            let x = self
+                .actor
+                .horizontal
+                .position()
+                .checked_sub(self.bounds.left)
+                .ok_or(BAD)?;
+            let y = self
+                .actor
+                .vertical
+                .axis
+                .position()
+                .checked_sub(self.bounds.top)
+                .ok_or(BAD)?;
+            let rider = self.actor.vertical.speed >= 0.0 && from.supports(x, y);
+            // The motor arms after the player's landing settles, not
+            // while a downward step merely reaches the top plane.
+            motor.step(rider && self.actor.vertical.speed == 0.0);
+            let to = motor.solid();
+            self.collision.zip_solids[i] = None;
+            if rider && from != to {
+                let mut actor = self.actor;
+                let x = move_zip_rider(&mut actor.horizontal, x, to.left - from.left, |x| {
+                    self.collision
+                        .blocks_posture(CollisionProbe::Horizontal, x, y, crouched)
+                })
+                .ok_or(BAD)?;
+                move_zip_rider(&mut actor.vertical.axis, y, to.top - from.top, |y| {
+                    self.collision.blocks_posture(
+                        if to.top < from.top {
+                            CollisionProbe::Up
+                        } else {
+                            CollisionProbe::Down
+                        },
+                        x,
+                        y,
+                        crouched,
+                    )
+                })
+                .ok_or(BAD)?;
+                self.actor = actor;
+                carried = true;
+            }
+            self.collision.zip_solids[i] = Some(to);
+        }
+        Ok(carried)
     }
 
     fn bounce_from_floor_spring(&mut self) -> Result<(), TerrainError> {

@@ -82,3 +82,10 @@ the motor only, not passenger collision or visual effects.
 A separate Linux SDL input replay from the authored City arrival reached
 the fourth room. That verifies reachability in the preview, not that the
 same input clears the original rooms.
+
+The Linux ordinary-dash preview renders the mover as a solid orange block.
+The top surface carries a standing rider by the mover's whole-pixel
+displacement. The two native neutral-input profiles above matched all 726
+player position and velocity samples from the first falling tick through
+the trip and next departure. Side pushes, crushing, lift boosts, attached
+riders, and audiovisual effects are not covered by this check.

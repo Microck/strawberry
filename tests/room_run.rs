@@ -793,3 +793,50 @@ fn floor_spring_bounces_without_jump_input_and_ignores_disabled_springs() {
     r.step_with_dash_lifecycle(&m, idle, grip, false).unwrap();
     assert!((-171.0..-169.0).contains(&r.actor.vertical.speed));
 }
+
+#[test]
+fn enabled_zip_solid_keeps_the_rider_on_top_during_an_unobstructed_cycle() {
+    use strawberry_parity::{locomotion::CollisionProbe, room_run::GripInput};
+
+    let mut m = map();
+    let room = &mut m.root.children[0].children[0];
+    room.children[0].attributes[0].1 = Value::Text("0000\n0000\n0000".into());
+    room.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![Node {
+            name: "zipMover",
+            attributes: vec![
+                ("x", Value::Byte(4)),
+                ("y", Value::Byte(16)),
+                ("width", Value::Byte(8)),
+                ("height", Value::Byte(6)),
+            ],
+            children: vec![Node {
+                name: "node",
+                attributes: vec![("x", Value::Byte(16)), ("y", Value::Byte(14))],
+                children: vec![],
+            }],
+        }],
+    });
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-24, 24)).unwrap();
+    assert!(!run.collision.blocks_standing(CollisionProbe::Ground, 8, 17));
+    run.enable_ordinary_dash();
+    run.enable_zip_movers(&m).unwrap();
+    assert!(run.collision.blocks_standing(CollisionProbe::Ground, 8, 17));
+    assert!(run.collision.blocks_standing(CollisionProbe::Up, 8, 24));
+    let idle = RoomInput::from_code(b'0').unwrap();
+    for tick in 1..=188 {
+        let (row, _) = run
+            .step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+            .unwrap();
+        let [left, top, _, _] = run.zip_rectangles().next().unwrap();
+        assert_eq!(i64::from(run.actor.horizontal.position()), left + 4);
+        assert_eq!(i64::from(run.actor.vertical.axis.position()), top);
+        assert!(row.motion.before_move_grounded);
+        if tick == 37 {
+            assert_eq!((left, top), (-16, 22));
+        }
+    }
+    assert_eq!(run.zip_rectangles().next(), Some([-28, 24, -20, 30]));
+}
