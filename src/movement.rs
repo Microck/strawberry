@@ -38,6 +38,27 @@ impl Direction {
 /// One horizontal velocity update in pixels/second with a finite positive
 /// elapsed time in seconds. Other states do not use this function.
 pub fn normal_horizontal_speed(speed: f32, direction: Direction, ctx: RunContext, dt: f32) -> f32 {
+    horizontal_speed(speed, direction, ctx, dt, false)
+}
+
+// The shipped Linux runtime recorded a different airborne rounding result at
+// its real fixed step. Keep that fit separate from the public source oracle.
+pub(crate) fn linux_140_horizontal_speed(
+    speed: f32,
+    direction: Direction,
+    ctx: RunContext,
+    dt: f32,
+) -> f32 {
+    horizontal_speed(speed, direction, ctx, dt, true)
+}
+
+fn horizontal_speed(
+    speed: f32,
+    direction: Direction,
+    ctx: RunContext,
+    dt: f32,
+    linux_140: bool,
+) -> f32 {
     if ctx.ducking && ctx.grounded {
         return toward(speed, 0.0, 500.0 * dt);
     }
@@ -52,7 +73,12 @@ pub fn normal_horizontal_speed(speed: f32, direction: Direction, ctx: RunContext
     } else {
         1000.0
     };
-    toward(speed, top * direction.number(), acceleration * grip * dt)
+    let max_step = if linux_140 && !ctx.grounded {
+        (f64::from(acceleration) * f64::from(grip) * f64::from(dt)) as f32
+    } else {
+        acceleration * grip * dt
+    };
+    toward(speed, top * direction.number(), max_step)
 }
 
 fn toward(current: f32, target: f32, step: f32) -> f32 {

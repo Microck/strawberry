@@ -13,6 +13,7 @@ ALLOWED = {
     "src/map.rs", "tests/map_decode.rs", "docs/map-import.md",
     "src/terrain.rs", "tests/terrain.rs", "docs/room-terrain.md",
     "src/vertical.rs", "tests/vertical.rs", "docs/vertical-oracle.md",
+    "src/locomotion.rs", "tests/locomotion.rs", "docs/locomotion-oracle.md",
 }
 
 def main():
