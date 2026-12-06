@@ -10,6 +10,7 @@ ALLOWED = {
     "scripts/check_reference.py", "scripts/test_check_reference.py",
     "scripts/generate_horizontal_oracle.py", "src/movement.rs", "tests/horizontal.rs",
     "tests/oracles/horizontal-source.tsv", "docs/horizontal-oracle.md",
+    "src/map.rs", "tests/map_decode.rs", "docs/map-import.md",
 }
 
 def main():
