@@ -26,6 +26,105 @@ pub enum DialogueToken<'a> {
     LineEnd,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub struct PortraitDialogue<'a> {
+    pub opening_markup: Vec<&'a str>,
+    pub steps: Vec<PortraitStep<'a>>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum PortraitStep<'a> {
+    Page {
+        portrait: &'a str,
+        tokens: Vec<DialogueToken<'a>>,
+    },
+    Cue {
+        id: u16,
+        silent: bool,
+    },
+}
+
+/// Group a portrait-driven dialogue section into ordered speaker pages
+/// and standalone cues. This grammar is intentionally narrower than the
+/// tokenizer: inline commands and layouts without portraits need a different
+/// planner. No text is wrapped or paced here.
+pub fn plan_portrait_dialogue<'a>(
+    document: &'a [u8],
+    key: &str,
+) -> Result<PortraitDialogue<'a>, DialogueError> {
+    let tokens = tokenize_section(document, key)?;
+    let mut result = PortraitDialogue {
+        opening_markup: Vec::new(),
+        steps: Vec::new(),
+    };
+    let mut page: Option<(&str, Vec<DialogueToken<'a>>)> = None;
+    let mut cue_on_line = false;
+    let mut tokens_on_line = false;
+    for token in tokens {
+        match token {
+            DialogueToken::LineEnd => {
+                if let Some((_, current)) = page.as_mut() {
+                    current.push(token);
+                }
+                cue_on_line = false;
+                tokens_on_line = false;
+            }
+            _ if cue_on_line => {
+                return Err(DialogueError("portrait dialogue cue must be standalone"))
+            }
+            DialogueToken::Portrait(portrait) => {
+                finish_portrait_page(page.take(), &mut result.steps)?;
+                page = Some((portrait, Vec::new()));
+                tokens_on_line = true;
+            }
+            DialogueToken::Cue { id, silent } => {
+                if tokens_on_line {
+                    return Err(DialogueError("portrait dialogue cue must be standalone"));
+                }
+                finish_portrait_page(page.take(), &mut result.steps)?;
+                result.steps.push(PortraitStep::Cue { id, silent });
+                cue_on_line = true;
+            }
+            DialogueToken::Markup(tag) if page.is_none() && result.steps.is_empty() => {
+                result.opening_markup.push(tag);
+                tokens_on_line = true;
+            }
+            next => {
+                let Some((_, current)) = page.as_mut() else {
+                    return Err(DialogueError("portrait page not started"));
+                };
+                current.push(next);
+                tokens_on_line = true;
+            }
+        }
+    }
+    finish_portrait_page(page, &mut result.steps)?;
+    if !result
+        .steps
+        .iter()
+        .any(|step| matches!(step, PortraitStep::Page { .. }))
+    {
+        return Err(DialogueError("no portrait dialogue pages"));
+    }
+    Ok(result)
+}
+
+fn finish_portrait_page<'a>(
+    page: Option<(&'a str, Vec<DialogueToken<'a>>)>,
+    steps: &mut Vec<PortraitStep<'a>>,
+) -> Result<(), DialogueError> {
+    if let Some((portrait, mut tokens)) = page {
+        while tokens.last() == Some(&DialogueToken::LineEnd) {
+            tokens.pop();
+        }
+        if tokens.is_empty() {
+            return Err(DialogueError("empty portrait dialogue page"));
+        }
+        steps.push(PortraitStep::Page { portrait, tokens });
+    }
+    Ok(())
+}
+
 fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= KEY_LIMIT
