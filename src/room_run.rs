@@ -3,7 +3,7 @@
 use crate::{
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
     map::{Map, Node, Value},
-    movement::Direction,
+    movement::{Direction, PixelAxis},
     room_collision::{coord, RoomCollision},
     terrain::TerrainError,
     vertical::JumpInput,
@@ -62,12 +62,20 @@ pub struct RoomTick {
 }
 
 pub struct RoomRun {
+    pub name: String,
     pub bounds: Bounds,
     pub collision: RoomCollision,
     pub actor: NormalLocomotion,
     previous_jump_held: bool,
-    neighbors: Vec<Bounds>,
+    neighbors: Vec<(String, Bounds)>,
     ended: bool,
+}
+
+fn room_name<'n>(room: &'n Node<'_>) -> Result<&'n str, TerrainError> {
+    match room.attributes.iter().find(|(k, _)| *k == "name") {
+        Some((_, Value::Text(name))) if !name.is_empty() => Ok(name),
+        _ => Err(TerrainError("invalid room name")),
+    }
 }
 
 fn room_bounds(room: &Node<'_>) -> Result<Bounds, TerrainError> {
@@ -98,11 +106,7 @@ impl RoomRun {
             .filter(|n| n.name == "levels")
             .flat_map(|n| n.children.iter())
             .filter(|n| n.name == "level");
-        let mut matches = levels.clone().filter(|n| {
-            n.attributes
-                .iter()
-                .any(|(k, v)| *k == "name" && matches!(v, Value::Text(s) if s == name))
-        });
+        let mut matches = levels.clone().filter(|n| room_name(n) == Ok(name));
         let room = matches.next().ok_or(TerrainError("room not found"))?;
         if matches.next().is_some() {
             return Err(TerrainError("ambiguous room name"));
@@ -110,13 +114,14 @@ impl RoomRun {
         let bounds = room_bounds(room)?;
         let neighbors = levels
             .filter(|n| !std::ptr::eq(*n, room))
-            .map(room_bounds)
-            .collect::<Result<_, _>>()?;
+            .map(|n| Ok((room_name(n)?.to_owned(), room_bounds(n)?)))
+            .collect::<Result<_, TerrainError>>()?;
         if !bounds.contains(actor.horizontal.position(), actor.vertical.axis.position()) {
             return Err(TerrainError("checkpoint is outside room"));
         }
         let collision = RoomCollision::from_room(room)?;
         Ok(Self {
+            name: name.to_owned(),
             bounds,
             collision,
             actor,
@@ -166,19 +171,88 @@ impl RoomRun {
         if y >= self.bounds.bottom || y.checked_sub(11)? < self.bounds.top {
             return None;
         }
-        let (offset, dir) = if x.checked_sub(4)? < self.bounds.left {
-            (-8, SideExit::Left)
+        let dir = if x.checked_sub(4)? < self.bounds.left {
+            SideExit::Left
         } else if x.checked_add(4)? > self.bounds.right {
-            (8, SideExit::Right)
+            SideExit::Right
         } else {
             return None;
         };
-        let target_x = x.checked_add(offset)?;
-        let target_y = y.checked_sub(6)?;
+        self.side_neighbor(dir).map(|_| dir)
+    }
+
+    fn side_neighbor(&self, side: SideExit) -> Option<&(String, Bounds)> {
+        let offset = match side {
+            SideExit::Left => -8,
+            SideExit::Right => 8,
+        };
+        let target_x = self.actor.horizontal.position().checked_add(offset)?;
+        let target_y = self.actor.vertical.axis.position().checked_sub(6)?;
         self.neighbors
             .iter()
-            .any(|b| b.contains(target_x, target_y))
-            .then_some(dir)
+            .find(|(_, b)| b.contains(target_x, target_y))
+    }
+
+    /// Build the next room at the end of an unobstructed side handoff.
+    /// This skips animation, camera time, input processing during transition,
+    /// and transition effects outside normal momentum and fractional carry.
+    pub fn enter_side_room(&self, map: &Map<'_>, side: SideExit) -> Result<Self, TerrainError> {
+        if !self.ended || self.side_exit() != Some(side) {
+            return Err(TerrainError("no matching pending side exit"));
+        }
+        let (name, bounds) = self
+            .side_neighbor(side)
+            .ok_or(TerrainError("side room not found"))?;
+        let source_x = self.actor.horizontal.position();
+        let target_x = match side {
+            SideExit::Left => source_x.min(
+                bounds
+                    .right
+                    .checked_sub(5)
+                    .ok_or(TerrainError("invalid destination right margin"))?,
+            ),
+            SideExit::Right => source_x.max(
+                bounds
+                    .left
+                    .checked_add(4)
+                    .ok_or(TerrainError("invalid destination left margin"))?,
+            ),
+        };
+        let y = self.actor.vertical.axis.position().min(bounds.bottom - 1);
+        let mut actor = self.actor;
+        actor.horizontal = PixelAxis::new(target_x);
+        actor.horizontal_speed = actor.horizontal_speed.round_ties_even();
+        actor.vertical.finish_side_transition(y);
+        let mut next = Self::load(map, name, actor)?;
+        let local_y = y
+            .checked_sub(bounds.top)
+            .ok_or(TerrainError("invalid transition Y"))?;
+        let source_y = y
+            .checked_sub(self.bounds.top)
+            .ok_or(TerrainError("invalid source transition Y"))?;
+        let (start, end) = (source_x.min(target_x), source_x.max(target_x));
+        if i64::from(end) - i64::from(start) > 16 {
+            return Err(TerrainError("side exit spans a gap"));
+        }
+        for x in start..=end {
+            let from_x = x
+                .checked_sub(self.bounds.left)
+                .ok_or(TerrainError("invalid source transition X"))?;
+            let to_x = x
+                .checked_sub(bounds.left)
+                .ok_or(TerrainError("invalid transition X"))?;
+            if self
+                .collision
+                .blocks_standing(CollisionProbe::Horizontal, from_x, source_y)
+                || next
+                    .collision
+                    .blocks_standing(CollisionProbe::Horizontal, to_x, local_y)
+            {
+                return Err(TerrainError("side exit landing is obstructed"));
+            }
+        }
+        next.previous_jump_held = self.previous_jump_held;
+        Ok(next)
     }
 
     fn in_bounds(&self) -> bool {

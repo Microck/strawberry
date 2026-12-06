@@ -20,3 +20,7 @@ route, reached a right-side exit, reset, and closed the window. An
 offscreen framebuffer capture was inspected for the terrain, actor,
 and camera. This tests the debug viewport and input event handling;
 desktop compositor and original visual/audio parity are unverified.
+
+Use `play-route` with the same arguments to follow an unobstructed
+side exit. The debug camera switches to the next room immediately.
+This does not reproduce the original transition animation or timing.

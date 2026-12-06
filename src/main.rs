@@ -19,7 +19,10 @@ fn read_limit(path: &Path, max: usize, subject: &str) -> Result<Vec<u8>, String>
 
 const ROOM_USAGE: &str = "usage: strawberry-parity replay-room <map.bin> <room> <x> <y> <carry-x> <carry-y> <inputs.txt>";
 
-fn replay_room(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode, String> {
+fn replay_room(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    follow: bool,
+) -> Result<ExitCode, String> {
     use strawberry_parity::{
         locomotion::NormalLocomotion,
         movement::PixelAxis,
@@ -28,7 +31,11 @@ fn replay_room(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCod
     };
     let args: Vec<_> = args.take(8).collect();
     if args.len() != 7 {
-        return Err(ROOM_USAGE.to_string());
+        return Err(if follow {
+            ROOM_USAGE.replace("replay-room", "replay-route")
+        } else {
+            ROOM_USAGE.to_string()
+        });
     }
     let field = |i: usize| {
         args[i]
@@ -96,6 +103,9 @@ fn replay_room(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCod
             (None, true) => "bounds",
             (None, false) => "-",
         };
+        if follow {
+            write!(out, "{}\t", room.name.escape_default()).map_err(write_error)?;
+        }
         writeln!(
             out,
             "{}\t{}\t{}\t{:08x}\t{:08x}\t{:08x}\t{:08x}\t{}\t{}\t{}\t{}",
@@ -112,7 +122,11 @@ fn replay_room(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCod
             exit
         )
         .map_err(write_error)?;
-        if exit != "-" {
+        if let Some(side) = row.side_exit.filter(|_| follow) {
+            room = room
+                .enter_side_room(&map, side)
+                .map_err(|e| e.to_string())?;
+        } else if exit != "-" {
             break;
         }
     }
@@ -124,14 +138,20 @@ fn replay_room(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCod
 mod sdl_frontend;
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
-fn play_room(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode, String> {
+fn play_room(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    follow: bool,
+) -> Result<ExitCode, String> {
     use strawberry_parity::{
         locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
         vertical::NormalVertical,
     };
     let args: Vec<_> = args.take(5).collect();
     if args.len() != 4 {
-        return Err("usage: strawberry-parity play-room <map.bin> <room> <x> <y>".into());
+        let mode = if follow { "play-route" } else { "play-room" };
+        return Err(format!(
+            "usage: strawberry-parity {mode} <map.bin> <room> <x> <y>"
+        ));
     }
     let bytes = read_limit(
         Path::new(&args[0]),
@@ -151,7 +171,18 @@ fn play_room(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode,
         horizontal_speed: 0.0,
         vertical: NormalVertical::new(PixelAxis::new(coord(3)?), 0.0),
     };
-    sdl_frontend::play(|| RoomRun::load(&map, room, actor).map_err(|e| e.to_string()))?;
+    sdl_frontend::play(
+        || RoomRun::load(&map, room, actor).map_err(|e| e.to_string()),
+        |room, side| {
+            if follow {
+                room.enter_side_room(&map, side)
+                    .map(Some)
+                    .map_err(|e| e.to_string())
+            } else {
+                Ok(None)
+            }
+        },
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -162,13 +193,20 @@ fn run() -> Result<ExitCode, String> {
         Some("-h" | "--help") => {
             println!("Usage: strawberry-parity compare <reference.tsv> <candidate.tsv>\n       strawberry-parity map-info <map.bin>");
             println!("{ROOM_USAGE}");
+            println!("{}", ROOM_USAGE.replace("replay-room", "replay-route"));
             #[cfg(all(feature = "sdl2", target_os = "linux"))]
-            println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y>");
+            {
+                println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y>");
+                println!("usage: strawberry-parity play-route <map.bin> <room> <x> <y>");
+            }
             return Ok(ExitCode::SUCCESS);
         }
-        Some("replay-room") => return replay_room(args),
+        Some("replay-room") => return replay_room(args, false),
+        Some("replay-route") => return replay_room(args, true),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
-        Some("play-room") => return play_room(args),
+        Some("play-room") => return play_room(args, false),
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-route") => return play_room(args, true),
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {
                 return Err("usage: strawberry-parity map-info <map.bin>".into());

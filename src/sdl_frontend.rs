@@ -1,7 +1,7 @@
 //! Linux-only SDL2 debug viewport; game mechanics remain in the Rust library.
 
 use std::{
-    ffi::{c_char, c_int, c_void, CStr},
+    ffi::{c_char, c_int, c_void, CStr, CString},
     ptr::NonNull,
     thread,
     time::{Duration, Instant},
@@ -9,7 +9,7 @@ use std::{
 
 use strawberry_parity::{
     movement::Direction,
-    room_run::{RoomInput, RoomRun},
+    room_run::{RoomInput, RoomRun, SideExit},
 };
 
 const WIDTH: i32 = 320;
@@ -196,7 +196,10 @@ impl Keys {
     }
 }
 
-pub fn play(mut load: impl FnMut() -> Result<RoomRun, String>) -> Result<(), String> {
+pub fn play(
+    mut load: impl FnMut() -> Result<RoomRun, String>,
+    mut follow: impl FnMut(&RoomRun, SideExit) -> Result<Option<RoomRun>, String>,
+) -> Result<(), String> {
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
     let title = c"Strawberry debug | Arrows, Space, R reset, Esc quit";
@@ -257,6 +260,18 @@ pub fn play(mut load: impl FnMut() -> Result<RoomRun, String>) -> Result<(), Str
             if !ended {
                 let row = room.step(keys.input()).ok_or("invalid room motion")?;
                 ended = row.left_bounds || row.side_exit.is_some();
+                if let Some(side) = row.side_exit {
+                    if let Some(next_room) = follow(&room, side)? {
+                        room = next_room;
+                        ended = false;
+                        let status = CString::new(format!(
+                            "Strawberry debug | {}",
+                            room.name.escape_default()
+                        ))
+                        .map_err(|_| "invalid viewport title")?;
+                        unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
+                    }
+                }
                 if ended {
                     unsafe {
                         SDL_SetWindowTitle(
