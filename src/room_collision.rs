@@ -19,7 +19,7 @@ pub struct RoomCollision {
     platforms: Vec<Platform>,
 }
 
-fn coord(node: &Node<'_>, name: &str) -> Option<i32> {
+pub(crate) fn coord(node: &Node<'_>, name: &str) -> Option<i32> {
     match &node.attributes.iter().find(|(k, _)| *k == name)?.1 {
         Value::Byte(n) => Some((*n).into()),
         Value::Short(n) => Some((*n).into()),

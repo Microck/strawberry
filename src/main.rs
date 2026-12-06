@@ -1,4 +1,124 @@
-use std::{env, fs::File, io::Read, path::Path, process::ExitCode};
+use std::{
+    env,
+    fs::File,
+    io::{self, Read, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+fn read_limit(path: &Path, max: usize, subject: &str) -> Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(max as u64 + 1).read_to_end(&mut data))
+        .map_err(|e| format!("reading {subject}: {e}"))?;
+    if data.len() > max {
+        return Err(format!("{subject} exceeds size limit"));
+    }
+    Ok(data)
+}
+
+const ROOM_USAGE: &str = "usage: strawberry-parity replay-room <map.bin> <room> <x> <y> <carry-x> <carry-y> <inputs.txt>";
+
+fn replay_room(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode, String> {
+    use strawberry_parity::{
+        locomotion::NormalLocomotion,
+        movement::PixelAxis,
+        room_run::{RoomInput, RoomRun, SideExit},
+        vertical::NormalVertical,
+    };
+    let args: Vec<_> = args.take(8).collect();
+    if args.len() != 7 {
+        return Err(ROOM_USAGE.to_string());
+    }
+    let field = |i: usize| {
+        args[i]
+            .to_str()
+            .ok_or_else(|| format!("invalid argument {}", i + 1))
+    };
+    let number = |i| {
+        field(i)?
+            .parse::<i32>()
+            .map_err(|_| format!("invalid coordinate {}", i + 1))
+    };
+    let fraction = |i| {
+        field(i)?
+            .parse::<f32>()
+            .map_err(|_| format!("invalid carry {}", i + 1))
+    };
+    let horizontal =
+        PixelAxis::from_snapshot(number(2)?, fraction(4)?).ok_or("invalid horizontal carry")?;
+    let vertical =
+        PixelAxis::from_snapshot(number(3)?, fraction(5)?).ok_or("invalid vertical carry")?;
+    let bytes = read_limit(
+        Path::new(&args[0]),
+        strawberry_parity::map::MAX_MAP_BYTES,
+        "map",
+    )?;
+    let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
+    let mut room = RoomRun::load(
+        &map,
+        field(1)?,
+        NormalLocomotion {
+            horizontal,
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(vertical, 0.0),
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let bytes = read_limit(Path::new(&args[6]), 36_002, "inputs")?;
+    let script = bytes
+        .strip_suffix(b"\r\n")
+        .or_else(|| bytes.strip_suffix(b"\n"))
+        .unwrap_or(&bytes);
+    if script.is_empty() || script.len() > 36_000 {
+        return Err("expected 1 to 36000 input ticks".into());
+    }
+    let inputs: Vec<_> = script
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, b)| {
+            RoomInput::from_code(b).ok_or_else(|| format!("invalid input at tick {}", i + 1))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let write_error = |e: io::Error| format!("writing replay: {e}");
+    writeln!(out,"tick\tx\ty\tvx-bits\tvy-bits\tcarry-x-bits\tcarry-y-bits\tblocked-x\tblocked-y\tgrounded\texit")
+        .map_err(write_error)?;
+    for (i, input) in inputs.into_iter().enumerate() {
+        let row = room
+            .step(input)
+            .ok_or_else(|| format!("invalid motion at tick {}", i + 1))?;
+        let a = room.actor;
+        let exit = match (row.side_exit, row.left_bounds) {
+            (Some(SideExit::Left), _) => "left",
+            (Some(SideExit::Right), _) => "right",
+            (None, true) => "bounds",
+            (None, false) => "-",
+        };
+        writeln!(
+            out,
+            "{}\t{}\t{}\t{:08x}\t{:08x}\t{:08x}\t{:08x}\t{}\t{}\t{}\t{}",
+            i + 1,
+            a.horizontal.position(),
+            a.vertical.axis.position(),
+            a.horizontal_speed.to_bits(),
+            a.vertical.speed.to_bits(),
+            a.horizontal.remainder().to_bits(),
+            a.vertical.axis.remainder().to_bits(),
+            u8::from(row.motion.blocked_x),
+            u8::from(row.motion.blocked_y),
+            u8::from(row.motion.before_move_grounded),
+            exit
+        )
+        .map_err(write_error)?;
+        if exit != "-" {
+            break;
+        }
+    }
+    out.flush().map_err(write_error)?;
+    Ok(ExitCode::SUCCESS)
+}
 
 fn run() -> Result<ExitCode, String> {
     let mut args = env::args_os().skip(1);
@@ -6,19 +126,19 @@ fn run() -> Result<ExitCode, String> {
     match command.as_deref().and_then(|s| s.to_str()) {
         Some("-h" | "--help") => {
             println!("Usage: strawberry-parity compare <reference.tsv> <candidate.tsv>\n       strawberry-parity map-info <map.bin>");
+            println!("{ROOM_USAGE}");
             return Ok(ExitCode::SUCCESS);
         }
+        Some("replay-room") => return replay_room(args),
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {
                 return Err("usage: strawberry-parity map-info <map.bin>".into());
             };
-            let mut data = Vec::new();
-            File::open(path)
-                .and_then(|file| {
-                    file.take(strawberry_parity::map::MAX_MAP_BYTES as u64 + 1)
-                        .read_to_end(&mut data)
-                })
-                .map_err(|e| format!("reading map: {e}"))?;
+            let data = read_limit(
+                Path::new(&path),
+                strawberry_parity::map::MAX_MAP_BYTES,
+                "map",
+            )?;
             let map = strawberry_parity::map::decode(&data).map_err(|e| e.to_string())?;
             let rooms = map
                 .root

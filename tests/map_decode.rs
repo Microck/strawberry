@@ -125,3 +125,59 @@ fn command_reads_a_synthetic_map() {
         "synthetic: 1 room records (Map)\n"
     );
 }
+
+#[test]
+fn room_replay_command_reports_motion_and_validates_whole_script() {
+    let mut v = Vec::new();
+    text(&mut v, "CELESTE MAP");
+    text(&mut v, "synthetic");
+    short(&mut v, 9);
+    for s in [
+        "Map", "levels", "level", "name", "x", "y", "width", "height", "lvl_test",
+    ] {
+        text(&mut v, s);
+    }
+    for i in 0..2 {
+        short(&mut v, i);
+        v.push(0);
+        short(&mut v, 1);
+    }
+    short(&mut v, 2);
+    v.push(5);
+    short(&mut v, 3);
+    v.push(5);
+    short(&mut v, 8);
+    for (idx, value) in [(4, 0), (5, 0), (6, 64), (7, 64)] {
+        short(&mut v, idx);
+        v.extend([1, value]);
+    }
+    short(&mut v, 0);
+    let prefix = format!("strawberry-{}-room-cli", std::process::id());
+    let p = std::env::temp_dir().join(format!("{prefix}.bin"));
+    let input = std::env::temp_dir().join(format!("{prefix}.txt"));
+    std::fs::write(&p, v).unwrap();
+    let run = |script: &[u8]| {
+        std::fs::write(&input, script).unwrap();
+        std::process::Command::new(env!("CARGO_BIN_EXE_strawberry-parity"))
+            .arg("replay-room")
+            .arg(&p)
+            .args(["lvl_test", "20", "20", "0", "0"])
+            .arg(&input)
+            .output()
+            .unwrap()
+    };
+    let good = run(b"222\r\n");
+    let bad = run(b"222?");
+    std::fs::remove_file(p).unwrap();
+    std::fs::remove_file(input).unwrap();
+    assert!(good.status.success());
+    let actual = String::from_utf8(good.stdout).unwrap();
+    assert_eq!(actual.lines().count(), 4);
+    assert!(actual.lines().next().unwrap().ends_with("\tgrounded\texit"));
+    assert!(actual.lines().nth(1).unwrap().starts_with("1\t20\t20\t"));
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(bad.stdout.is_empty());
+    assert!(String::from_utf8(bad.stderr)
+        .unwrap()
+        .contains("invalid input at tick 4"));
+}
