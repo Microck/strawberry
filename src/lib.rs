@@ -274,3 +274,5 @@ pub fn compare(reference: impl BufRead, candidate: impl BufRead) -> Result<Compa
 pub fn open_trace(path: &std::path::Path) -> io::Result<io::BufReader<std::fs::File>> {
     std::fs::File::open(path).map(io::BufReader::new)
 }
+
+pub mod movement;

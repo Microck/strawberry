@@ -8,6 +8,8 @@ ALLOWED = {
     "src/lib.rs", "src/main.rs", "tests/parity.rs", "tests/fixtures/same.tsv",
     "tests/fixtures/changed.tsv", "scripts/check_tracked.py",
     "scripts/check_reference.py", "scripts/test_check_reference.py",
+    "scripts/generate_horizontal_oracle.py", "src/movement.rs", "tests/horizontal.rs",
+    "tests/oracles/horizontal-source.tsv", "docs/horizontal-oracle.md",
 }
 
 def main():
@@ -22,6 +24,10 @@ def main():
             b"strawberry-trace-v1\tsynthetic\t" + b"0" * 64 + b"\t"
         ):
             raise SystemExit(f"Fixture is not marked synthetic: {name}")
+        if name.startswith("tests/oracles/") and not path.read_bytes().startswith(
+            b"# strawberry-source-oracle-v1 horizontal NormalUpdate\n"
+        ):
+            raise SystemExit(f"Unknown source-oracle provenance: {name}")
 
 if __name__ == "__main__":
     main()

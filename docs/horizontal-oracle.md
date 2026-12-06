@@ -1,0 +1,30 @@
+# Horizontal movement source oracle
+
+The first migrated unit covers only horizontal run/friction in the
+public [Celeste Player.NormalUpdate](https://github.com/NoelFB/Celeste/blob/1b0ce45c75e05649ae91b44a8bb6b196684e4352/Source/Player/Player.cs#L2878-L2895),
+with the public [Monocle float Approach](https://github.com/JamesMcMahon/monocle-engine/blob/759c15ad6a59c4855db36fd0dfc1970cef9607a5/Monocle/Util/Calc.cs#L852-L855).
+The extractor verifies exact source hashes. It lifts the branch unchanged
+apart from replacing surrounding engine objects with scalar inputs, and
+compiles it with .NET 8 in a temporary directory. The downloaded C# and DLL
+are not committed. CI fixtures contain only small generated numerical data.
+
+Rust Anything 5.1.1 analyzed the isolated C# unit as a P/Invoke candidate.
+For this scalar check the Rust function is compared directly to the C#
+oracle with raw f32 bit patterns, including signed zero and speeds next to
+the cap. This avoids inferring precision behavior from JSON numbers or
+introducing a native bridge into either game.
+
+Use local copies of the pinned, publicly released files linked above:
+
+    python3 scripts/generate_horizontal_oracle.py /local/Player.cs /local/Calc.cs > /tmp/recorded.tsv
+    cmp /tmp/recorded.tsv tests/oracles/horizontal-source.tsv
+    python3 scripts/generate_horizontal_oracle.py /local/Player.cs /local/Calc.cs --full > /tmp/full.tsv
+    STRAWBERRY_HORIZONTAL_ORACLE=/tmp/full.tsv cargo test --test horizontal -- --ignored
+
+Rows are input speed bits, direction (-1/0/1), context bitmask, elapsed
+seconds bits, and output speed bits. Context bits in order are grounded,
+ducking, Cold Core, holding, and in space. Timing inputs are controlled test
+values; they do not establish the fixed step actually used by the shipped
+Linux game. The full catalog tests 4,992 exact scalar outcomes; 768 run in
+ordinary CI. This does not yet test the shipped executable, engine state
+transitions, collisions, jump/dash, or a full room.

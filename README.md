@@ -36,3 +36,7 @@ publisher authenticity, or the version claimed in the filename.
 See [parity plan](docs/parity.md) and [trace contract](docs/trace-v1.md).
 Do not commit the game archive, binaries, assets, decompiled source, private
 recordings, local configuration, or transfer URLs, even to this private repo.
+
+The [horizontal movement source oracle](docs/horizontal-oracle.md) checks
+one Rust routine against an isolated build of publicly released C#. It is
+independent of the installed-game parity gate.
