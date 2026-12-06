@@ -19,10 +19,28 @@ fn read_limit(path: &Path, max: usize, subject: &str) -> Result<Vec<u8>, String>
 
 const ROOM_USAGE: &str = "usage: strawberry-parity replay-room <map.bin> <room> <x> <y> <carry-x> <carry-y> <inputs.txt>";
 
+#[derive(Clone, Copy)]
+enum ReplayKind {
+    Room,
+    Route,
+    Climb,
+    Story,
+}
+
+impl ReplayKind {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Room => "replay-room",
+            Self::Route => "replay-route",
+            Self::Climb => "replay-climb",
+            Self::Story => "replay-story",
+        }
+    }
+}
+
 fn replay_room(
     args: impl Iterator<Item = std::ffi::OsString>,
-    follow: bool,
-    with_grip: bool,
+    kind: ReplayKind,
 ) -> Result<ExitCode, String> {
     use strawberry_parity::{
         locomotion::NormalLocomotion,
@@ -30,15 +48,12 @@ fn replay_room(
         room_run::{GripInput, RoomInput, RoomRun, SideExit},
         vertical::NormalVertical,
     };
+    let follow = !matches!(kind, ReplayKind::Room);
+    let with_grip = matches!(kind, ReplayKind::Climb | ReplayKind::Story);
+    let story = matches!(kind, ReplayKind::Story);
     let args: Vec<_> = args.take(8).collect();
     if args.len() != 7 {
-        return Err(if with_grip {
-            ROOM_USAGE.replace("replay-room", "replay-climb")
-        } else if follow {
-            ROOM_USAGE.replace("replay-room", "replay-route")
-        } else {
-            ROOM_USAGE.to_string()
-        });
+        return Err(ROOM_USAGE.replace("replay-room", kind.command()));
     }
     let field = |i: usize| {
         args[i]
@@ -88,12 +103,20 @@ fn replay_room(
         .copied()
         .enumerate()
         .map(|(i, b)| {
-            let step = if with_grip {
-                GripInput::replay(b)
-            } else {
-                RoomInput::from_code(b).map(|input| (input, GripInput::default()))
+            let cue = match (story, b) {
+                (true, b'm') => Some(0),
+                (true, b'r') => Some(1),
+                (true, b'e') => Some(2),
+                _ => None,
             };
-            step.ok_or_else(|| format!("invalid input at tick {}", i + 1))
+            let control = if cue.is_some() { b'0' } else { b };
+            let step = if with_grip {
+                GripInput::replay(control)
+            } else {
+                RoomInput::from_code(control).map(|input| (input, GripInput::default()))
+            };
+            step.map(|(input, grip)| (input, grip, cue))
+                .ok_or_else(|| format!("invalid input at tick {}", i + 1))
         })
         .collect::<Result<_, _>>()?;
     let mut out = io::BufWriter::new(io::stdout().lock());
@@ -103,11 +126,27 @@ fn replay_room(
         columns.insert_str(0, "room\t");
         columns.push_str("\tattached\tstamina-bits");
     }
+    if story {
+        columns.push_str("\tscripted");
+    }
     writeln!(out, "{columns}").map_err(write_error)?;
-    for (i, (input, grip)) in inputs.into_iter().enumerate() {
-        let row = room
-            .step_with_grip(input, grip)
-            .ok_or_else(|| format!("invalid motion at tick {}", i + 1))?;
+    for (i, (input, grip, cue)) in inputs.into_iter().enumerate() {
+        if let Some(cue) = cue {
+            let accepted = if cue == 2 {
+                room.story_finish()
+            } else {
+                room.story_walk_cue(cue)
+            };
+            if !accepted {
+                return Err(format!("invalid scene cue at tick {}", i + 1));
+            }
+        }
+        let row = if story {
+            room.step_with_story(input, grip)
+        } else {
+            room.step_with_grip(input, grip)
+        }
+        .ok_or_else(|| format!("invalid motion at tick {}", i + 1))?;
         let a = room.actor;
         let exit = match (row.side_exit, row.left_bounds) {
             (Some(SideExit::Left), _) => "left",
@@ -142,6 +181,9 @@ fn replay_room(
                 room.stamina().to_bits()
             )
             .map_err(write_error)?;
+        }
+        if story {
+            write!(out, "\t{}", u8::from(room.story_locked())).map_err(write_error)?;
         }
         writeln!(out).map_err(write_error)?;
         if let Some(side) = row.side_exit.filter(|_| follow) {
@@ -240,6 +282,7 @@ fn run() -> Result<ExitCode, String> {
             println!("{ROOM_USAGE}");
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-route"));
             println!("{}", ROOM_USAGE.replace("replay-room", "replay-climb"));
+            println!("{}", ROOM_USAGE.replace("replay-room", "replay-story"));
             #[cfg(all(feature = "sdl2", target_os = "linux"))]
             {
                 println!("usage: strawberry-parity play-room <map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>]");
@@ -247,9 +290,10 @@ fn run() -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        Some("replay-room") => return replay_room(args, false, false),
-        Some("replay-route") => return replay_room(args, true, false),
-        Some("replay-climb") => return replay_room(args, true, true),
+        Some("replay-room") => return replay_room(args, ReplayKind::Room),
+        Some("replay-route") => return replay_room(args, ReplayKind::Route),
+        Some("replay-climb") => return replay_room(args, ReplayKind::Climb),
+        Some("replay-story") => return replay_room(args, ReplayKind::Story),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-room") => return play_room(args, false),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]

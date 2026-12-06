@@ -284,6 +284,7 @@ pub mod dialogue;
 pub mod locomotion;
 pub mod room_collision;
 pub mod room_run;
+mod story;
 pub mod terrain;
 pub mod tileset;
 pub mod vertical;

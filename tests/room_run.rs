@@ -278,3 +278,65 @@ fn wall_slide_limits_airborne_downward_motion_until_down_is_held() {
     .unwrap();
     assert_eq!(run.actor.vertical.speed, 80.0);
 }
+
+#[test]
+fn scripted_encounter_queues_then_locks_room_controls() {
+    use strawberry_parity::room_run::GripInput;
+
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[3].1 = Value::Int(232);
+    let floor = "1".repeat(29);
+    level.children[0].attributes[0].1 = Value::Text(format!("\n\n{floor}").into());
+    level.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![Node {
+            name: "npc",
+            attributes: vec![
+                ("npc", Value::Text("granny_00_house".into())),
+                ("x", Value::Int(144)),
+                ("y", Value::Int(16)),
+            ],
+            children: vec![],
+        }],
+    });
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(64, 24)).unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    assert!(!run.story_walk_cue(0));
+    assert!(!run.story_finish());
+    for _ in 0..3 {
+        run.step_with_story(idle, GripInput::default()).unwrap();
+        assert!(!run.story_locked());
+    }
+    let right_jump = RoomInput::from_code(b'3').unwrap();
+    for _ in 0..4 {
+        let tick = run
+            .step_with_story(right_jump, GripInput::default())
+            .unwrap();
+        assert!(run.story_locked());
+        assert!(!tick.motion.jumped);
+        assert_eq!(run.actor.horizontal.position(), 64);
+        assert_eq!(run.actor.vertical.axis.position(), 24);
+    }
+
+    assert!(!run.story_walk_cue(1));
+    assert!(run.story_walk_cue(0));
+    assert!(!run.story_walk_cue(0));
+    for _ in 0..60 {
+        run.step_with_story(idle, GripInput::default()).unwrap();
+    }
+    assert!(run.actor.horizontal.position() >= 88);
+    assert!(run.story_walk_cue(1));
+    assert!(!run.story_finish());
+    for _ in 0..100 {
+        run.step_with_story(idle, GripInput::default()).unwrap();
+    }
+    assert_eq!(run.actor.horizontal.position(), 160);
+    assert!(run.story_finish());
+    assert!(!run.story_locked());
+    assert!(!run.story_finish());
+    run.step_with_story(right_jump, GripInput::default())
+        .unwrap();
+    assert!(!run.story_locked());
+}

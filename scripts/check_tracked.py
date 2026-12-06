@@ -22,6 +22,7 @@ ALLOWED = {
     "src/climb.rs", "tests/climb.rs", "docs/climb-kinematics.md",
     "src/dialogue.rs", "tests/dialogue.rs", "docs/dialogue-format.md",
     "docs/port-progress.svg", "scripts/render_progress.py",
+    "src/story.rs", "docs/story-replay.md",
 }
 
 def main():

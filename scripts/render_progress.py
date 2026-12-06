@@ -20,6 +20,7 @@ CHECKED = {
     "movement": ("horizontal-oracle", "linux_140_horizontal_speed horizontal_speed toward"),
     "room_collision": ("room-replay", "from_room blocks_posture"),
     "room_run": ("room-replay", "step_with_grip side_exit side_neighbor enter_side_room"),
+    "story": ("story-replay", "load sample drive settle"),
     "terrain": ("room-terrain", "read from_room tile_is_solid overlaps"),
     "tileset": ("tileset-format", "decode rule"),
     "vertical": ("vertical-oracle", "update_fall_cap update_velocity move_axis"),
