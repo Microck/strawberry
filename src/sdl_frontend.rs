@@ -569,6 +569,35 @@ impl ShakeRng {
     }
 }
 
+#[derive(Default)]
+struct BridgeCoda {
+    age: Option<u16>,
+}
+
+impl BridgeCoda {
+    const RISE_START: u16 = 242;
+    const SCENE_END: u16 = 482;
+    const WIPE_START: u16 = 663;
+    const EXIT: u16 = 696;
+
+    fn step(&mut self, grounded: bool) {
+        self.age = match self.age {
+            Some(age) => Some((age + 1).min(Self::EXIT)),
+            None if grounded => Some(0),
+            None => None,
+        };
+    }
+
+    fn visual(&self) -> Option<(f32, f32)> {
+        let age = self.age.filter(|&age| age >= Self::RISE_START)?;
+        let ramp = |start, stop| f32::from(age.saturating_sub(start)) / f32::from(stop - start);
+        Some((
+            ramp(Self::RISE_START, Self::SCENE_END).min(1.0),
+            ramp(Self::WIPE_START, Self::EXIT).min(1.0),
+        ))
+    }
+}
+
 pub fn play(
     map: &Map<'_>,
     atlas_dir: Option<&Path>,
@@ -633,6 +662,7 @@ pub fn play(
     let mut player_visible = true;
     let mut dash_wait = 0u16;
     let mut dash_active = false;
+    let mut coda = BridgeCoda::default();
     let mut shake = ShakeRng::default();
     let mut next = Instant::now();
     renderer.draw(
@@ -674,6 +704,7 @@ pub fn play(
                             player_visible = true;
                             dash_wait = 0;
                             dash_active = false;
+                            coda = BridgeCoda::default();
                             shake = ShakeRng::default();
                             scene = dialogue.as_ref().map(DialogueScene::new);
                             next = Instant::now();
@@ -701,14 +732,24 @@ pub fn play(
                     room.actor.horizontal_speed,
                     room.actor.vertical.speed,
                 );
-                if landed {
-                    ended = true;
-                    unsafe {
+                coda.step(room.bridge_tutorial_grounded());
+                match coda.age {
+                    Some(BridgeCoda::RISE_START) => unsafe {
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
-                            c"Strawberry debug | Dash lesson landed, R reset".as_ptr(),
+                            c"Strawberry debug | Prologue end card".as_ptr(),
                         );
+                    },
+                    Some(BridgeCoda::EXIT) => {
+                        ended = true;
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Prologue preview ends here, R reset".as_ptr(),
+                            );
+                        }
                     }
+                    _ => {}
                 }
             } else if !ended && scene.is_some() && room.bridge_rescue_frozen() {
                 dash_wait = dash_wait.saturating_add(1);
@@ -832,6 +873,9 @@ pub fn play(
             if let (Some(dialogue), Some(scene)) = (&dialogue, &scene) {
                 dialogue.draw(scene)?;
             }
+            if let (Some(dialogue), Some((rise, fade))) = (&dialogue, coda.visual()) {
+                dialogue.draw_end_card(rise, fade)?;
+            }
             unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
             next = next.checked_add(FRAME).unwrap_or(now);
             if now.saturating_duration_since(next) > FRAME * 4 {
@@ -847,6 +891,32 @@ pub fn play(
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn end_card_timing_is_anchored_at_ground_contact() {
+        let mut coda = BridgeCoda::default();
+        for _ in 0..55 {
+            coda.step(false);
+        }
+        assert_eq!(coda.age, None);
+        coda.step(true);
+        assert_eq!(coda.age, Some(0));
+        for _ in 0..BridgeCoda::RISE_START - 1 {
+            coda.step(false);
+        }
+        assert_eq!(coda.visual(), None);
+        coda.step(false);
+        assert_eq!(coda.visual(), Some((0.0, 0.0)));
+        for _ in BridgeCoda::RISE_START..BridgeCoda::SCENE_END {
+            coda.step(false);
+        }
+        assert_eq!(coda.visual(), Some((1.0, 0.0)));
+        for _ in BridgeCoda::SCENE_END..BridgeCoda::EXIT + 2 {
+            coda.step(false);
+        }
+        assert_eq!(coda.age, Some(BridgeCoda::EXIT));
+        assert_eq!(coda.visual(), Some((1.0, 1.0)));
+    }
 
     #[test]
     fn confirm_accepts_short_taps_and_ignores_repeat() {

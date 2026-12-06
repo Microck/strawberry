@@ -114,9 +114,14 @@ In the prologue bridge room, `--story-content` also enables the authored
 bird's rescue entrance. After the player jumps into the late-bridge
 window, the preview slows the actor and bridge updates to a stop. When
 prompted, hold Up and Right and press X to dash to the ledge. Early presses
-and presses without both directions do not start the dash. The preview
-stops after the player lands on the ordinary route. The alternative
-climb, the final cutscene, and chapter progression are not implemented.
+and presses without both directions do not start the dash. Landing on
+the ordinary route starts the end-card sequence. Its text comes from
+the local English dialogue file. Both commands stop at the prologue
+exit rather than opening the next chapter.
+
+The ending uses a simple backdrop and fade. The alternate ledge climb,
+original snow, camera movement, fanfare, saves and chapter selection are
+not reproduced.
 
 Two private CelesteTAS crossings reached the original rescue. From their
 captured entrance snapshots, the Rust model matched position, carry,
@@ -131,3 +136,9 @@ Both SDL commands reached the rescue from the authored bridge spawn with
 ordinary keyboard inputs, refused an early press and a right-only press,
 then accepted Up and Right plus X and landed. Reset and quit worked.
 The same route without the option does not enter the rescue.
+
+Three native TAS runs placed the cutscene end 482 updates after first
+ground contact and the level exit 696 updates after it. Both SDL commands
+reached the local end card, displayed it centered, then stopped at the
+preview exit. This is not a full playthrough from the start or a pixel
+comparison of the original ending.
