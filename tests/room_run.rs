@@ -2052,7 +2052,7 @@ fn city_ending_takes_control_only_after_authored_trigger_overlap() {
     level.attributes[0].1 = Value::Text("lvl_end".into());
     level.children[0].children = vec![Node {
         name: "bonfire",
-        attributes: vec![("x", Value::Short(144))],
+        attributes: vec![("x", Value::Short(144)), ("y", Value::Byte(112))],
         children: vec![],
     }];
     level.children.push(Node {
@@ -2111,4 +2111,25 @@ fn city_ending_takes_control_only_after_authored_trigger_overlap() {
     );
     assert_eq!(room.actor.horizontal.position(), 86);
     assert_eq!(room.actor.horizontal_speed, 0.0);
+    assert!(!room.city_campfire_finish());
+    assert!(room.city_campfire_rest_cue());
+    assert!(!room.city_campfire_rest_cue());
+    let mut sat = false;
+    for _ in 0..800 {
+        room.step_with_dash_lifecycle(&m, jump_left, grip, true)
+            .unwrap();
+        if room.city_campfire_phase() == CityCampfirePhase::Dialogue {
+            sat = true;
+            break;
+        }
+    }
+    assert!(sat);
+    assert!((22..=27).contains(&room.actor.horizontal.position()));
+    assert_eq!(room.actor.horizontal_speed, 0.0);
+    assert!(room.city_campfire_finish());
+    for _ in 0..19 {
+        room.step_with_dash_lifecycle(&m, jump_left, grip, true)
+            .unwrap();
+    }
+    assert_eq!(room.city_campfire_phase(), CityCampfirePhase::SceneFinished);
 }

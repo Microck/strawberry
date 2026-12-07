@@ -23,7 +23,7 @@ mod terrain_preview;
 use terrain_preview::{RoomPicture, TerrainArt};
 #[path = "sdl_dialogue.rs"]
 mod dialogue_preview;
-use dialogue_preview::{DialogueAssets, DialogueScene};
+use dialogue_preview::{DialogueAssets, DialogueKind, DialogueScene};
 
 const WIDTH: i32 = 320;
 const HEIGHT: i32 = 180;
@@ -642,11 +642,16 @@ impl BridgeCoda {
     }
 }
 
+pub enum SceneContent<'a> {
+    Prologue(&'a Path),
+    Campfire(&'a Path),
+}
+
 pub fn play(
     map: &Map<'_>,
     atlas_dir: Option<&Path>,
     graphics_dir: Option<&Path>,
-    story_content: Option<&Path>,
+    story_content: Option<SceneContent<'_>>,
     mut background: impl FnMut(&str) -> Result<RoomTiles, String>,
     mut load: impl FnMut() -> Result<RoomRun, String>,
     mut follow: impl FnMut(&RoomRun, SideExit) -> Result<Option<RoomRun>, String>,
@@ -679,10 +684,17 @@ pub fn play(
             .ok_or_else(sdl_error)?,
     );
     check(unsafe { SDL_RenderSetLogicalSize(renderer.0.as_ptr(), WIDTH, HEIGHT) })?;
-    let dialogue = story_content
-        .map(|dir| DialogueAssets::load(&renderer, dir))
+    let (story_path, dialogue_kind) = match story_content {
+        Some(SceneContent::Campfire(dir)) => (Some(dir), DialogueKind::Campfire),
+        Some(SceneContent::Prologue(dir)) => (Some(dir), DialogueKind::Prologue),
+        None => (None, DialogueKind::Prologue),
+    };
+    let dialogue = story_path
+        .map(|dir| DialogueAssets::load(&renderer, dir, dialogue_kind))
         .transpose()?;
-    let mut scene = dialogue.as_ref().map(DialogueScene::new);
+    let mut scene = dialogue
+        .as_ref()
+        .map(|assets| DialogueScene::new(assets, dialogue_kind));
     let graphics_atlas = graphics_dir.map(|dir| dir.join("Atlases"));
     let rules = graphics_dir.map(TerrainArt::rules).transpose()?;
     let (frames, art) = if let Some(dir) = atlas_dir.or(graphics_atlas.as_deref()) {
@@ -752,7 +764,9 @@ pub fn play(
                             dash_active = false;
                             coda = BridgeCoda::default();
                             shake = ShakeRng::default();
-                            scene = dialogue.as_ref().map(DialogueScene::new);
+                            scene = dialogue
+                                .as_ref()
+                                .map(|assets| DialogueScene::new(assets, dialogue_kind));
                             next = Instant::now();
                             unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
                         }
@@ -899,12 +913,24 @@ pub fn play(
                     },
                     LifecycleEvent::Absent | LifecycleEvent::Recovering => {}
                 }
+                if dialogue_kind == DialogueKind::Campfire {
+                    if let Some(scene) = &mut scene {
+                        scene.advance(&mut room, confirm)?;
+                    }
+                }
                 use strawberry_parity::room_run::CityCampfirePhase;
                 let city_after = room.city_campfire_phase();
                 if city_after != city_before {
                     let status = match city_after {
                         CityCampfirePhase::Exploring => title,
                         CityCampfirePhase::Approach => c"Strawberry debug | Campfire approach",
+                        CityCampfirePhase::Rest => c"Strawberry debug | Campfire rest",
+                        CityCampfirePhase::SceneFinished => {
+                            c"Strawberry debug | Campfire scene finished, R reset"
+                        }
+                        CityCampfirePhase::Dialogue if scene.is_some() => {
+                            c"Strawberry debug | Campfire dialogue, Enter to continue"
+                        }
                         CityCampfirePhase::Dialogue => {
                             c"Strawberry debug | Campfire dialogue not yet ported, R reset"
                         }

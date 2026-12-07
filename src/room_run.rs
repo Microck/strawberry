@@ -175,6 +175,8 @@ pub enum CityCampfirePhase {
     Exploring,
     Approach,
     Dialogue,
+    Rest,
+    SceneFinished,
 }
 
 #[derive(Clone, Copy)]
@@ -186,12 +188,20 @@ enum CityEndBeat {
     Settle(u8),
     Turn(u8),
     Dialogue,
+    RestLead(u8),
+    WalkToFire(ScriptedWalk),
+    LightFire(u8),
+    WalkToRest(ScriptedWalk),
+    WaitForBird(u16),
+    FinalDialogue,
+    EndPause(u8),
+    SceneFinished,
 }
 
 #[derive(Clone, Copy)]
 struct CityEnding {
     trigger: SolidRect,
-    destination: i32,
+    fire: [i32; 2],
     beat: CityEndBeat,
 }
 
@@ -1094,12 +1104,17 @@ impl RoomRun {
         let size = |key| coord(trigger, key).filter(|&v| v > 0).ok_or(BAD);
         let right = left.checked_add(size("width")?).ok_or(BAD)?;
         let bottom = top.checked_add(size("height")?).ok_or(BAD)?;
-        let destination = self
-            .bounds
-            .left
-            .checked_add(coord(fire, "x").ok_or(BAD)?)
-            .and_then(|x| x.checked_add(40))
-            .ok_or(BAD)?;
+        let fire = [
+            self.bounds
+                .left
+                .checked_add(coord(fire, "x").ok_or(BAD)?)
+                .ok_or(BAD)?,
+            self.bounds
+                .top
+                .checked_add(coord(fire, "y").ok_or(BAD)?)
+                .ok_or(BAD)?,
+        ];
+        let destination = fire[0].checked_add(40).ok_or(BAD)?;
         if self.bounds.left > left
             || self.bounds.right < right
             || self.bounds.top > top
@@ -1115,7 +1130,7 @@ impl RoomRun {
                 right,
                 bottom,
             },
-            destination,
+            fire,
             beat: CityEndBeat::Exploring,
         });
         Ok(())
@@ -1126,9 +1141,40 @@ impl RoomRun {
             None | Some(CityEndBeat::Exploring | CityEndBeat::Pending) => {
                 CityCampfirePhase::Exploring
             }
-            Some(CityEndBeat::Dialogue) => CityCampfirePhase::Dialogue,
+            Some(CityEndBeat::Dialogue | CityEndBeat::FinalDialogue) => CityCampfirePhase::Dialogue,
+            Some(
+                CityEndBeat::RestLead(_)
+                | CityEndBeat::WalkToFire(_)
+                | CityEndBeat::LightFire(_)
+                | CityEndBeat::WalkToRest(_)
+                | CityEndBeat::WaitForBird(_)
+                | CityEndBeat::EndPause(_),
+            ) => CityCampfirePhase::Rest,
+            Some(CityEndBeat::SceneFinished) => CityCampfirePhase::SceneFinished,
             _ => CityCampfirePhase::Approach,
         }
+    }
+
+    /// The authored dialogue calls this once, after its first page closes.
+    pub fn city_campfire_rest_cue(&mut self) -> bool {
+        if let Some(ending) = &mut self.city_ending {
+            if matches!(ending.beat, CityEndBeat::Dialogue) {
+                ending.beat = CityEndBeat::RestLead(15);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Finish the campfire scene, without marking the campaign or chapter save.
+    pub fn city_campfire_finish(&mut self) -> bool {
+        if let Some(ending) = &mut self.city_ending {
+            if matches!(ending.beat, CityEndBeat::FinalDialogue) {
+                ending.beat = CityEndBeat::EndPause(18);
+                return true;
+            }
+        }
+        false
     }
 
     pub fn city_campfire_facing(&self) -> Option<Direction> {
@@ -1179,31 +1225,30 @@ impl RoomRun {
             .vertical
             .is_grounded(|y| block(CollisionProbe::Ground, x, y))?;
         let mut actor = self.actor;
-        let walking = matches!(ending.beat, CityEndBeat::Walk(_));
+        let walking = matches!(
+            ending.beat,
+            CityEndBeat::Walk(_) | CityEndBeat::WalkToFire(_) | CityEndBeat::WalkToRest(_)
+        );
         story::settle(&mut actor, grounded, walking, REFERENCE_DT);
         let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, block)?;
-        let start_walk = |actor: &mut NormalLocomotion| {
-            let walk = ScriptedWalk::new(
-                WalkTarget::Near(ending.destination),
-                actor.horizontal.position(),
-            );
+        let drive = |walk: ScriptedWalk, actor: &mut NormalLocomotion| {
             walk.drive(actor, REFERENCE_DT, |at| {
                 block(CollisionProbe::Horizontal, at, y)
-            });
-            CityEndBeat::Walk(walk)
+            })
+        };
+        let start_walk = |target, actor: &mut NormalLocomotion| {
+            let walk = ScriptedWalk::new(WalkTarget::Near(target), actor.horizontal.position());
+            drive(walk, actor);
+            walk
         };
         ending.beat = match ending.beat {
-            CityEndBeat::Pause(0) => start_walk(&mut actor),
-            CityEndBeat::Pause(ticks) => CityEndBeat::Pause(ticks - 1),
-            CityEndBeat::Walk(walk) => {
-                if walk.drive(&mut actor, REFERENCE_DT, |at| {
-                    block(CollisionProbe::Horizontal, at, y)
-                }) {
-                    CityEndBeat::Walk(walk)
-                } else {
-                    CityEndBeat::Settle(90)
-                }
+            CityEndBeat::Pause(0) => {
+                self.grip.facing = 1;
+                CityEndBeat::Walk(start_walk(ending.fire[0].checked_add(40)?, &mut actor))
             }
+            CityEndBeat::Pause(ticks) => CityEndBeat::Pause(ticks - 1),
+            CityEndBeat::Walk(walk) if drive(walk, &mut actor) => CityEndBeat::Walk(walk),
+            CityEndBeat::Walk(_) => CityEndBeat::Settle(90),
             CityEndBeat::Settle(0) => {
                 self.grip.facing = -1;
                 CityEndBeat::Turn(30)
@@ -1211,6 +1256,28 @@ impl RoomRun {
             CityEndBeat::Settle(ticks) => CityEndBeat::Settle(ticks - 1),
             CityEndBeat::Turn(0) => CityEndBeat::Dialogue,
             CityEndBeat::Turn(ticks) => CityEndBeat::Turn(ticks - 1),
+            CityEndBeat::RestLead(0) => {
+                self.grip.facing = -1;
+                CityEndBeat::WalkToFire(start_walk(ending.fire[0].checked_sub(12)?, &mut actor))
+            }
+            CityEndBeat::RestLead(ticks) => CityEndBeat::RestLead(ticks - 1),
+            CityEndBeat::WalkToFire(walk) if drive(walk, &mut actor) => {
+                CityEndBeat::WalkToFire(walk)
+            }
+            CityEndBeat::WalkToFire(_) => CityEndBeat::LightFire(131),
+            CityEndBeat::LightFire(0) => {
+                self.grip.facing = -1;
+                CityEndBeat::WalkToRest(start_walk(ending.fire[0].checked_sub(24)?, &mut actor))
+            }
+            CityEndBeat::LightFire(ticks) => CityEndBeat::LightFire(ticks - 1),
+            CityEndBeat::WalkToRest(walk) if drive(walk, &mut actor) => {
+                CityEndBeat::WalkToRest(walk)
+            }
+            CityEndBeat::WalkToRest(_) => CityEndBeat::WaitForBird(0),
+            CityEndBeat::WaitForBird(511) => CityEndBeat::FinalDialogue,
+            CityEndBeat::WaitForBird(age) => CityEndBeat::WaitForBird(age + 1),
+            CityEndBeat::EndPause(0) => CityEndBeat::SceneFinished,
+            CityEndBeat::EndPause(ticks) => CityEndBeat::EndPause(ticks - 1),
             state => state,
         };
         self.previous_jump_held = input.jump_held;

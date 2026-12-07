@@ -104,8 +104,18 @@ pub(super) struct DialogueAssets<'a> {
     steps: Vec<Step>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DialogueKind {
+    Prologue,
+    Campfire,
+}
+
 impl<'a> DialogueAssets<'a> {
-    pub(super) fn load(renderer: &'a Renderer, content: &Path) -> Result<Self, String> {
+    pub(super) fn load(
+        renderer: &'a Renderer,
+        content: &Path,
+        kind: DialogueKind,
+    ) -> Result<Self, String> {
         let dialog = content.join("Dialog");
         let text = crate::read_limit(
             &dialog.join("english.txt"),
@@ -147,9 +157,18 @@ impl<'a> DialogueAssets<'a> {
                         start >= 0 && start + i32::from(len) <= i32::from(size)
                     })
         })?;
-        let plan = plan_portrait_dialogue(&text, "CH0_GRANNY").map_err(|e| e.to_string())?;
-        if plan.opening_markup != ["anchor top"] {
-            return Err("unsupported prologue dialogue anchor".into());
+        let key = match kind {
+            DialogueKind::Prologue => "CH0_GRANNY",
+            DialogueKind::Campfire => "CH1_END",
+        };
+        let plan = plan_portrait_dialogue(&text, key).map_err(|e| e.to_string())?;
+        let expected_anchor: &[&str] = if kind == DialogueKind::Prologue {
+            &["anchor top"]
+        } else {
+            &[]
+        };
+        if plan.opening_markup != expected_anchor {
+            return Err("unsupported dialogue anchor".into());
         }
         let button = gui.upload(renderer, "textboxbutton", |sprite| {
             sprite.untrimmed_size == [40, 40]
@@ -204,7 +223,12 @@ impl<'a> DialogueAssets<'a> {
                     })
                 }
                 PortraitStep::Cue { id, silent } => {
-                    if id < 2 {
+                    if kind == DialogueKind::Campfire {
+                        if id != 0 || moves != 0 || silent {
+                            return Err("unsupported campfire dialogue cue".into());
+                        }
+                        moves += 1;
+                    } else if id < 2 {
                         if id != moves || silent {
                             return Err("unsupported prologue movement cue order".into());
                         }
@@ -216,10 +240,15 @@ impl<'a> DialogueAssets<'a> {
                 }
             });
         }
-        if moves != 2 {
-            return Err("missing prologue movement cues".into());
+        let expected_cues = if kind == DialogueKind::Prologue { 2 } else { 1 };
+        if moves != expected_cues {
+            return Err("missing authored dialogue cues".into());
         }
-        let end_card = layout_end_card(&font, texture.sprite, &text)?;
+        let end_card = if kind == DialogueKind::Prologue {
+            layout_end_card(&font, texture.sprite, &text)?
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             texture,
             button,
@@ -571,6 +600,7 @@ enum Phase<'a> {
 }
 
 pub(super) struct DialogueScene<'a> {
+    kind: DialogueKind,
     steps: &'a [Step],
     index: usize,
     phase: Phase<'a>,
@@ -579,8 +609,9 @@ pub(super) struct DialogueScene<'a> {
 }
 
 impl<'a> DialogueScene<'a> {
-    pub(super) fn new(assets: &'a DialogueAssets<'_>) -> Self {
+    pub(super) fn new(assets: &'a DialogueAssets<'_>, kind: DialogueKind) -> Self {
         Self {
+            kind,
             steps: &assets.steps,
             index: 0,
             phase: Phase::Next,
@@ -590,7 +621,12 @@ impl<'a> DialogueScene<'a> {
     }
 
     pub(super) fn advance(&mut self, room: &mut RoomRun, confirm: bool) -> Result<(), String> {
-        if !room.story_locked() {
+        use strawberry_parity::room_run::CityCampfirePhase;
+        let active = match self.kind {
+            DialogueKind::Prologue => room.story_locked(),
+            DialogueKind::Campfire => room.city_campfire_phase() == CityCampfirePhase::Dialogue,
+        };
+        if !active {
             return Ok(());
         }
         self.phase = match std::mem::replace(&mut self.phase, Phase::Next) {
@@ -625,7 +661,9 @@ impl<'a> DialogueScene<'a> {
                     Phase::Closing
                 }
             }
-            Phase::Walking if !room.story_walking() => self.next_step(room)?,
+            Phase::Walking if self.kind == DialogueKind::Campfire || !room.story_walking() => {
+                self.next_step(room)?
+            }
             other => other,
         };
         Ok(())
@@ -651,6 +689,13 @@ impl<'a> DialogueScene<'a> {
                 Some(Step::Cue { silent: false, .. }) | None if self.ease > 0.0 => {
                     return Ok(Phase::Closing);
                 }
+                Some(Step::Cue { id: 0, .. }) if self.kind == DialogueKind::Campfire => {
+                    if !room.city_campfire_rest_cue() {
+                        return Err("campfire dialogue could not start the rest cue".into());
+                    }
+                    self.index += 1;
+                    return Ok(Phase::Walking);
+                }
                 Some(Step::Cue {
                     id: id @ (0 | 1), ..
                 }) => {
@@ -663,8 +708,13 @@ impl<'a> DialogueScene<'a> {
                 // Effects and zoom/pan cues are not reproduced in this viewport.
                 Some(Step::Cue { .. }) => self.index += 1,
                 None => {
-                    if !room.story_finish() {
-                        return Err("prologue dialogue could not restore movement".into());
+                    let finished = if self.kind == DialogueKind::Campfire {
+                        room.city_campfire_finish()
+                    } else {
+                        room.story_finish()
+                    };
+                    if !finished {
+                        return Err("could not finish the dialogue scene".into());
                     }
                     return Ok(Phase::Finished);
                 }

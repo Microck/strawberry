@@ -306,11 +306,12 @@ fn replay_room(
 mod sdl_frontend;
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
-const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>] [--story-content <content-dir> | --ordinary-dash]";
+const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>] [--story-content <content-dir> | --ordinary-dash [--city-content <content-dir>]]";
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 struct PreviewOptions<'a> {
     story: Option<&'a Path>,
+    city_story: Option<&'a Path>,
     follow: bool,
     ordinary_dash: bool,
 }
@@ -332,7 +333,8 @@ fn play_room(
     if required.len() != 4 {
         return Err(usage());
     }
-    let (mut atlas, mut graphics, mut story, mut ordinary_dash) = (None, None, None, false);
+    let (mut atlas, mut graphics, mut story, mut city_story, mut ordinary_dash) =
+        (None, None, None, None, false);
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--atlas-dir") if atlas.is_none() && graphics.is_none() => {
@@ -345,8 +347,14 @@ fn play_room(
                 story = Some(args.next().ok_or_else(usage)?)
             }
             Some("--ordinary-dash") if !ordinary_dash && story.is_none() => ordinary_dash = true,
+            Some("--city-content") if city_story.is_none() && story.is_none() => {
+                city_story = Some(args.next().ok_or_else(usage)?)
+            }
             _ => return Err(usage()),
         }
+    }
+    if city_story.is_some() && !ordinary_dash {
+        return Err(usage());
     }
     let bytes = read_limit(
         Path::new(&required[0]),
@@ -374,6 +382,7 @@ fn play_room(
         graphics.as_deref().map(Path::new),
         PreviewOptions {
             story: story.as_deref().map(Path::new),
+            city_story: city_story.as_deref().map(Path::new),
             follow,
             ordinary_dash,
         },
@@ -443,6 +452,7 @@ fn play_chapter_preview(
         Some(&content.join("Graphics")),
         PreviewOptions {
             story: prologue.then_some(content),
+            city_story: (!prologue).then_some(content),
             follow: true,
             ordinary_dash: !prologue,
         },
@@ -463,7 +473,10 @@ fn play_viewport(
         map,
         atlas,
         graphics,
-        options.story,
+        options
+            .story
+            .map(sdl_frontend::SceneContent::Prologue)
+            .or_else(|| options.city_story.map(sdl_frontend::SceneContent::Campfire)),
         |name| {
             let level = map
                 .root
