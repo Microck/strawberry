@@ -348,4 +348,9 @@ triggered by a confirm press is a separate behavior.
 Press **Enter** after a pit death to shorten the wait before reload. In the
 Linux capture, confirming on the fourth or nineteenth raw update after the
 fall caused a reload 32 updates after the press. Confirming late did not
-delay the default reload. This covers pits; spike-death timing is separate.
+delay the default reload.
+
+Spike deaths have four initial raw updates when confirming is ignored. Once
+that freeze ends, confirming can shorten the reload the same way. Four
+Linux CelesteTAS cases matched 2,160 visible movement samples and 360
+player-absent ticks, including both pit and spike checkpoint recoveries.
