@@ -1273,6 +1273,7 @@ pub enum SceneContent<'a> {
     Campfire(&'a Path),
     OldSite(&'a Path),
     Resort(&'a Path),
+    Ridge,
 }
 
 fn scene_track(content: Option<&SceneContent<'_>>, room: &RoomRun) -> Option<local_audio::Track> {
@@ -1288,6 +1289,7 @@ fn scene_track(content: Option<&SceneContent<'_>>, room: &RoomRun) -> Option<loc
             Some(Track::ResortOshiro)
         }
         SceneContent::Resort(_) => Some(Track::ResortIntro),
+        SceneContent::Ridge => None,
         SceneContent::Prologue(_) => Some(Track::Prologue),
         SceneContent::Campfire(_) => Some(Track::City),
         SceneContent::OldSite(_) if room.name.starts_with("lvl_end_") => Some(Track::OldSiteAwake),
@@ -1376,7 +1378,9 @@ pub fn play(
         Some(SceneContent::Campfire(dir)) => (Some(dir), DialogueKind::Campfire),
         Some(SceneContent::OldSite(dir)) => (Some(dir), DialogueKind::Badeline),
         Some(SceneContent::Prologue(dir)) => (Some(dir), DialogueKind::Prologue),
-        Some(SceneContent::Resort(_)) | None => (None, DialogueKind::Prologue),
+        Some(SceneContent::Resort(_) | SceneContent::Ridge) | None => {
+            (None, DialogueKind::Prologue)
+        }
     };
     let dialogue = story_path
         .map(|dir| DialogueAssets::load(&renderer, dir, dialogue_kind))
@@ -1455,6 +1459,13 @@ pub fn play(
             SDL_SetWindowTitle(
                 window.0.as_ptr(),
                 c"Strawberry debug | Old Site wake-up".as_ptr(),
+            )
+        };
+    } else if matches!(story_content, Some(SceneContent::Ridge)) {
+        unsafe {
+            SDL_SetWindowTitle(
+                window.0.as_ptr(),
+                c"Strawberry debug | Golden Ridge arrival".as_ptr(),
             )
         };
     } else if matches!(story_content, Some(SceneContent::Resort(_))) {
@@ -2208,7 +2219,7 @@ pub fn play(
                     unsafe {
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
-                            c"Strawberry preview | Celestial Resort complete, Enter to leave"
+                            c"Strawberry preview | Celestial Resort complete, Enter for Golden Ridge"
                                 .as_ptr(),
                         );
                     }

@@ -9,7 +9,8 @@ use std::{
 };
 
 const MAGIC: &str = "strawberry-campaign-preview-v1";
-const MAX_CHAPTERS: u8 = 4;
+pub(crate) const PLAYABLE_CHAPTERS: usize = 5;
+const MAX_CLEARED_CHAPTERS: u8 = 4;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Completed previews form a prefix of the campaign. The value also identifies
@@ -67,22 +68,29 @@ impl CampaignProgress {
         };
         let count = digit
             .checked_sub(b'0')
-            .filter(|&n| n <= MAX_CHAPTERS)
+            .filter(|&n| n <= MAX_CLEARED_CHAPTERS)
             .ok_or_else(invalid)?;
         Ok(Self { completed: count })
     }
 
     pub(crate) fn next(self) -> Option<u8> {
-        (self.completed < MAX_CHAPTERS).then_some(self.completed)
+        (usize::from(self.completed) < PLAYABLE_CHAPTERS).then_some(self.completed)
+    }
+
+    /// Advance only to the adjacent, already unlocked preview.
+    pub(crate) fn after(self, chapter: u8) -> Option<u8> {
+        chapter.checked_add(1).filter(|&next| {
+            usize::from(next) < PLAYABLE_CHAPTERS && next <= self.unlocked_through()
+        })
     }
 
     pub(crate) fn unlocked_through(self) -> u8 {
-        self.completed.min(MAX_CHAPTERS - 1)
+        self.completed
     }
 
-    /// Recording a replay or an out-of-order clear does not advance this save.
+    /// Recording a replay, out-of-order clear, or arrival-only preview cannot advance this save.
     pub(crate) fn record(&mut self, chapter: u8) -> bool {
-        if self.next() != Some(chapter) {
+        if self.completed != chapter || chapter >= MAX_CLEARED_CHAPTERS {
             return false;
         }
         self.completed += 1;
@@ -168,13 +176,17 @@ mod tests {
         let mut p = CampaignProgress::default();
         assert_eq!(p.next(), Some(0));
         assert!(!p.record(1));
+        assert_eq!(p.after(0), None);
         assert!(p.record(0));
+        assert_eq!(p.after(0), Some(1));
+        assert_eq!(p.after(1), None);
         assert!(!p.record(0));
         assert!(p.record(1));
         assert!(p.record(2));
         assert_eq!(p.next(), Some(3));
         assert!(p.record(3));
-        assert_eq!(p.next(), None);
+        assert_eq!(p.next(), Some(4));
+        assert_eq!(p.unlocked_through(), 4);
         assert!(!p.record(4));
     }
 
@@ -193,6 +205,22 @@ mod tests {
         cursor.nudge(-1);
         assert_eq!(cursor.selected(), 1);
         assert!(!cursor.unlocked(2));
+    }
+
+    #[test]
+    fn resort_clear_unlocks_ridge_without_recording_a_ridge_clear() {
+        let mut progress =
+            CampaignProgress::decode("strawberry-campaign-preview-v1\ncomplete=4\n").unwrap();
+        let mut cursor = ChapterCursor::new(progress);
+        assert!(cursor.unlocked(4));
+        assert_eq!(cursor.selected(), 4);
+        cursor.nudge(1);
+        assert_eq!(cursor.selected(), 0);
+        assert!(!progress.record(4));
+        assert_eq!(progress.next(), Some(4));
+        assert_eq!(progress.after(3), Some(4));
+        assert_eq!(progress.after(4), None);
+        assert_eq!(progress.after(u8::MAX), None);
     }
 
     #[test]
