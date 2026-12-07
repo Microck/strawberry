@@ -2,7 +2,7 @@
 
 use std::{path::Path, ptr::NonNull, thread, time::Duration};
 
-use crate::campaign::ChapterCursor;
+use crate::campaign::{ChapterCursor, PLAYABLE_CHAPTERS};
 use strawberry_parity::font::BitmapFont;
 
 use super::{
@@ -13,12 +13,19 @@ use super::{
     WIDTH, WINDOW_CENTERED, WINDOW_RESIZABLE,
 };
 
-const LABELS: [&str; 4] = ["Prologue", "Forsaken City", "Old Site", "Celestial Resort"];
-const WINDOW_LABELS: [&std::ffi::CStr; 4] = [
+const LABELS: [&str; PLAYABLE_CHAPTERS] = [
+    "Prologue",
+    "Forsaken City",
+    "Old Site",
+    "Celestial Resort",
+    "Golden Ridge",
+];
+const WINDOW_LABELS: [&std::ffi::CStr; PLAYABLE_CHAPTERS] = [
     c"Strawberry preview | Prologue",
     c"Strawberry preview | Forsaken City",
     c"Strawberry preview | Old Site",
     c"Strawberry preview | Celestial Resort",
+    c"Strawberry preview | Golden Ridge",
 ];
 
 struct LabelFont<'a> {
@@ -89,13 +96,13 @@ fn draw_menu(
     text.draw("Strawberry", 34, 12, 0.41, (252, 227, 240))?;
     text.draw("Chapter preview", 35, 44, 0.23, (172, 173, 209))?;
     for (i, label) in LABELS.into_iter().enumerate() {
-        let line = 65 + i as i32 * 25;
+        let line = 63 + i as i32 * 20;
         let selected = cursor.selected() as usize == i;
         if selected {
             renderer.color((68, 42, 75))?;
-            renderer.fill(28, line, WIDTH - 56, 22)?;
+            renderer.fill(28, line, WIDTH - 56, 18)?;
             renderer.color((230, 102, 150))?;
-            renderer.fill(28, line, 2, 22)?;
+            renderer.fill(28, line, 2, 18)?;
         }
         let unlocked = cursor.unlocked(i as u8);
         let color = if unlocked {

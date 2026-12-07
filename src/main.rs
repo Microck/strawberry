@@ -317,6 +317,7 @@ struct PreviewOptions<'a> {
     city_story: Option<&'a Path>,
     old_site_story: Option<&'a Path>,
     resort_intro: Option<&'a Path>,
+    ridge_arrival: bool,
     old_site_wake: bool,
     dormant_dreams: bool,
     dream_dash: bool,
@@ -400,6 +401,7 @@ fn play_room(
             city_story: city_story.as_deref().map(Path::new),
             old_site_story: None,
             resort_intro: None,
+            ridge_arrival: false,
             old_site_wake: false,
             dormant_dreams,
             dream_dash,
@@ -418,16 +420,26 @@ enum PreviewChapter {
     ForsakenCity,
     OldSite,
     CelestialResort,
+    GoldenRidge,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 impl PreviewChapter {
+    const ALL: [Self; campaign::PLAYABLE_CHAPTERS] = [
+        Self::Prologue,
+        Self::ForsakenCity,
+        Self::OldSite,
+        Self::CelestialResort,
+        Self::GoldenRidge,
+    ];
+
     fn command(self) -> &'static str {
         match self {
             Self::Prologue => "play-prologue-preview",
             Self::ForsakenCity => "play-city-preview",
             Self::OldSite => "play-old-site-preview",
             Self::CelestialResort => "play-resort-preview",
+            Self::GoldenRidge => "play-ridge-preview",
         }
     }
 
@@ -437,6 +449,7 @@ impl PreviewChapter {
             Self::ForsakenCity => ("Maps/1-ForsakenCity.bin", "lvl_1"),
             Self::OldSite => ("Maps/2-OldSite.bin", "lvl_start"),
             Self::CelestialResort => ("Maps/3-CelestialResort.bin", "lvl_s0"),
+            Self::GoldenRidge => ("Maps/4-GoldenRidge.bin", "lvl_a-00"),
         }
     }
 }
@@ -474,7 +487,7 @@ fn play_chapter(
     )?;
     let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
     let [x, y] = match chapter {
-        PreviewChapter::OldSite | PreviewChapter::CelestialResort => {
+        PreviewChapter::OldSite | PreviewChapter::CelestialResort | PreviewChapter::GoldenRidge => {
             RoomRun::spawn_at(&map, room, 0)
         }
         _ => RoomRun::single_spawn(&map, room),
@@ -498,6 +511,7 @@ fn play_chapter(
             old_site_story: matches!(chapter, PreviewChapter::OldSite).then_some(content),
             old_site_wake: matches!(chapter, PreviewChapter::OldSite),
             resort_intro: matches!(chapter, PreviewChapter::CelestialResort).then_some(content),
+            ridge_arrival: matches!(chapter, PreviewChapter::GoldenRidge),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
             dream_dash: false,
             follow: true,
@@ -527,12 +541,7 @@ fn play_campaign(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitC
         progress.next()
     };
     while let Some(index) = next {
-        let chapter = [
-            PreviewChapter::Prologue,
-            PreviewChapter::ForsakenCity,
-            PreviewChapter::OldSite,
-            PreviewChapter::CelestialResort,
-        ][usize::from(index)];
+        let chapter = PreviewChapter::ALL[usize::from(index)];
         let result = play_chapter(content, chapter, true)?;
         let new_clear = result.completed && progress.record(index);
         if new_clear {
@@ -540,8 +549,8 @@ fn play_campaign(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitC
                 .save(save)
                 .map_err(|error| format!("write preview save: {error}"))?;
         }
-        next = if result.advance && new_clear {
-            progress.next()
+        next = if result.advance && result.completed {
+            progress.after(index)
         } else {
             None
         };
@@ -574,7 +583,10 @@ fn play_viewport(
                         .old_site_story
                         .map(sdl_frontend::SceneContent::OldSite)
                 })
-                .or(options.resort_intro.map(sdl_frontend::SceneContent::Resort)),
+                .or(options.resort_intro.map(sdl_frontend::SceneContent::Resort))
+                .or(options
+                    .ridge_arrival
+                    .then_some(sdl_frontend::SceneContent::Ridge)),
         },
         |name| {
             let level = map
@@ -695,12 +707,7 @@ fn run() -> Result<ExitCode, String> {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-campaign-preview <content-dir> <save.strawberry> [--chapter-select]");
-                for chapter in [
-                    PreviewChapter::Prologue,
-                    PreviewChapter::ForsakenCity,
-                    PreviewChapter::OldSite,
-                    PreviewChapter::CelestialResort,
-                ] {
+                for chapter in PreviewChapter::ALL {
                     println!(
                         "usage: strawberry-parity {} <content-dir>",
                         chapter.command()
@@ -737,6 +744,10 @@ fn run() -> Result<ExitCode, String> {
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-resort-preview") => {
             return play_chapter_preview(args, PreviewChapter::CelestialResort)
+        }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-ridge-preview") => {
+            return play_chapter_preview(args, PreviewChapter::GoldenRidge)
         }
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {
