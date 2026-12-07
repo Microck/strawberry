@@ -3032,12 +3032,13 @@ fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
         }],
     }];
 
-    let floor = "0".repeat(30) + "\n";
+    let empty = "0".repeat(30) + "\n";
+    let ledge = "1".repeat(26) + &"0".repeat(4) + "\n";
     room.children.push(Node {
         name: "solids",
         attributes: vec![(
             "innerText",
-            Value::Text((floor.repeat(12) + &"1".repeat(30)).into()),
+            Value::Text((empty.repeat(12) + &ledge + &"1".repeat(30)).into()),
         )],
         children: vec![],
     });
@@ -3129,9 +3130,36 @@ fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
     assert_eq!(run.actor.horizontal_speed, 0.0);
     assert!(!run.resort_ending_at_preview_boundary());
     assert!(run.resort_farewell_finish());
-    assert!(run.resort_ending_at_preview_boundary());
+    assert!(!run.resort_ending_at_preview_boundary());
     assert!(!run.resort_farewell_dialogue());
     assert!(!run.resort_farewell_finish());
+    let farewell_x = run.actor.horizontal.position();
+    for _ in 0..44 {
+        step(&mut run);
+        assert!(!run.resort_ending_exit_running());
+        assert_eq!(run.actor.horizontal.position(), farewell_x);
+    }
     step(&mut run);
-    assert_eq!(run.actor.vertical.axis.position(), 104);
+    assert!(run.resort_ending_exit_running());
+    let mut ran = false;
+    let mut fell = false;
+    for _ in 0..100 {
+        let row = step(&mut run);
+        assert!(!row.motion.jumped);
+        ran |= run.actor.horizontal_speed == 90.0;
+        fell |= run.actor.vertical.speed > 0.0;
+        if run.resort_ending_at_preview_boundary() {
+            break;
+        }
+    }
+    assert!(ran && fell && run.resort_ending_at_preview_boundary());
+    assert_eq!(run.actor.vertical.axis.position(), 112);
+    assert!(
+        run.actor
+            .horizontal
+            .position()
+            .abs_diff(run.bounds.right - 5)
+            <= 2
+    );
+    assert_eq!(run.actor.horizontal_speed, 0.0);
 }

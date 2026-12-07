@@ -1286,9 +1286,15 @@ impl RoomRun {
     }
 
     pub fn resort_farewell_finish(&mut self) -> bool {
+        let x = self.actor.horizontal.position();
         self.rooftop_ending_run
             .as_mut()
-            .is_some_and(RooftopEndingRun::finish_farewell)
+            .is_some_and(|run| run.finish_farewell(x, self.bounds.right))
+    }
+
+    pub fn resort_ending_exit_running(&self) -> bool {
+        self.rooftop_ending_run
+            .is_some_and(RooftopEndingRun::exit_running)
     }
 
     pub fn resort_ending_at_preview_boundary(&self) -> bool {
@@ -2990,6 +2996,39 @@ impl RoomRun {
         })
     }
 
+    fn step_resort_exit(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let run = self.rooftop_ending_run.as_mut()?;
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(self.bounds.left)
+                .zip(y.checked_sub(self.bounds.top))
+                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+        };
+        let grounded = self
+            .actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, self.actor.horizontal.position(), y))?;
+        let moving = run.drive_exit(&mut self.actor, REFERENCE_DT);
+        self.grip.facing = 1;
+        story::settle(&mut self.actor, grounded, moving, REFERENCE_DT);
+        let (blocked_x, blocked_y) = self.actor.integrate_velocity(REFERENCE_DT, blocks)?;
+        let grounded_after = self
+            .actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, self.actor.horizontal.position(), y))?;
+        run.settle_exit(grounded_after, self.actor.horizontal_speed == 0.0);
+        self.previous_jump_held = input.jump_held;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
     fn step_resort_dialogue(&mut self, input: RoomInput) -> Option<RoomTick> {
         let mut refresh_gates = false;
         let mut actor = self.actor;
@@ -3159,6 +3198,12 @@ impl RoomRun {
                     let row = self
                         .step_resort_collapse(input)
                         .ok_or(TerrainError("invalid Resort collapse motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
+                if self.resort_ending_exit_running() {
+                    let row = self
+                        .step_resort_exit(input)
+                        .ok_or(TerrainError("invalid Resort exit motion"))?;
                     return Ok((row, LifecycleEvent::Active));
                 }
                 if self.lobby.is_some_and(Lobby::controls_locked)

@@ -1536,6 +1536,7 @@ pub fn play(
                 let roof_controls_before = room.resort_rooftop_locked();
                 let ending_approach_before = room.resort_ending_approach_active();
                 let ending_fall_before = room.resort_ending_collapsing();
+                let ending_exit_before = room.resort_ending_exit_running();
                 let ending_boundary_before = room.resort_ending_at_preview_boundary();
                 let phone_before = room
                     .old_site_phone_state()
@@ -1844,8 +1845,10 @@ pub fn play(
                     Some(c"Strawberry debug | Resort roof collapse")
                 } else if ending_fall_before && room.resort_ending_on_lower_floor() {
                     Some(c"Strawberry debug | Resort ending landing preview")
+                } else if !ending_exit_before && room.resort_ending_exit_running() {
+                    Some(c"Strawberry debug | Resort ending exit run")
                 } else if !ending_boundary_before && room.resort_ending_at_preview_boundary() {
-                    Some(c"Strawberry debug | Resort farewell preview boundary")
+                    Some(c"Strawberry debug | Resort ending exit preview boundary")
                 } else {
                     None
                 };
