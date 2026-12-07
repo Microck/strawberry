@@ -1489,3 +1489,43 @@ fn grounded_down_diagonal_dash_uses_a_short_horizontal_slide() {
         );
     }
 }
+
+#[test]
+fn a_falling_duck_stands_only_after_clearing_an_overhang() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    level.children[0].attributes[0].1 = Value::Text("0000\n0100\n1000".into());
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let down = GripInput {
+        held: false,
+        motion: ClimbMotion::Down,
+    };
+    let mut r = RoomRun::load(&m, "lvl_test", checkpoint(-28, 24)).unwrap();
+    r.step_with_grip(idle, down).unwrap();
+    assert_eq!(r.collider_height(), 6);
+
+    r.actor.horizontal = PixelAxis::new(-20);
+    r.actor.vertical.axis = PixelAxis::new(24);
+    r.step_with_grip(idle, GripInput::default()).unwrap();
+    assert_eq!(r.collider_height(), 6, "standing would hit the overhang");
+
+    r.actor.horizontal = PixelAxis::new(-12);
+    r.actor.vertical.axis = PixelAxis::new(24);
+    r.actor.vertical.speed = -40.0;
+    r.step_with_grip(idle, GripInput::default()).unwrap();
+    assert_eq!(r.collider_height(), 6, "the actor is still rising");
+
+    r.actor.vertical.axis = PixelAxis::new(24);
+    r.actor.vertical.speed = 40.0;
+    r.step_with_grip(idle, GripInput::default()).unwrap();
+    assert_eq!(r.collider_height(), 6, "ground grace has not expired");
+    for _ in 0..5 {
+        r.step_with_grip(idle, GripInput::default()).unwrap();
+    }
+    assert_eq!(
+        r.collider_height(),
+        11,
+        "the full collider is clear during the fall"
+    );
+}

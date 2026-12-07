@@ -1411,6 +1411,9 @@ impl RoomRun {
             blocked_y: false,
         };
         if let Some(mut dash) = control.active {
+            if dash.uses_grounded_duck() && !dash.freezes_world_next() {
+                actor.vertical.advance_ground_grace(grounded, REFERENCE_DT);
+            }
             let bursting = dash.next_is_burst();
             let tile_contact = Cell::new(false);
             let phase = dash.step_with_room_contact(
@@ -1530,7 +1533,9 @@ impl RoomRun {
                     self.grip.crouched = true;
                 }
                 control.active = Some(if duck_start {
-                    OrdinaryDash::start_grounded_duck(&mut actor, facing)
+                    let dash = OrdinaryDash::start_grounded_duck(&mut actor, facing);
+                    actor.vertical.advance_ground_grace(true, REFERENCE_DT);
+                    dash
                 } else {
                     OrdinaryDash::start(&mut actor, facing)
                 });
@@ -1715,6 +1720,13 @@ impl RoomRun {
                 let down = grip_input.motion == ClimbMotion::Down;
                 if grounded {
                     grip.crouched = down || grip.crouched && solid(x, y);
+                } else if grip.crouched
+                    && actor.vertical.speed >= 0.0
+                    && !actor.vertical.can_ground_jump(false, dt)
+                    && !solid(x, y)
+                {
+                    // A falling duck can stand once the full-height hitbox fits.
+                    grip.crouched = false;
                 }
                 let posture_collision = |probe, x, y| block_at(probe, x, y, grip.crouched);
                 let toward = if grip.facing > 0 {

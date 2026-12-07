@@ -47,6 +47,13 @@ horizontal dash. All 60 player position and velocity samples through
 dash exit agreed at f32 precision. Airborne landing conversions,
 jump extensions and the subsequent wall-slide response are separate.
 
+A falling crouch stands again when the standing collider fits and the
+brief ground grace period has expired. Duck-dash motion updates that
+grace while crossing a ledge. Two native Linux CelesteTAS ledge replays
+matched all 66 position, velocity and posture samples, including the
+different stand-up ticks after horizontal and downward-diagonal dashes.
+This does not cover overhead dash entry or wall-jump extensions.
+
 ## After a free dash
 
 After an unobstructed dash ends, automatic jump remains active until landing
