@@ -178,6 +178,7 @@ struct DashControl {
     charged: bool,
     cooldown: f32,
     refill_delay: f32,
+    floor_snap_updates: u8,
 }
 
 impl Default for DashControl {
@@ -187,6 +188,7 @@ impl Default for DashControl {
             charged: true,
             cooldown: 0.0,
             refill_delay: 0.0,
+            floor_snap_updates: 0,
         }
     }
 }
@@ -992,7 +994,7 @@ impl RoomRun {
             ));
         }
         let (row, phase) = self.advance_lifecycle(map, input, grip, |room, input, grip| {
-            room.step_with_grip_dt(input, grip, dt)
+            room.step_with_grip_dt(input, grip, dt, false)
         })?;
         Ok((row, phase, dt))
     }
@@ -1374,7 +1376,7 @@ impl RoomRun {
     /// Drive ordinary movement and stationary-wall grip. Dynamic surfaces,
     /// jump/dash from a grip, and special regrabs are not supported.
     pub fn step_with_grip(&mut self, input: RoomInput, grip_input: GripInput) -> Option<RoomTick> {
-        self.step_with_grip_dt(input, grip_input, REFERENCE_DT)
+        self.step_with_grip_dt(input, grip_input, REFERENCE_DT, false)
     }
 
     /// Turn on the stationary-room dash preview, independent of scripted scenes.
@@ -1509,6 +1511,9 @@ impl RoomRun {
                 // another launch. Near the apex the normal gravity step still
                 // treats Jump as held, even if the player released the button.
                 self.automatic_jump = true;
+                if phase == DashTick::Exit && !crouched && dash.horizontal_side().is_some() {
+                    control.floor_snap_updates = 6;
+                }
                 if dash.uses_grounded_duck() && control.refill_delay == 0.0 {
                     let x = actor.horizontal.position().checked_sub(bounds.left)?;
                     let y = actor
@@ -1563,9 +1568,15 @@ impl RoomRun {
                 control.charged = false;
                 control.cooldown = 0.2;
                 control.refill_delay = 0.1;
+                control.floor_snap_updates = 0;
                 self.jump_buffer = self.jump_buffer.map(|_| 0.0);
             } else {
-                let row = self.step_with_grip(input, grip)?;
+                let floor_snap = control.floor_snap_updates > 0;
+                control.floor_snap_updates = control.floor_snap_updates.saturating_sub(1);
+                let row = self.step_with_grip_dt(input, grip, REFERENCE_DT, floor_snap)?;
+                if row.motion.jumped {
+                    control.floor_snap_updates = 0;
+                }
                 self.ordinary_dash = Some(control);
                 return Some(row);
             }
@@ -1588,6 +1599,7 @@ impl RoomRun {
         input: RoomInput,
         grip_input: GripInput,
         dt: f32,
+        dash_floor_snap: bool,
     ) -> Option<RoomTick> {
         if self.ended || !self.in_bounds() {
             return None;
@@ -1804,12 +1816,24 @@ impl RoomRun {
                     tick.jumped = true;
                     (tick.blocked_x, tick.blocked_y) = actor.integrate_velocity(dt, blocked)?;
                 } else {
+                    let dash_floor_snap = dash_floor_snap
+                        && !grip.crouched
+                        && !self.spike_checkpoint.as_ref().is_some_and(|checkpoint| {
+                            (1..=3).any(|dy| {
+                                let mut probe = actor;
+                                y.checked_add(dy).is_none_or(|py| {
+                                    probe.vertical.axis = PixelAxis::new(py);
+                                    checkpoint.field.touches(probe, grip.crouched)
+                                })
+                            })
+                        });
                     tick = actor.step_with_posture(
                         direction,
                         jump,
                         NormalPosture {
                             fast_fall: down,
                             crouched: grip.crouched,
+                            dash_floor_snap,
                             slide_cap,
                             jump_lift: self.zip_lift.boost(),
                         },

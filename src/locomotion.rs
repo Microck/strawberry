@@ -36,6 +36,7 @@ pub enum CollisionProbe {
 pub(crate) struct NormalPosture {
     pub(crate) fast_fall: bool,
     pub(crate) crouched: bool,
+    pub(crate) dash_floor_snap: bool,
     pub(crate) slide_cap: Option<f32>,
     pub(crate) jump_lift: [f32; 2],
 }
@@ -137,6 +138,17 @@ impl NormalLocomotion {
             next.vertical
                 .axis
                 .advance_until_blocked(-40.0 * dt, |y| blocked(CollisionProbe::Up, x, y))?;
+        }
+        if posture.dash_floor_snap && !grounded && !jumped && next.vertical.speed >= 0.0 {
+            for distance in 1..=3 {
+                let below = y.checked_add(distance)?;
+                if blocked(CollisionProbe::Down, x, below) {
+                    // Snap to the last clear whole-pixel foot position, then
+                    // let this normal update integrate velocity as usual.
+                    next.vertical.axis = PixelAxis::new(below.checked_sub(1)?);
+                    break;
+                }
+            }
         }
         let (blocked_x, blocked_y) = next.integrate_velocity(dt, &mut blocked)?;
         *self = next;

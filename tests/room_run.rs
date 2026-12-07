@@ -1568,3 +1568,35 @@ fn timed_lateral_handoff_preserves_the_active_dash_and_locks_input() {
     assert_eq!(next.actor.horizontal.position(), 8);
     assert_eq!(next.actor.horizontal_speed, 240.0);
 }
+
+#[test]
+fn horizontal_dash_snaps_to_a_floor_only_within_the_three_pixel_probe() {
+    use strawberry_parity::room_run::GripInput;
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.children.push(Node {
+        name: "solids",
+        attributes: vec![(
+            "innerText",
+            Value::Text(format!("{}{}", "\n".repeat(14), "1".repeat(48)).into()),
+        )],
+        children: vec![],
+    });
+    let right = RoomInput::from_code(b'2').unwrap();
+    let jump = RoomInput::from_code(b'3').unwrap();
+    for (y, expected) in [(118, 120), (117, 117)] {
+        let mut r = RoomRun::load(&m, "lvl_test", checkpoint(-72, y)).unwrap();
+        r.enable_ordinary_dash();
+        for i in 0..15 {
+            r.step_with_dash(right, GripInput::default(), i == 0)
+                .unwrap();
+        }
+        let row = r
+            .step_with_dash(right, GripInput::default(), false)
+            .unwrap();
+        assert!(!row.motion.before_move_grounded);
+        assert_eq!(r.actor.vertical.axis.position(), expected);
+        let row = r.step_with_dash(jump, GripInput::default(), false).unwrap();
+        assert_eq!(row.motion.jumped, y == 118);
+    }
+}
