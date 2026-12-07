@@ -64,6 +64,13 @@ impl RoomInput {
     }
 }
 
+/// One raw dash input sample. Releasing the button cancels an unspent buffer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DashInput {
+    pub pressed: bool,
+    pub held: bool,
+}
+
 /// Additional controls for the preview's stationary room climb.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GripInput {
@@ -179,6 +186,7 @@ struct DashControl {
     cooldown: f32,
     refill_delay: f32,
     floor_snap_updates: u8,
+    button_buffer: f32,
 }
 
 impl Default for DashControl {
@@ -189,6 +197,7 @@ impl Default for DashControl {
             cooldown: 0.0,
             refill_delay: 0.0,
             floor_snap_updates: 0,
+            button_buffer: 0.0,
         }
     }
 }
@@ -935,6 +944,18 @@ impl RoomRun {
         })
     }
 
+    pub fn step_with_buffered_dash_lifecycle(
+        &mut self,
+        map: &Map<'_>,
+        input: RoomInput,
+        grip: GripInput,
+        dash: DashInput,
+    ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
+        self.advance_lifecycle(map, input, grip, |runner, input, grip| {
+            runner.step_dash_button(input, grip, dash.pressed, Some(dash.held))
+        })
+    }
+
     pub fn has_fall_lifecycle(&self) -> bool {
         self.fall_checkpoint.is_some()
     }
@@ -1401,6 +1422,16 @@ impl RoomRun {
         grip: GripInput,
         pressed: bool,
     ) -> Option<RoomTick> {
+        self.step_dash_button(input, grip, pressed, None)
+    }
+
+    fn step_dash_button(
+        &mut self,
+        input: RoomInput,
+        grip: GripInput,
+        pressed: bool,
+        held: Option<bool>,
+    ) -> Option<RoomTick> {
         let Some(mut control) = self.ordinary_dash else {
             return self.step_with_grip(input, grip);
         };
@@ -1413,6 +1444,16 @@ impl RoomRun {
         if self.ended || !self.in_bounds() {
             return None;
         }
+        if let Some(held) = held {
+            control.button_buffer = if pressed {
+                0.08
+            } else if held {
+                (control.button_buffer - REFERENCE_DT).max(0.0)
+            } else {
+                0.0
+            };
+        }
+        let pressed = pressed || held.is_some() && control.button_buffer > 0.0;
         let collision = &self.collision;
         let bounds = self.bounds;
         let crouched = self.grip.crouched;
@@ -1569,6 +1610,7 @@ impl RoomRun {
                 control.cooldown = 0.2;
                 control.refill_delay = 0.1;
                 control.floor_snap_updates = 0;
+                control.button_buffer = 0.0;
                 self.jump_buffer = self.jump_buffer.map(|_| 0.0);
             } else {
                 let floor_snap = control.floor_snap_updates > 0;
@@ -2013,11 +2055,15 @@ impl RoomRun {
                 remaining: 40,
             });
             next.actor = self.actor;
-            next.ordinary_dash = self.ordinary_dash;
+            next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
+                button_buffer: 0.0,
+                ..control
+            });
             next.automatic_jump = self.automatic_jump;
         } else {
             next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
                 active: None,
+                button_buffer: 0.0,
                 ..control
             });
         }
@@ -2073,6 +2119,7 @@ impl RoomRun {
         next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
             active: None,
             cooldown: 0.2,
+            button_buffer: 0.0,
             ..control
         });
         next.timed_side_handoffs = self.timed_side_handoffs;
@@ -2143,6 +2190,12 @@ impl RoomRun {
         if handoff.remaining == 0 {
             self.up_handoff = None;
             self.automatic_jump = true;
+            self.grip.stamina = 110.0;
+            self.grip.slide_remaining = 1.2;
+            if let Some(control) = &mut self.ordinary_dash {
+                control.charged = true;
+                control.refill_delay = 0.0;
+            }
         } else {
             self.up_handoff = Some(handoff);
         }

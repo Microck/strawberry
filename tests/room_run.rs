@@ -1603,3 +1603,60 @@ fn horizontal_dash_snaps_to_a_floor_only_within_the_three_pixel_probe() {
         assert_eq!(row.motion.jumped, y == 118);
     }
 }
+
+#[test]
+fn raw_dash_input_can_outwait_cooldown_but_release_and_expiry_cancel_it() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        room_run::{DashInput, GripInput, SideExit},
+    };
+
+    let mut m = map();
+    m.root.children[0].children.push(Node {
+        name: "level",
+        attributes: vec![
+            ("name", Value::Text("lvl_above".into())),
+            ("x", Value::Short(-32)),
+            ("y", Value::Short(-120)),
+            ("width", Value::Byte(32)),
+            ("height", Value::Byte(128)),
+        ],
+        children: vec![],
+    });
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let grip = GripInput::default();
+    for (press_tick, release_tick, should_dash) in [(11, 99, true), (11, 12, false), (7, 99, false)]
+    {
+        let mut origin = RoomRun::load(&m, "lvl_test", checkpoint(-16, 24)).unwrap();
+        origin.enable_ordinary_dash();
+        let up = GripInput {
+            motion: ClimbMotion::Up,
+            ..grip
+        };
+        let exit = (0..15).find_map(|i| origin.step_with_dash(idle, up, i == 0).unwrap().side_exit);
+        assert_eq!(exit, Some(SideExit::Up));
+        let mut above = origin.enter_side_room(&m, SideExit::Up).unwrap();
+        for _ in 0..40 {
+            above
+                .step_with_buffered_dash_lifecycle(&m, idle, grip, DashInput::default())
+                .unwrap();
+        }
+        for tick in 1..=12 {
+            above
+                .step_with_buffered_dash_lifecycle(
+                    &m,
+                    idle,
+                    grip,
+                    DashInput {
+                        pressed: tick == press_tick,
+                        held: tick >= press_tick && tick < release_tick,
+                    },
+                )
+                .unwrap();
+            if tick < 12 {
+                assert_ne!(above.actor.vertical.speed, 0.0);
+            }
+        }
+        assert_eq!(above.actor.vertical.speed == 0.0, should_dash);
+    }
+}
