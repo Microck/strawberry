@@ -1474,6 +1474,7 @@ impl RoomRun {
             blocked_x: false,
             blocked_y: false,
         };
+        let dash_frozen = control.active.is_some_and(|dash| dash.freezes_world_next());
         let grounded_jump = control
             .active
             .and_then(|d| d.horizontal_side())
@@ -1507,7 +1508,7 @@ impl RoomRun {
             (motion.blocked_x, motion.blocked_y) = actor
                 .integrate_velocity(REFERENCE_DT, |probe, x, y| block_at(probe, x, y, false))?;
         } else if let Some(mut dash) = control.active {
-            if dash.uses_grounded_duck() && !dash.freezes_world_next() {
+            if dash.uses_grounded_duck() && !dash_frozen {
                 actor.vertical.advance_ground_grace(grounded, REFERENCE_DT);
             }
             let bursting = dash.next_is_burst();
@@ -1655,6 +1656,11 @@ impl RoomRun {
                 self.ordinary_dash = Some(control);
                 return Some(row);
             }
+        }
+        // A wall jump or climb hop can leave horizontal input locked.
+        // Dash simulation ages that lock, but its three raw hitstop ticks do not.
+        if !dash_frozen {
+            self.grip.forced_move = (self.grip.forced_move - REFERENCE_DT).max(0.0);
         }
         self.ordinary_dash = Some(control);
         self.actor = actor;
