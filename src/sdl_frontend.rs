@@ -760,6 +760,24 @@ impl<'a> ChapterResults<'a> {
     }
 }
 
+const RESORT_RAIN_TICKS: u16 = 252;
+
+fn resort_rain_light(age: u16) -> f32 {
+    let in_fraction = f32::from(age.min(24)) / 24.0;
+    let out_fraction = f32::from(RESORT_RAIN_TICKS.saturating_sub(age).min(42)) / 42.0;
+    in_fraction.min(out_fraction)
+}
+
+fn resort_rain_drop(index: u16, age: u16) -> [i32; 4] {
+    let i = i32::from(index);
+    let len = 4 + (i * 11) % 18;
+    let speed = 3 + (i * 13) % 5;
+    let phase = (i * 109 + i * i * 19) % (HEIGHT + 24);
+    let y = (phase + i32::from(age) * speed) % (HEIGHT + 24) - 24;
+    let x = (i * 97 + i * i * 17) % WIDTH;
+    [x, y, len, speed]
+}
+
 fn spotlight_radius(age: u16, duration: u16) -> f32 {
     let open = 1.0 - f32::from(age.min(duration)) / f32::from(duration);
     if open >= 0.8 {
@@ -785,6 +803,42 @@ impl Renderer {
     fn fill(&self, x: i32, y: i32, w: i32, h: i32) -> Result<(), String> {
         let rect = Rect { x, y, w, h };
         check(unsafe { SDL_RenderFillRect(self.0.as_ptr(), &rect) })
+    }
+
+    fn draw_resort_rain(&self, age: u16) -> Result<(), String> {
+        let light = resort_rain_light(age);
+        let shade = |r: f32, g: f32, b: f32| {
+            (
+                (r * light).round() as u8,
+                (g * light).round() as u8,
+                (b * light).round() as u8,
+            )
+        };
+        // A low-resolution color field behind falling streaks. Both are sampled
+        // from the scene clock so resets reproduce the same opening.
+        for y in (0..HEIGHT).step_by(6) {
+            let fy = y as f32 / HEIGHT as f32;
+            for x in (0..WIDTH).step_by(16) {
+                let fx = x as f32 / WIDTH as f32;
+                self.color(shade(
+                    13.0 + 29.0 * fx * (1.0 - fy),
+                    18.0 + 17.0 * fy * (1.0 - fx),
+                    36.0 + 11.0 * fx,
+                ))?;
+                self.fill(x, y, 16.min(WIDTH - x), 6.min(HEIGHT - y))?;
+            }
+        }
+        for i in 0..64 {
+            let [x, y, len, speed] = resort_rain_drop(i, age);
+            let top = y.clamp(0, HEIGHT);
+            let bottom = (y + len).clamp(0, HEIGHT);
+            if top < bottom {
+                let value = 49.0 + 13.0 * speed as f32;
+                self.color(shade(value * 0.79, value * 0.92, value))?;
+                self.fill(x, top, 1, bottom - top)?;
+            }
+        }
+        Ok(())
     }
 
     fn draw_city_spotlight(&self, room: &RoomRun, age: u16) -> Result<(), String> {
@@ -2058,7 +2112,18 @@ pub fn play(
                 resort_results_age =
                     Some(resort_results_age.map_or(0, |age| age.saturating_add(1)));
             }
-            if let Some(age) = resort_results_age {
+            if let Some(age) = resort_results_age.filter(|&age| age < RESORT_RAIN_TICKS) {
+                if age == 0 {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Celestial Resort rain interlude".as_ptr(),
+                        );
+                    }
+                }
+                renderer.draw_resort_rain(age)?;
+            } else if let Some(age) = resort_results_age {
+                let age = age - RESORT_RAIN_TICKS;
                 if resort_results_art.is_none() {
                     let Some(SceneContent::Resort(content)) = story_content.as_ref() else {
                         return Err("missing Resort results content".into());
@@ -2192,6 +2257,17 @@ pub fn play(
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn resort_rain_has_its_own_fade_and_moving_streaks() {
+        assert_eq!(resort_rain_light(0), 0.0);
+        assert_eq!(resort_rain_light(12), 0.5);
+        assert_eq!(resort_rain_light(24), 1.0);
+        assert_eq!(resort_rain_light(RESORT_RAIN_TICKS - 21), 0.5);
+        assert_eq!(resort_rain_light(RESORT_RAIN_TICKS), 0.0);
+        let [x, y, len, speed] = resort_rain_drop(0, 20);
+        assert_eq!(resort_rain_drop(0, 21), [x, y + speed, len, speed]);
+    }
 
     #[test]
     fn city_spotlight_closes_after_its_hold() {
