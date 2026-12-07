@@ -1,6 +1,6 @@
 # Strawberry
 
-Private engineering repository for a native Rust reimplementation of **Celeste
+Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
 The current build includes a playable Linux room preview. It is not a
