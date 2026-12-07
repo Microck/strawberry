@@ -3007,16 +3007,17 @@ fn resort_dust_checks_the_hurtbox_not_the_feet_of_the_movement_box() {
 }
 
 #[test]
-fn resort_ending_approach_runs_across_the_lip_before_releasing_controls() {
+fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
     use strawberry_parity::room_run::GripInput;
 
     let mut m = map();
     let room = &mut m.root.children[0].children[0];
     room.attributes
-        .retain(|(key, _)| !matches!(*key, "name" | "width"));
+        .retain(|(key, _)| !matches!(*key, "name" | "width" | "height"));
     room.attributes
         .push(("name", Value::Text("lvl_roof07".into())));
     room.attributes.push(("width", Value::Byte(240)));
+    room.attributes.push(("height", Value::Byte(120)));
     room.children = vec![Node {
         name: "entities",
         attributes: vec![],
@@ -3030,6 +3031,16 @@ fn resort_ending_approach_runs_across_the_lip_before_releasing_controls() {
             children: vec![],
         }],
     }];
+
+    let floor = "0".repeat(30) + "\n";
+    room.children.push(Node {
+        name: "solids",
+        attributes: vec![(
+            "innerText",
+            Value::Text((floor.repeat(12) + &"1".repeat(30)).into()),
+        )],
+        children: vec![],
+    });
 
     let mut run = RoomRun::load(&m, "lvl_roof07", checkpoint(-8, 32)).unwrap();
     run.enable_resort_locks(&m).unwrap();
@@ -3051,4 +3062,48 @@ fn resort_ending_approach_runs_across_the_lip_before_releasing_controls() {
     assert!(frames > 90);
     assert!(run.actor.horizontal.position().abs_diff(144) <= 2);
     assert_eq!(run.actor.horizontal_speed, 0.0);
+
+    let step = |run: &mut RoomRun| {
+        let (row, event) = run
+            .step_with_lifecycle(
+                &m,
+                RoomInput::from_code(b'5').unwrap(),
+                GripInput::default(),
+            )
+            .unwrap();
+        assert_eq!(event, strawberry_parity::room_run::LifecycleEvent::Active);
+        assert!(row.side_exit.is_none());
+        row
+    };
+    for _ in 0..150 {
+        step(&mut run);
+    }
+    assert!(run.resort_ending_dialogue());
+    assert_eq!(run.actor.vertical.axis.position(), 32);
+    assert_eq!(run.resort_ending_cue(0), Some(18));
+    for _ in 0..18 {
+        step(&mut run);
+    }
+    assert!(run.resort_ending_dialogue_finish());
+
+    let mut rose = false;
+    let mut crossed_roof = false;
+    let mut landed = false;
+    for _ in 0..350 {
+        let row = step(&mut run);
+        let y = run.actor.vertical.axis.position();
+        rose |= y < 30;
+        crossed_roof |= y > 34;
+        if run.resort_ending_at_preview_boundary() {
+            assert!(row.motion.blocked_y);
+            assert_eq!(y, 104);
+            landed = true;
+            break;
+        }
+    }
+    assert!(rose && crossed_roof && landed);
+    for _ in 0..10 {
+        step(&mut run);
+    }
+    assert_eq!(run.actor.vertical.axis.position(), 104);
 }

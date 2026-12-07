@@ -1535,6 +1535,7 @@ pub fn play(
                 let clutter_controls_before = room.resort_clutter_controls_locked();
                 let roof_controls_before = room.resort_rooftop_locked();
                 let ending_approach_before = room.resort_ending_approach_active();
+                let ending_fall_before = room.resort_ending_collapsing();
                 let phone_before = room
                     .old_site_phone_state()
                     .is_some_and(|(_, active, _)| active);
@@ -1814,19 +1815,27 @@ pub fn play(
                     if let Some(scene) = &mut ending_dialogue {
                         let impact_before = room.resort_ending_impact_active();
                         scene.advance(&mut room, confirm)?;
-                        let label = if room.resort_ending_at_preview_boundary() {
-                            Some(c"Strawberry debug | Resort ending preview stops before collapse")
-                        } else if !impact_before && room.resort_ending_impact_active() {
-                            Some(c"Strawberry debug | Resort roof impact cue")
-                        } else {
-                            None
-                        };
-                        if let Some(label) = label {
-                            unsafe { SDL_SetWindowTitle(window.0.as_ptr(), label.as_ptr()) };
+                        if !impact_before && room.resort_ending_impact_active() {
+                            unsafe {
+                                SDL_SetWindowTitle(
+                                    window.0.as_ptr(),
+                                    c"Strawberry debug | Resort roof impact cue".as_ptr(),
+                                )
+                            };
                         }
                     }
                 } else {
                     ending_dialogue = None;
+                }
+                let collapse_status = if !ending_fall_before && room.resort_ending_collapsing() {
+                    Some(c"Strawberry debug | Resort roof collapse")
+                } else if ending_fall_before && room.resort_ending_at_preview_boundary() {
+                    Some(c"Strawberry debug | Resort ending landing preview")
+                } else {
+                    None
+                };
+                if let Some(label) = collapse_status {
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), label.as_ptr()) };
                 }
                 let keys_after = room.resort_key_count();
                 let clutter_press_after = room.resort_clutter_press_locked();
