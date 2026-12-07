@@ -2354,3 +2354,55 @@ fn unlocked_stationary_dream_dash_passes_the_block_and_refills_on_exit() {
     }
     panic!("stationary dream dash did not exit and refill");
 }
+
+#[test]
+fn downward_handoff_preserves_fall_speed_and_respects_the_authored_opt_out() {
+    use strawberry_parity::room_run::{GripInput, SideExit};
+    let mut m = map();
+    let rooms = &mut m.root.children[0].children;
+    rooms[0].children.clear();
+    rooms.push(Node {
+        name: "level",
+        attributes: vec![
+            ("name", Value::Text("lvl_below".into())),
+            ("x", Value::Short(-32)),
+            ("y", Value::Byte(40)),
+            ("width", Value::Byte(32)),
+            ("height", Value::Byte(64)),
+        ],
+        children: vec![],
+    });
+    let mut actor = checkpoint(-16, 39);
+    actor.vertical.speed = 160.0;
+    actor.horizontal = PixelAxis::from_snapshot(-16, 0.25).unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let grip = GripInput::default();
+    let mut upper = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    upper.enable_ordinary_dash();
+    assert_eq!(
+        upper.step_with_dash(idle, grip, false).unwrap().side_exit,
+        Some(SideExit::Down)
+    );
+    let mut lower = upper.enter_side_room(&m, SideExit::Down).unwrap();
+    let held = RoomInput::from_code(b'3').unwrap();
+    for _ in 0..40 {
+        let row = lower.step_with_dash(held, grip, true).unwrap();
+        assert!(!row.motion.jumped && !row.left_bounds);
+        assert!(row.side_exit.is_none());
+        assert_eq!(lower.actor.horizontal, PixelAxis::new(-16));
+        assert_eq!(lower.actor.vertical.speed, 160.0);
+    }
+    assert_eq!(lower.actor.vertical.axis, PixelAxis::new(52));
+    lower.step_with_dash(held, grip, false).unwrap();
+    assert_eq!(lower.actor.vertical.axis.position(), 55);
+    assert!(lower.actor.horizontal_speed > 0.0);
+
+    m.root.children[0].children[0]
+        .attributes
+        .push(("disableDownTransition", Value::Bool(true)));
+    let mut blocked = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    blocked.enable_ordinary_dash();
+    let row = blocked.step_with_dash(idle, grip, false).unwrap();
+    assert!(row.left_bounds);
+    assert_eq!(row.side_exit, None);
+}
