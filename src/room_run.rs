@@ -26,6 +26,7 @@ use crate::{
 pub const REFERENCE_DT: f32 = 0.0166667;
 const DEATH_RELOAD_TICKS: u8 = 67;
 const SPIKE_RELOAD_TICKS: u8 = 95;
+const RESPAWN_CONFIRM_TICKS: u8 = 33;
 const RESPAWN_LOCK_TICKS: u8 = 35;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -960,6 +961,19 @@ impl RoomRun {
         self.advance_lifecycle(map, input, grip, |runner, input, grip| {
             runner.step_dash_button(input, grip, dash.pressed, Some(dash.held))
         })
+    }
+
+    /// Confirm during a pit death in the ordinary-room preview.
+    /// Call before stepping the same raw update; never delay a reload in progress.
+    pub fn confirm_pit_respawn(&mut self) {
+        if self.ordinary_dash.is_some() {
+            if let Recovery::Absent {
+                ticks, fell: true, ..
+            } = &mut self.recovery
+            {
+                *ticks = (*ticks).min(RESPAWN_CONFIRM_TICKS);
+            }
+        }
     }
 
     /// Whether the current absence was caused by falling below the room.
