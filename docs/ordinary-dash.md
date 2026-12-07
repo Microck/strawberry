@@ -344,3 +344,8 @@ horizontal dash and launch away from the wall. The two sides use the same
 takeoff speeds. The alternate Linux City replay now matches 298 visible
 movement samples through this case and the next fall; the earlier respawn
 triggered by a confirm press is a separate behavior.
+
+Press **Enter** after a pit death to shorten the wait before reload. In the
+Linux capture, confirming on the fourth or nineteenth raw update after the
+fall caused a reload 32 updates after the press. Confirming late did not
+delay the default reload. This covers pits; spike-death timing is separate.

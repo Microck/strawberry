@@ -1795,6 +1795,34 @@ fn ordinary_pit_reloads_the_checkpoint_after_the_player_clears_the_bottom() {
     assert!(run.actor.horizontal_speed > 0.0);
     assert_eq!(run.actor.vertical.axis.position(), 24);
 
+    for (confirm_at, expected_spawn) in [(4, 36), (19, 51), (39, 67)] {
+        let mut run = RoomRun::load(&m, "lvl_test", actor).unwrap();
+        run.enable_ordinary_dash();
+        run.enable_spike_respawn(&m).unwrap();
+        run.confirm_pit_respawn();
+        assert!((0..30).any(|_| run
+            .step_with_dash_lifecycle(&m, idle, grip, false)
+            .unwrap()
+            .1
+            == LifecycleEvent::Died));
+        let mut spawn = None;
+        for tick in 1..=67 {
+            if tick == confirm_at {
+                run.confirm_pit_respawn();
+            }
+            if run
+                .step_with_dash_lifecycle(&m, idle, grip, false)
+                .unwrap()
+                .1
+                == LifecycleEvent::Spawned
+            {
+                spawn = Some(tick);
+                break;
+            }
+        }
+        assert_eq!(spawn, Some(expected_spawn));
+    }
+
     m.root.children[0].children.push(Node {
         name: "level",
         attributes: vec![
