@@ -311,3 +311,11 @@ hitbox and the approach near a horizontal edge. A falling pickup in a
 separate room-seven route now agrees with the original on contact, its
 three frozen updates and the continuation, within a 200-update matching
 movement prefix. The complete room route still differs later.
+
+## Wall-jump steering during a dash
+
+A wall jump can briefly lock horizontal steering. Dash startup and simulated
+dash updates consume that lock; the three raw hitstop updates do not. In an
+authored-arrival Linux CelesteTAS route, the Rust replay agrees on all 365
+compared movement samples through the first room and into the second. The
+route still stops at a later downward edge that is not covered by this check.

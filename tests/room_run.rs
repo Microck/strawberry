@@ -1701,3 +1701,39 @@ fn fresh_jump_cancels_a_grounded_horizontal_dash_and_uses_its_launch_speed() {
         assert!(r.actor.vertical.axis.position() < 120);
     }
 }
+
+#[test]
+fn wall_jump_input_lock_expires_during_a_dash() {
+    use strawberry_parity::room_run::GripInput;
+
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.children.push(Node {
+        name: "solids",
+        attributes: vec![(
+            "innerText",
+            Value::Text(("0000000000001\n".repeat(20)).into()),
+        )],
+        children: vec![],
+    });
+    let jump_right = RoomInput::from_code(b'3').unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let left = RoomInput::from_code(b'4').unwrap();
+    let grip = GripInput::default();
+    let mut r = RoomRun::load(&m, "lvl_test", checkpoint(-4, 100)).unwrap();
+    r.enable_ordinary_dash();
+    assert!(
+        r.step_with_dash(jump_right, grip, false)
+            .unwrap()
+            .motion
+            .jumped
+    );
+    assert_eq!(r.actor.horizontal_speed, -130.0);
+
+    for age in 0..15 {
+        r.step_with_dash(left, grip, age == 0).unwrap();
+    }
+    assert_eq!(r.actor.horizontal_speed, -160.0);
+    r.step_with_dash(right, grip, false).unwrap();
+    assert!((r.actor.horizontal_speed + 149.166_64).abs() < 0.000_1);
+}
