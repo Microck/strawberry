@@ -111,6 +111,12 @@ velocity errors below 0.000001. Camera movement, transitions in other
 directions, obstacles across the opening, and checkpoint logic remain
 outside this comparison.
 
+The first locked update also clears fractional horizontal carry. In an
+authored-start replay from Forsaken City, the original and Rust traces
+agreed on all 209 tracked position and velocity samples: the first room,
+the upward handoff, and the first 30 controllable updates in room two.
+The remaining chapter was not part of this comparison.
+
 ## Timed lateral handoff
 
 The City viewport moves the actor into a clear adjacent room by one pixel

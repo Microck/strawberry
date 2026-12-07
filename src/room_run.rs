@@ -2126,6 +2126,9 @@ impl RoomRun {
     }
 
     fn step_up_handoff(&mut self, mut handoff: UpHandoff, jump_held: bool) -> Option<RoomTick> {
+        if handoff.remaining == 40 {
+            self.actor.horizontal = PixelAxis::new(self.actor.horizontal.position());
+        }
         let axis = &mut self.actor.vertical.axis;
         if axis.position() > handoff.target_y {
             axis.advance(-60.0 * REFERENCE_DT)?;
