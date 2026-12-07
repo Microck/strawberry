@@ -902,6 +902,58 @@ impl RoomRun {
         Ok(())
     }
 
+    /// Before dream dash is unlocked, stationary authored dream blocks are solid.
+    pub fn enable_dormant_dream_blocks(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid dormant dream block geometry");
+        if self.collision.dormant_dreams.is_some() {
+            return Ok(());
+        }
+        let room = Self::find_room(map, &self.name)?;
+        let blocks = room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|n| &n.children)
+            .filter(|n| n.name == "dreamBlock" && !n.children.iter().any(|n| n.name == "node"))
+            .map(|n| {
+                let left = coord(n, "x").ok_or(BAD)?;
+                let top = coord(n, "y").ok_or(BAD)?;
+                let extent = |key| {
+                    coord(n, key)
+                        .filter(|&v| (1..=16_384).contains(&v))
+                        .ok_or(BAD)
+                };
+                let right = left.checked_add(extent("width")?).ok_or(BAD)?;
+                let bottom = top.checked_add(extent("height")?).ok_or(BAD)?;
+                Ok(SolidRect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                })
+            })
+            .collect::<Result<Vec<_>, TerrainError>>()?;
+        self.collision.dormant_dreams = Some(blocks);
+        Ok(())
+    }
+
+    pub fn dormant_dream_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        let x = i64::from(self.bounds.left);
+        let y = i64::from(self.bounds.top);
+        self.collision
+            .dormant_dreams
+            .iter()
+            .flatten()
+            .map(move |r| {
+                [
+                    x + i64::from(r.left),
+                    y + i64::from(r.top),
+                    x + i64::from(r.right),
+                    y + i64::from(r.bottom),
+                ]
+            })
+    }
+
     /// Enable ordinary top-triggered falling blocks and their authored strips.
     pub fn enable_falling_blocks(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
         if self.falling_blocks.is_some() {
@@ -1674,6 +1726,9 @@ impl RoomRun {
                 }
                 if self.falling_blocks.is_some() {
                     fresh.enable_falling_blocks(map)?;
+                }
+                if self.collision.dormant_dreams.is_some() {
+                    fresh.enable_dormant_dream_blocks(map)?;
                 }
                 if self.city_ending.is_some() {
                     fresh.enable_city_ending(map)?;
@@ -2688,6 +2743,9 @@ impl RoomRun {
         if self.falling_blocks.is_some() {
             next.enable_falling_blocks(map)?;
         }
+        if self.collision.dormant_dreams.is_some() {
+            next.enable_dormant_dream_blocks(map)?;
+        }
         if self.dash_refills.is_some() {
             next.enable_dash_refills(map)?;
         }
@@ -2787,6 +2845,9 @@ impl RoomRun {
         next.restore_dash_blocks_from(self, map)?;
         if self.falling_blocks.is_some() {
             next.enable_falling_blocks(map)?;
+        }
+        if self.collision.dormant_dreams.is_some() {
+            next.enable_dormant_dream_blocks(map)?;
         }
         if self.dash_refills.is_some() {
             next.enable_dash_refills(map)?;

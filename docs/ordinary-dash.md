@@ -365,3 +365,12 @@ held during the lock. Its in-flight horizontal carry is kept until the
 landing snaps to a whole pixel. The destination room label currently changes
 one update earlier in the preview. Wake-up camera/audio and dream-block
 behavior are not covered by this movement comparison.
+
+### Dormant dream blocks
+
+Before dream dash is unlocked, stationary dream blocks in the Old Site
+preview are solid. Original Linux TAS comparisons matched all 64 tracked
+samples from the diagonal dash clip and 43 from the normal jump and slide,
+up to the separate wall-momentum restoration when clearing the bottom edge.
+The blocks' moving variants, activation and traversal are not implemented by
+this change.

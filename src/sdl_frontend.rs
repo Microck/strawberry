@@ -795,8 +795,9 @@ impl Renderer {
         let origin_x = i64::from(room.bounds.left) + i64::from(camera_x);
         let origin_y = i64::from(room.bounds.top) + i64::from(camera_y);
         let strips = room
-            .spike_rectangles()
-            .map(|r| (r, (244, 98, 91)))
+            .dormant_dream_rectangles()
+            .map(|r| (r, (73, 79, 105)))
+            .chain(room.spike_rectangles().map(|r| (r, (244, 98, 91))))
             .chain(room.spring_rectangles().map(|r| (r, (90, 225, 133))))
             .chain(room.zip_rectangles().map(|r| (r, (227, 164, 95))))
             .chain(room.falling_rectangles().map(|(r, warning)| {
