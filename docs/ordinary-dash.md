@@ -32,6 +32,20 @@ case.
 To start directly at Forsaken City's authored arrival with locally supplied
 graphics, use `strawberry-parity play-city-preview <content-dir>`.
 
+## Buffered dash input
+
+The SDL preview remembers a fresh dash press for up to 0.08 seconds
+while X stays held. If dash becomes available in that window, the press
+is consumed once. Release or expiration cancels it. An upward handoff
+restores dash charge and climbing stamina, without skipping the entry
+cooldown. Explicit edge-only replay callers remain unchanged.
+
+Three native Linux CelesteTAS runs checked held, released and expired
+dash presses around the cooldown after a City upward handoff. Rust
+matched all 72 movement samples; actual SDL playback also accepted only
+the held press. A longer authored-start route now matches the first
+225 original movement rows before a later mid-dash jump differs.
+
 ## Grounded duck dash
 
 The room preview accepts a ground dash while crouched and keeps the

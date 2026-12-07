@@ -14,7 +14,7 @@ use strawberry_parity::{
     climb::ClimbMotion,
     map::Map,
     movement::Direction,
-    room_run::{GripInput, LifecycleEvent, RoomInput, RoomRun, SideExit, REFERENCE_DT},
+    room_run::{DashInput, GripInput, LifecycleEvent, RoomInput, RoomRun, SideExit, REFERENCE_DT},
     terrain::RoomTiles,
 };
 
@@ -816,8 +816,16 @@ pub fn play(
                 }
             } else if !ended {
                 let (row, phase) = if room.has_ordinary_dash() {
-                    room.step_with_dash_lifecycle(map, input, keys.grip(), dash_edge)
-                        .map_err(|e| e.to_string())?
+                    room.step_with_buffered_dash_lifecycle(
+                        map,
+                        input,
+                        keys.grip(),
+                        DashInput {
+                            pressed: dash_edge,
+                            held: keys.dash,
+                        },
+                    )
+                    .map_err(|e| e.to_string())?
                 } else if room.has_fall_lifecycle() {
                     let (row, phase, dt) = if scene.is_some() {
                         room.step_prologue_bridge(map, input, keys.grip())
