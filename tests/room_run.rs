@@ -1861,3 +1861,39 @@ fn toward_wall_grab_jump_keeps_takeoff_speed_around_a_cleared_corner() {
         assert!((run.actor.horizontal_speed - 150.999_79 * side as f32).abs() < 0.000_1);
     }
 }
+
+#[test]
+fn fresh_airborne_jump_exits_a_horizontal_dash_at_a_tile_wall() {
+    use strawberry_parity::room_run::GripInput;
+
+    for (side, column, aim) in [(1, 12, b'2'), (-1, 11, b'4')] {
+        let mut m = dash_refill_room();
+        let tile = format!("{}1\n", "0".repeat(column));
+        let level = &mut m.root.children[0].children[0];
+        level.children.push(Node {
+            name: "solids",
+            attributes: vec![("innerText", Value::Text(tile.repeat(20).into()))],
+            children: vec![],
+        });
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-28 * side, 100)).unwrap();
+        run.enable_ordinary_dash();
+        let aim = RoomInput::from_code(aim).unwrap();
+        let jump = RoomInput::from_code(b'1').unwrap();
+        let grip = GripInput::default();
+        assert!((0..13).any(|age| run
+            .step_with_dash(aim, grip, age == 0)
+            .unwrap()
+            .motion
+            .blocked_x));
+        assert_eq!(run.actor.horizontal.position(), -4 * side);
+        assert_eq!(run.actor.horizontal_speed, 0.0);
+
+        let row = run.step_with_dash(jump, grip, false).unwrap();
+        assert!(row.motion.jumped && !row.motion.blocked_x);
+        assert_eq!(run.actor.horizontal_speed, -130.0 * side as f32);
+        assert_eq!(run.actor.vertical.speed, -105.0);
+        let row = run.step_with_dash(jump, grip, false).unwrap();
+        assert!(!row.motion.jumped);
+        assert!((run.actor.horizontal_speed + 119.166_65 * side as f32).abs() < 0.000_1);
+    }
+}
