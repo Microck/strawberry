@@ -40,6 +40,11 @@ impl Bounds {
     pub fn contains(self, x: i32, y: i32) -> bool {
         (self.left..self.right).contains(&x) && (self.top..self.bottom).contains(&y)
     }
+
+    fn runtime_bottom(self) -> Option<i32> {
+        let height = i64::from(self.bottom) - i64::from(self.top);
+        self.bottom.checked_sub(if height == 184 { 4 } else { 0 })
+    }
 }
 
 /// Input sampled for a single fixed step.
@@ -163,7 +168,11 @@ pub enum LifecycleEvent {
 #[derive(Clone, Copy)]
 enum Recovery {
     Active,
-    Absent(u8, [i32; 2]),
+    Absent {
+        ticks: u8,
+        spawn: [i32; 2],
+        fell: bool,
+    },
     Recovering(u8),
 }
 
@@ -616,12 +625,7 @@ impl RoomRun {
         else {
             return;
         };
-        let height = i64::from(self.bounds.bottom) - i64::from(self.bounds.top);
-        let Some(runtime_bottom) =
-            self.bounds
-                .bottom
-                .checked_sub(if height == 184 { 4 } else { 0 })
-        else {
+        let Some(runtime_bottom) = self.bounds.runtime_bottom() else {
             return;
         };
         let Some(maximum_top) = runtime_bottom.checked_add(4) else {
@@ -956,6 +960,11 @@ impl RoomRun {
         })
     }
 
+    /// Whether the current absence was caused by falling below the room.
+    pub fn is_fall_respawn(&self) -> bool {
+        matches!(self.recovery, Recovery::Absent { fell: true, .. })
+    }
+
     pub fn has_fall_lifecycle(&self) -> bool {
         self.fall_checkpoint.is_some()
     }
@@ -1123,10 +1132,9 @@ impl RoomRun {
                     .as_ref()
                     .filter(|p| !handing_off && p.field.touches(self.actor, self.grip.crouched));
                 let x = self.actor.horizontal.position();
-                let fall_death = self.fall_checkpoint.filter(|p| {
-                    row.left_bounds
-                        && x >= self.bounds.left
-                        && x < self.bounds.right
+                let fall_death = self.fall_checkpoint_at(x).filter(|p| {
+                    !handing_off
+                        && row.left_bounds
                         && p.passed(self.actor.vertical.axis.position(), self.collider_height())
                 });
                 let death = spike_death
@@ -1135,7 +1143,11 @@ impl RoomRun {
                 if let Some((ticks, spawn)) = death {
                     self.actor.horizontal_speed = 0.0;
                     self.actor.vertical.speed = 0.0;
-                    self.recovery = Recovery::Absent(ticks, spawn);
+                    self.recovery = Recovery::Absent {
+                        ticks,
+                        spawn,
+                        fell: spike_death.is_none(),
+                    };
                     row.left_bounds = false;
                     row.side_exit = None;
                     return Ok((row, LifecycleEvent::Died));
@@ -1148,7 +1160,11 @@ impl RoomRun {
                 }
                 return Ok((row, LifecycleEvent::Active));
             }
-            Recovery::Absent(1, [x, y]) => {
+            Recovery::Absent {
+                ticks: 1,
+                spawn: [x, y],
+                ..
+            } => {
                 let mut fresh = Self::load(
                     map,
                     &self.name,
@@ -1192,8 +1208,12 @@ impl RoomRun {
                 *self = fresh;
                 LifecycleEvent::Spawned
             }
-            Recovery::Absent(remaining, spawn) => {
-                self.recovery = Recovery::Absent(remaining - 1, spawn);
+            Recovery::Absent { ticks, spawn, fell } => {
+                self.recovery = Recovery::Absent {
+                    ticks: ticks - 1,
+                    spawn,
+                    fell,
+                };
                 LifecycleEvent::Absent
             }
             Recovery::Recovering(0) => {
@@ -2250,15 +2270,37 @@ impl RoomRun {
         })
     }
 
+    fn fall_checkpoint_at(&self, x: i32) -> Option<FallCheckpoint> {
+        if !(self.bounds.left..self.bounds.right).contains(&x) {
+            return None;
+        }
+        if self.fall_checkpoint.is_some() {
+            return self.fall_checkpoint;
+        }
+        self.ordinary_dash?;
+        let spawn = self.spike_checkpoint.as_ref()?.spawn;
+        let bottom = self.bounds.runtime_bottom()?;
+        // A lower neighbor may own the downward transition. Do not treat
+        // unsupported downward handoffs as a pit.
+        if self.neighbors.iter().any(|(_, b)| {
+            (b.left..b.right).contains(&x)
+                && b.top >= bottom
+                && i64::from(b.top) - i64::from(bottom) <= 16
+        }) {
+            return None;
+        }
+        Some(FallCheckpoint {
+            spawn,
+            maximum_top: bottom.checked_add(4)?,
+        })
+    }
+
     fn in_bounds(&self) -> bool {
         let x = self.actor.horizontal.position();
         let y = self.actor.vertical.axis.position();
         self.bounds.contains(x, y)
-            || self.fall_checkpoint.is_some_and(|p| {
-                x >= self.bounds.left
-                    && x < self.bounds.right
-                    && y >= self.bounds.bottom
-                    && !p.passed(y, self.collider_height())
-            })
+            || self
+                .fall_checkpoint_at(x)
+                .is_some_and(|p| y >= self.bounds.bottom && !p.passed(y, self.collider_height()))
     }
 }
