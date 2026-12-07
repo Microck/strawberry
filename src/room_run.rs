@@ -179,6 +179,20 @@ pub enum CityCampfirePhase {
     SceneFinished,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CityCampfirePose {
+    Duck,
+    Sleep(u16),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CityCampfireVisual {
+    pub fire: [i32; 2],
+    pub fire_age: Option<u16>,
+    pub pose: Option<CityCampfirePose>,
+    pub bird: Option<([f32; 2], u16)>,
+}
+
 #[derive(Clone, Copy)]
 enum CityEndBeat {
     Exploring,
@@ -202,6 +216,7 @@ enum CityEndBeat {
 struct CityEnding {
     trigger: SolidRect,
     fire: [i32; 2],
+    fire_age: Option<u16>,
     beat: CityEndBeat,
 }
 
@@ -1131,6 +1146,7 @@ impl RoomRun {
                 bottom,
             },
             fire,
+            fire_age: None,
             beat: CityEndBeat::Exploring,
         });
         Ok(())
@@ -1185,6 +1201,43 @@ impl RoomRun {
                 Direction::Right
             },
         )
+    }
+
+    pub fn city_campfire_visual(&self) -> Option<CityCampfireVisual> {
+        let ending = self.city_ending?;
+        let rest_age = match ending.beat {
+            CityEndBeat::WaitForBird(age) => age,
+            CityEndBeat::FinalDialogue | CityEndBeat::EndPause(_) | CityEndBeat::SceneFinished => {
+                512
+            }
+            _ => 0,
+        };
+        let pose = match ending.beat {
+            CityEndBeat::LightFire(25..=116) => Some(CityCampfirePose::Duck),
+            _ if rest_age >= 26 => Some(CityCampfirePose::Sleep(rest_age - 26)),
+            _ => None,
+        };
+        let bird = rest_age
+            .checked_sub(268)
+            .filter(|&age| age != 0)
+            .map(|age| {
+                let at = [
+                    self.actor.horizontal.position() as f32,
+                    self.actor.vertical.axis.position() as f32,
+                ];
+                let step = REFERENCE_DT * 0.5;
+                let progress = (0..age.min(120)).fold(0.0, |p, _| (p + step).min(1.0));
+                let left = 1.0 - progress;
+                let t = 1.0 - left * left;
+                let from = [at[0] + 88.0, at[1] - 200.0];
+                ([from[0] - 87.0 * t, from[1] + 188.0 * t], age)
+            });
+        Some(CityCampfireVisual {
+            fire: ending.fire,
+            fire_age: ending.fire_age,
+            pose,
+            bird,
+        })
     }
 
     fn sample_city_ending(&mut self) {
@@ -1280,6 +1333,11 @@ impl RoomRun {
             CityEndBeat::EndPause(ticks) => CityEndBeat::EndPause(ticks - 1),
             state => state,
         };
+        if let Some(age) = &mut ending.fire_age {
+            *age = age.saturating_add(1);
+        } else if matches!(ending.beat, CityEndBeat::LightFire(86)) {
+            ending.fire_age = Some(0);
+        }
         self.previous_jump_held = input.jump_held;
         self.actor = actor;
         self.city_ending = Some(ending);

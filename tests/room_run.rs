@@ -2115,15 +2115,34 @@ fn city_ending_takes_control_only_after_authored_trigger_overlap() {
     assert!(room.city_campfire_rest_cue());
     assert!(!room.city_campfire_rest_cue());
     let mut sat = false;
+    let mut saw_fire = false;
+    let mut bird_samples = 0;
     for _ in 0..800 {
         room.step_with_dash_lifecycle(&m, jump_left, grip, true)
             .unwrap();
+        let art = room.city_campfire_visual().unwrap();
+        assert_eq!(art.fire, [48, 120]);
+        saw_fire |= art.fire_age.is_some();
+        if let Some((at, age)) = art.bird {
+            assert!(saw_fire);
+            assert!(matches!(
+                art.pose,
+                Some(strawberry_parity::room_run::CityCampfirePose::Sleep(_))
+            ));
+            if age == 1 {
+                assert!((at[1] - (-76.87964)).abs() < 0.001);
+            }
+            if age == 120 {
+                assert_eq!(at[1], 108.0);
+            }
+            bird_samples += 1;
+        }
         if room.city_campfire_phase() == CityCampfirePhase::Dialogue {
             sat = true;
             break;
         }
     }
-    assert!(sat);
+    assert!(sat && saw_fire && bird_samples >= 120);
     assert!((22..=27).contains(&room.actor.horizontal.position()));
     assert_eq!(room.actor.horizontal_speed, 0.0);
     assert!(room.city_campfire_finish());

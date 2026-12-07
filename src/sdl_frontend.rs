@@ -179,9 +179,8 @@ impl Drop for FrameTexture<'_> {
     }
 }
 
-fn frame_offset(sprite: Sprite, left: bool) -> [i32; 2] {
+fn frame_offset(sprite: Sprite, left: bool, [ox, oy]: [i32; 2]) -> [i32; 2] {
     let [x, y] = sprite.draw_offset;
-    let [ox, oy] = PLAYER_ORIGIN;
     let x = if left {
         ox - x - i32::from(sprite.rect.width)
     } else {
@@ -221,7 +220,11 @@ impl FrameTexture<'_> {
     }
 
     fn draw(&self, x: i32, y: i32, left: bool) -> Result<(), String> {
-        let [dx, dy] = frame_offset(self.sprite, left);
+        self.draw_at(x, y, left, PLAYER_ORIGIN)
+    }
+
+    fn draw_at(&self, x: i32, y: i32, left: bool, origin: [i32; 2]) -> Result<(), String> {
+        let [dx, dy] = frame_offset(self.sprite, left, origin);
         let dest = Rect {
             x: x.saturating_add(dx),
             y: y.saturating_add(dy),
@@ -397,6 +400,86 @@ impl<'a> PlayerFrames<'a> {
     }
 }
 
+struct CampfireFrames<'a> {
+    fire: Vec<FrameTexture<'a>>,
+    bird_fall: Vec<FrameTexture<'a>>,
+    bird_croak: Vec<FrameTexture<'a>>,
+    bird_sleep: Vec<FrameTexture<'a>>,
+    player_sleep: Vec<FrameTexture<'a>>,
+    player_duck: FrameTexture<'a>,
+}
+
+impl<'a> CampfireFrames<'a> {
+    fn load(renderer: &'a Renderer, assets: &mut GameplayAssets<'_>) -> Result<Self, String> {
+        let mut frames = |prefix: &str, range: std::ops::Range<usize>| {
+            range
+                .map(|index| {
+                    assets.upload(renderer, &format!("{prefix}{index:02}"), |sprite| {
+                        sprite
+                            .untrimmed_size
+                            .iter()
+                            .all(|&size| (1..=96).contains(&size))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Self {
+            fire: frames("objects/campfire/fire", 0..16)?,
+            bird_fall: frames("characters/bird/crow", 42..45)?,
+            bird_croak: frames("characters/bird/crow", 0..14)?,
+            bird_sleep: frames("characters/bird/crow", 45..49)?,
+            player_sleep: frames("characters/player/sleep", 0..24)?,
+            player_duck: assets.upload(renderer, "characters/player/duck", |sprite| {
+                sprite.untrimmed_size == [32, 32]
+            })?,
+        })
+    }
+
+    fn fire(&self, x: i32, y: i32, age: Option<u16>) -> Result<(), String> {
+        let index = match age {
+            None => 0,
+            Some(age) if age < 42 => usize::from(age) / 6,
+            Some(age) => 7 + (usize::from(age) - 42) * 5 / 27 % 9,
+        };
+        let frame = &self.fire[index];
+        let [w, h] = frame.sprite.untrimmed_size.map(i32::from);
+        frame.draw_at(x, y, false, [w / 2, h])
+    }
+
+    fn bird(&self, x: i32, y: i32, age: u16) -> Result<(), String> {
+        let frame = match age {
+            0..=119 => &self.bird_fall[(usize::from(age) * 5 / 21) % 3],
+            120..=150 => &self.bird_croak[0],
+            151..=215 => &self.bird_croak[((usize::from(age) - 151) * 5 / 24).min(13)],
+            _ => &self.bird_sleep[((usize::from(age) - 216) / 9).min(3)],
+        };
+        frame.draw_at(x, y, true, [16, 24])
+    }
+
+    fn player(
+        &self,
+        x: i32,
+        y: i32,
+        left: bool,
+        pose: strawberry_parity::room_run::CityCampfirePose,
+    ) -> Result<(), String> {
+        use strawberry_parity::room_run::CityCampfirePose;
+        let frame = match pose {
+            CityCampfirePose::Duck => &self.player_duck,
+            CityCampfirePose::Sleep(ticks) => {
+                let frame = usize::from(ticks) / 6;
+                let index = if frame <= 10 {
+                    frame
+                } else {
+                    frame.saturating_sub(5).clamp(10, 23)
+                };
+                &self.player_sleep[index]
+            }
+        };
+        frame.draw(x, y, left)
+    }
+}
+
 impl Renderer {
     fn color(&self, (r, g, b): (u8, u8, u8)) -> Result<(), String> {
         check(unsafe { SDL_SetRenderDrawColor(self.0.as_ptr(), r, g, b, 255) })
@@ -437,6 +520,7 @@ impl Renderer {
         room: &RoomRun,
         terrain: Option<&RoomPicture<'_>>,
         frames: Option<&PlayerFrames<'_>>,
+        campfire: Option<&CampfireFrames<'_>>,
         animation: &Animation,
         player_visible: bool,
     ) -> Result<(), String> {
@@ -529,16 +613,33 @@ impl Renderer {
                 )?;
             }
         }
+        let local = |x: i64, y: i64| {
+            (
+                i32::try_from(x - origin_x).unwrap_or(i32::MAX),
+                i32::try_from(y - origin_y).unwrap_or(i32::MAX),
+            )
+        };
+        let campfire_visual = room.city_campfire_visual();
+        if let (Some(art), Some(visual)) = (campfire, campfire_visual) {
+            let (x, y) = local(i64::from(visual.fire[0]), i64::from(visual.fire[1]));
+            art.fire(x, y, visual.fire_age)?;
+        }
         let x = x.saturating_sub(camera_x);
         let y = y.saturating_sub(camera_y);
         if player_visible {
-            if let Some(frames) = frames {
+            if let Some((art, pose)) = campfire.zip(campfire_visual.and_then(|v| v.pose)) {
+                art.player(x, y, animation.left, pose)?;
+            } else if let Some(frames) = frames {
                 frames.draw(animation, x, y)?;
             } else {
                 self.color((241, 107, 137))?;
                 let height = room.collider_height();
                 self.fill(x.saturating_sub(4), y.saturating_sub(height), 8, height)?;
             }
+        }
+        if let (Some(art), Some((pos, age))) = (campfire, campfire_visual.and_then(|v| v.bird)) {
+            let (x, y) = local(pos[0].round() as i64, pos[1].round() as i64);
+            art.bird(x, y, age)?;
         }
         Ok(())
     }
@@ -697,16 +798,19 @@ pub fn play(
         .map(|assets| DialogueScene::new(assets, dialogue_kind));
     let graphics_atlas = graphics_dir.map(|dir| dir.join("Atlases"));
     let rules = graphics_dir.map(TerrainArt::rules).transpose()?;
-    let (frames, art) = if let Some(dir) = atlas_dir.or(graphics_atlas.as_deref()) {
+    let (frames, art, campfire) = if let Some(dir) = atlas_dir.or(graphics_atlas.as_deref()) {
         let mut assets = GameplayAssets::open(dir)?;
         let frames = PlayerFrames::load(&renderer, &mut assets)?;
         let art = rules
             .as_ref()
             .map(|(fg, bg)| TerrainArt::load(&renderer, &mut assets, fg, bg))
             .transpose()?;
-        (Some(frames), art)
+        let campfire = (dialogue_kind == DialogueKind::Campfire)
+            .then(|| CampfireFrames::load(&renderer, &mut assets))
+            .transpose()?;
+        (Some(frames), art, campfire)
     } else {
-        (None, None)
+        (None, None, None)
     };
     let mut picture = |room: &RoomRun| -> Result<Option<RoomPicture<'_>>, String> {
         art.as_ref()
@@ -727,6 +831,7 @@ pub fn play(
         &room,
         terrain.as_ref(),
         frames.as_ref(),
+        campfire.as_ref(),
         &animation,
         player_visible,
     )?;
@@ -971,6 +1076,7 @@ pub fn play(
                 &room,
                 terrain.as_ref(),
                 frames.as_ref(),
+                campfire.as_ref(),
                 &animation,
                 player_visible,
             )?;
@@ -1062,8 +1168,8 @@ mod tests {
             draw_offset: [10, 17],
             untrimmed_size: [32, 32],
         };
-        assert_eq!(frame_offset(sprite, false), [-6, -15]);
-        assert_eq!(frame_offset(sprite, true), [-3, -15]);
+        assert_eq!(frame_offset(sprite, false, PLAYER_ORIGIN), [-6, -15]);
+        assert_eq!(frame_offset(sprite, true, PLAYER_ORIGIN), [-3, -15]);
     }
 
     #[test]
