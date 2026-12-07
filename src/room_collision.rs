@@ -373,13 +373,28 @@ impl RoomCollision {
             .any(|r| r.overlaps(left, top, right, y))
     }
 
+    pub(crate) fn non_dream_posture(&self, x: i32, y: i32, crouched: bool) -> bool {
+        let height = if crouched { 6 } else { 11 };
+        let (Some(left), Some(top), Some(right)) =
+            (x.checked_sub(4), y.checked_sub(height), x.checked_add(4))
+        else {
+            return true;
+        };
+        self.non_dream_solid_at(left, top, right, y)
+            || self.dash_block_at(left, top, right, y).is_some()
+    }
+
     fn other_solid_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
-        self.terrain.overlaps(left, top, right, bottom)
+        self.non_dream_solid_at(left, top, right, bottom)
             || self
                 .dormant_dreams
                 .iter()
                 .flatten()
                 .any(|r| r.overlaps(left, top, right, bottom))
+    }
+
+    fn non_dream_solid_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
+        self.terrain.overlaps(left, top, right, bottom)
             || self
                 .zip_solids
                 .iter()
