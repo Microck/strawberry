@@ -29,6 +29,7 @@ const DEATH_RELOAD_TICKS: u8 = 67;
 const SPIKE_RELOAD_TICKS: u8 = 95;
 const RESPAWN_CONFIRM_TICKS: u8 = 33;
 const RESPAWN_LOCK_TICKS: u8 = 35;
+const OLD_SITE_WAKE_TICKS: u8 = 190;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -325,6 +326,7 @@ pub struct RoomRun {
     story_next_move: u8,
     story_completed: bool,
     city_ending: Option<CityEnding>,
+    old_site_wake: Option<u8>,
     neighbors: Vec<(String, Bounds)>,
     ended: bool,
 }
@@ -498,6 +500,7 @@ impl RoomRun {
             story_next_move: 0,
             story_completed: false,
             city_ending: None,
+            old_site_wake: None,
             neighbors,
             ended: false,
         })
@@ -1079,6 +1082,23 @@ impl RoomRun {
         })
     }
 
+    pub fn enable_old_site_wake(&mut self) {
+        if self.name == "lvl_start" {
+            self.old_site_wake = Some(0);
+        }
+    }
+
+    /// The local wake-up sprite frame, or None once the player has control.
+    pub fn old_site_wake_frame(&self) -> Option<usize> {
+        let age = usize::from(self.old_site_wake?);
+        let seq = age.saturating_sub(31) / 6;
+        Some(match seq {
+            0..=4 => seq,
+            5..=14 => 5,
+            _ => (seq - 9).min(14),
+        })
+    }
+
     /// Read the authored campfire trigger and bonfire position in the City end room.
     pub fn enable_city_ending(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
         const BAD: TerrainError = TerrainError("invalid City campfire geometry");
@@ -1527,6 +1547,25 @@ impl RoomRun {
             Recovery::Active if self.refill_freeze > 0 => {
                 self.refill_freeze -= 1;
                 LifecycleEvent::Active
+            }
+            Recovery::Active if self.old_site_wake.is_some() => {
+                self.old_site_wake = self
+                    .old_site_wake
+                    .and_then(|age| (age + 1 < OLD_SITE_WAKE_TICKS).then_some(age + 1));
+                self.previous_jump_held = input.jump_held;
+                return Ok((
+                    RoomTick {
+                        motion: LocomotionTick {
+                            before_move_grounded: true,
+                            jumped: false,
+                            blocked_x: false,
+                            blocked_y: false,
+                        },
+                        left_bounds: false,
+                        side_exit: None,
+                    },
+                    LifecycleEvent::Active,
+                ));
             }
             Recovery::Active => {
                 if self.city_campfire_phase() != CityCampfirePhase::Exploring {

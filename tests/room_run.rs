@@ -2166,3 +2166,55 @@ fn indexed_authored_spawns_keep_their_map_order() {
     assert_eq!(RoomRun::spawn_at(&m, "lvl_test", 1).unwrap(), [-13, 24]);
     assert!(RoomRun::spawn_at(&m, "lvl_test", 2).is_err());
 }
+
+#[test]
+fn old_site_wake_locks_input_before_releasing_ordinary_movement() {
+    use strawberry_parity::room_run::{DashInput, GripInput, LifecycleEvent};
+
+    let mut m = map();
+    m.root.children[0].children[0].attributes[0].1 = Value::Text("lvl_start".into());
+    let mut room = RoomRun::load(&m, "lvl_start", checkpoint(-16, 24)).unwrap();
+    room.enable_ordinary_dash();
+    room.enable_old_site_wake();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let grip = GripInput::default();
+    for age in 0..190 {
+        assert!(room.old_site_wake_frame().is_some());
+        if age == 90 {
+            assert_eq!(room.old_site_wake_frame(), Some(5));
+        }
+        let (row, event) = room
+            .step_with_buffered_dash_lifecycle(
+                &m,
+                right,
+                grip,
+                DashInput {
+                    pressed: age == 0,
+                    held: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(event, LifecycleEvent::Active);
+        assert!(row.motion.before_move_grounded && !row.motion.jumped);
+        assert_eq!(
+            (
+                room.actor.horizontal.position(),
+                room.actor.vertical.axis.position()
+            ),
+            (-16, 24)
+        );
+        assert_eq!(room.actor.horizontal_speed, 0.0);
+    }
+    assert_eq!(room.old_site_wake_frame(), None);
+    room.step_with_buffered_dash_lifecycle(
+        &m,
+        right,
+        grip,
+        DashInput {
+            pressed: false,
+            held: true,
+        },
+    )
+    .unwrap();
+    assert!((room.actor.horizontal_speed - 16.666_698).abs() < 0.000_1);
+}

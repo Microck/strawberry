@@ -480,6 +480,44 @@ impl<'a> CampfireFrames<'a> {
     }
 }
 
+#[derive(Default)]
+struct StageFrames<'a> {
+    campfire: Option<CampfireFrames<'a>>,
+    wake: Option<Vec<FrameTexture<'a>>>,
+}
+
+impl<'a> StageFrames<'a> {
+    fn load(
+        renderer: &'a Renderer,
+        assets: &mut GameplayAssets<'_>,
+        campfire: bool,
+        waking: bool,
+    ) -> Result<Self, String> {
+        let campfire = campfire
+            .then(|| CampfireFrames::load(renderer, assets))
+            .transpose()?;
+        let wake = waking
+            .then(|| {
+                (0..15)
+                    .map(|i| {
+                        assets.upload(
+                            renderer,
+                            &format!("characters/player/wakeUp/{i:02}"),
+                            |sprite| {
+                                sprite
+                                    .untrimmed_size
+                                    .iter()
+                                    .all(|&d| (1..=128).contains(&d))
+                            },
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        Ok(Self { campfire, wake })
+    }
+}
+
 enum ResultLayer<'a> {
     Art {
         frame: FrameTexture<'a>,
@@ -705,7 +743,7 @@ impl Renderer {
         room: &RoomRun,
         terrain: Option<&RoomPicture<'_>>,
         frames: Option<&PlayerFrames<'_>>,
-        campfire: Option<&CampfireFrames<'_>>,
+        stage: &StageFrames<'_>,
         animation: &Animation,
         player_visible: bool,
     ) -> Result<(), String> {
@@ -804,6 +842,7 @@ impl Renderer {
                 i32::try_from(y - origin_y).unwrap_or(i32::MAX),
             )
         };
+        let campfire = stage.campfire.as_ref();
         let campfire_visual = room.city_campfire_visual();
         if let (Some(art), Some(visual)) = (campfire, campfire_visual) {
             let (x, y) = local(i64::from(visual.fire[0]), i64::from(visual.fire[1]));
@@ -812,7 +851,9 @@ impl Renderer {
         let x = x.saturating_sub(camera_x);
         let y = y.saturating_sub(camera_y);
         if player_visible {
-            if let Some((art, pose)) = campfire.zip(campfire_visual.and_then(|v| v.pose)) {
+            if let Some((wake, frame)) = stage.wake.as_ref().zip(room.old_site_wake_frame()) {
+                wake[frame].draw(x, y, false)?;
+            } else if let Some((art, pose)) = campfire.zip(campfire_visual.and_then(|v| v.pose)) {
                 art.player(x, y, animation.left, pose)?;
             } else if let Some(frames) = frames {
                 frames.draw(animation, x, y)?;
@@ -985,19 +1026,22 @@ pub fn play(
         .map(|assets| DialogueScene::new(assets, dialogue_kind));
     let graphics_atlas = graphics_dir.map(|dir| dir.join("Atlases"));
     let rules = graphics_dir.map(TerrainArt::rules).transpose()?;
-    let (frames, art, campfire) = if let Some(dir) = atlas_dir.or(graphics_atlas.as_deref()) {
+    let (frames, art, stage) = if let Some(dir) = atlas_dir.or(graphics_atlas.as_deref()) {
         let mut assets = GameplayAssets::open(dir)?;
         let frames = PlayerFrames::load(&renderer, &mut assets)?;
         let art = rules
             .as_ref()
             .map(|(fg, bg)| TerrainArt::load(&renderer, &mut assets, fg, bg))
             .transpose()?;
-        let campfire = (dialogue_kind == DialogueKind::Campfire)
-            .then(|| CampfireFrames::load(&renderer, &mut assets))
-            .transpose()?;
-        (Some(frames), art, campfire)
+        let stage = StageFrames::load(
+            &renderer,
+            &mut assets,
+            dialogue_kind == DialogueKind::Campfire,
+            room.old_site_wake_frame().is_some(),
+        )?;
+        (Some(frames), art, stage)
     } else {
-        (None, None, None)
+        (None, None, StageFrames::default())
     };
     let mut picture = |room: &RoomRun| -> Result<Option<RoomPicture<'_>>, String> {
         art.as_ref()
@@ -1018,10 +1062,18 @@ pub fn play(
         &room,
         terrain.as_ref(),
         frames.as_ref(),
-        campfire.as_ref(),
+        &stage,
         &animation,
         player_visible,
     )?;
+    if room.old_site_wake_frame().is_some() {
+        unsafe {
+            SDL_SetWindowTitle(
+                window.0.as_ptr(),
+                c"Strawberry debug | Old Site wake-up".as_ptr(),
+            )
+        };
+    }
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     loop {
         let mut event = Event { pad: [0; 7] };
@@ -1061,7 +1113,12 @@ pub fn play(
                                 .as_ref()
                                 .map(|assets| DialogueScene::new(assets, dialogue_kind));
                             next = Instant::now();
-                            unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
+                            let label = if room.old_site_wake_frame().is_some() {
+                                c"Strawberry debug | Old Site wake-up"
+                            } else {
+                                title
+                            };
+                            unsafe { SDL_SetWindowTitle(window.0.as_ptr(), label.as_ptr()) };
                         }
                         _ => {}
                     }
@@ -1132,6 +1189,7 @@ pub fn play(
                     }
                 }
             } else if !ended {
+                let waking_before = room.old_site_wake_frame().is_some();
                 let city_before = room.city_campfire_phase();
                 let (row, phase) = if room.has_ordinary_dash() {
                     if confirm {
@@ -1212,6 +1270,11 @@ pub fn play(
                     }
                 }
                 use strawberry_parity::room_run::CityCampfirePhase;
+                if waking_before && room.old_site_wake_frame().is_none() {
+                    unsafe {
+                        SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr());
+                    }
+                }
                 let city_after = room.city_campfire_phase();
                 if city_after != city_before {
                     let status = match city_after {
@@ -1287,7 +1350,7 @@ pub fn play(
                     &room,
                     terrain.as_ref(),
                     frames.as_ref(),
-                    campfire.as_ref(),
+                    &stage,
                     &animation,
                     player_visible,
                 )?;

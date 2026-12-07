@@ -312,6 +312,7 @@ const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphi
 struct PreviewOptions<'a> {
     story: Option<&'a Path>,
     city_story: Option<&'a Path>,
+    old_site_wake: bool,
     follow: bool,
     ordinary_dash: bool,
 }
@@ -383,6 +384,7 @@ fn play_room(
         PreviewOptions {
             story: story.as_deref().map(Path::new),
             city_story: city_story.as_deref().map(Path::new),
+            old_site_wake: false,
             follow,
             ordinary_dash,
         },
@@ -460,6 +462,7 @@ fn play_chapter_preview(
         PreviewOptions {
             story: prologue.then_some(content),
             city_story: matches!(chapter, PreviewChapter::ForsakenCity).then_some(content),
+            old_site_wake: matches!(chapter, PreviewChapter::OldSite),
             follow: true,
             ordinary_dash: !prologue,
         },
@@ -506,6 +509,9 @@ fn play_viewport(
             if options.ordinary_dash {
                 viewport.enable_ordinary_dash();
                 viewport.enable_timed_side_handoffs();
+                if options.old_site_wake {
+                    viewport.enable_old_site_wake();
+                }
                 viewport
                     .enable_city_ending(map)
                     .map_err(|e| e.to_string())?;
