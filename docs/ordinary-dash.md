@@ -380,3 +380,19 @@ the standing collider clears its edge before that memory expires, ordinary
 steering resumes from the retained speed. After this change, all 78
 samples in the normal jump/slide clip match, including movement below the
 stationary block; the 64-sample dash comparison is unchanged.
+
+### Stationary dream dash
+
+Direct room probes can unlock stationary dream blocks with
+`--ordinary-dash --dream-dash`. Old Site's chapter preview still starts with
+the blocks dormant. With the debug unlock, an ordinary dash into a stationary
+block enters flight, preserves the resolved dash direction, and restores a
+charge after emerging. The exit searches a small clearance around tight
+corners, then briefly freezes movement.
+
+Two CelesteTAS inputs started at the same Old Site room spawn with the
+original's dream-dash ability enabled. The horizontal and up-left passes
+matched Rust position, velocity, and dream-flight state across 187 fixed
+updates, including the exit and subsequent movement. The chapter's unlock
+scene, moving dream blocks, grab and jump exits, and original effects are not
+covered by this check.

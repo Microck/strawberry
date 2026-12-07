@@ -2303,3 +2303,54 @@ fn dormant_dream_wall_returns_recent_speed_when_the_collider_clears() {
     }
     panic!("actor did not recover its horizontal speed below the block");
 }
+
+#[test]
+fn unlocked_stationary_dream_dash_passes_the_block_and_refills_on_exit() {
+    use strawberry_parity::room_run::GripInput;
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.children[0].children.push(Node {
+        name: "dreamBlock",
+        attributes: vec![
+            ("x", Value::Byte(48)),
+            ("y", Value::Byte(8)),
+            ("width", Value::Byte(48)),
+            ("height", Value::Byte(24)),
+        ],
+        children: vec![],
+    });
+    let mut room = RoomRun::load(&m, "lvl_test", checkpoint(-64, 32)).unwrap();
+    assert!(room.enable_dream_dash(&m).is_err());
+    room.enable_ordinary_dash();
+    room.enable_dream_dash(&m).unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let grip = GripInput::default();
+    let mut entered = false;
+    for age in 0..30 {
+        let row = room.step_with_dash(right, grip, age == 0).unwrap();
+        assert!(!row.motion.blocked_x);
+        if room.is_dream_dashing() && !entered {
+            entered = true;
+            assert_eq!(room.actor.horizontal.position(), -52);
+            assert_eq!(room.actor.horizontal_speed, 240.0);
+        } else if entered && !room.is_dream_dashing() {
+            assert_eq!(room.actor.horizontal.position(), 8);
+            assert_eq!(room.actor.horizontal_speed, 240.0);
+            let held = room.actor;
+            for _ in 0..3 {
+                room.step_with_dash(right, grip, false).unwrap();
+                assert_eq!(room.actor.horizontal, held.horizontal);
+                assert_eq!(room.actor.vertical.axis, held.vertical.axis);
+            }
+            room.step_with_dash(right, grip, false).unwrap();
+            assert!(room.actor.horizontal.position() > held.horizontal.position());
+            room.step_with_dash(right, grip, true).unwrap();
+            assert_eq!(
+                room.actor.horizontal_speed, 0.0,
+                "exit restored an aerial charge"
+            );
+            return;
+        }
+    }
+    panic!("stationary dream dash did not exit and refill");
+}

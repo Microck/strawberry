@@ -105,6 +105,10 @@ impl OrdinaryDash {
         (3..=12).contains(&self.age)
     }
 
+    pub(crate) fn resolved_aim(&self) -> [f32; 2] {
+        self.aim
+    }
+
     pub(crate) fn horizontal_side(&self) -> Option<i32> {
         match self.aim {
             [1.0, 0.0] => Some(1),

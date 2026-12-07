@@ -247,6 +247,10 @@ impl FallCheckpoint {
 #[derive(Clone, Copy)]
 struct DashControl {
     active: Option<OrdinaryDash>,
+    dream_flight: Option<f32>,
+    dream_hitstop: u8,
+    dream_crash: bool,
+    dream_unlocked: bool,
     charged: bool,
     cooldown: f32,
     refill_delay: f32,
@@ -254,10 +258,20 @@ struct DashControl {
     button_buffer: f32,
 }
 
+impl DashControl {
+    fn freezes_world_next(self) -> bool {
+        self.dream_hitstop > 0 || self.active.is_some_and(|dash| dash.freezes_world_next())
+    }
+}
+
 impl Default for DashControl {
     fn default() -> Self {
         Self {
             active: None,
+            dream_flight: None,
+            dream_hitstop: 0,
+            dream_crash: false,
+            dream_unlocked: false,
             charged: true,
             cooldown: 0.0,
             refill_delay: 0.0,
@@ -862,7 +876,7 @@ impl RoomRun {
                 self.grip.stamina = 110.0;
                 // A pickup on the dash-press frame shares that dash's freeze.
                 // A later pickup stops the world for three raw updates on its own.
-                if !control.active.is_some_and(|d| d.freezes_world_next()) {
+                if !control.freezes_world_next() {
                     self.refill_freeze = 3;
                 }
             }
@@ -935,6 +949,23 @@ impl RoomRun {
             .collect::<Result<Vec<_>, TerrainError>>()?;
         self.collision.dormant_dreams = Some(blocks);
         Ok(())
+    }
+
+    /// Unlock travel through stationary authored dream blocks. Old Site
+    /// starts with this disabled; a direct room probe can explicitly unlock it.
+    pub fn enable_dream_dash(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        if self.ordinary_dash.is_none() {
+            return Err(TerrainError("dream dash requires ordinary dash"));
+        }
+        self.enable_dormant_dream_blocks(map)?;
+        if let Some(control) = &mut self.ordinary_dash {
+            control.dream_unlocked = true;
+        }
+        Ok(())
+    }
+
+    pub fn is_dream_dashing(&self) -> bool {
+        self.ordinary_dash.is_some_and(|c| c.dream_flight.is_some())
     }
 
     pub fn dormant_dream_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
@@ -1629,8 +1660,7 @@ impl RoomRun {
                 let handing_off = self.up_handoff.is_some() || self.horizontal_handoff.is_some();
                 let dash_frozen = self
                     .ordinary_dash
-                    .and_then(|c| c.active)
-                    .is_some_and(|d| d.freezes_world_next());
+                    .is_some_and(DashControl::freezes_world_next);
                 self.zip_lift.age();
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
@@ -1668,9 +1698,16 @@ impl RoomRun {
                         && row.left_bounds
                         && p.passed(self.actor.vertical.axis.position(), self.collider_height())
                 });
-                let death = spike_death
-                    .map(|p| (SPIKE_RELOAD_TICKS, p.spawn))
-                    .or_else(|| fall_death.map(|p| (DEATH_RELOAD_TICKS, p.spawn)));
+                let death = if self.ordinary_dash.is_some_and(|c| c.dream_crash) {
+                    let level = Self::find_room(map, &self.name)?;
+                    let spawn = nearest_spawn(level, self.bounds, self.entry)
+                        .ok_or(TerrainError("missing dream dash respawn"))?;
+                    Some((SPIKE_RELOAD_TICKS, spawn))
+                } else {
+                    None
+                }
+                .or_else(|| spike_death.map(|p| (SPIKE_RELOAD_TICKS, p.spawn)))
+                .or_else(|| fall_death.map(|p| (DEATH_RELOAD_TICKS, p.spawn)));
                 if let Some((ticks, spawn)) = death {
                     self.actor.horizontal_speed = 0.0;
                     self.actor.vertical.speed = 0.0;
@@ -1729,6 +1766,9 @@ impl RoomRun {
                 }
                 if self.collision.dormant_dreams.is_some() {
                     fresh.enable_dormant_dream_blocks(map)?;
+                    if self.ordinary_dash.is_some_and(|c| c.dream_unlocked) {
+                        fresh.enable_dream_dash(map)?;
+                    }
                 }
                 if self.city_ending.is_some() {
                     fresh.enable_city_ending(map)?;
@@ -2040,6 +2080,118 @@ impl RoomRun {
         self.step_dash_button(input, grip, pressed, None)
     }
 
+    fn step_dream_flight(
+        &mut self,
+        mut control: DashControl,
+        input: RoomInput,
+    ) -> Option<RoomTick> {
+        let mut actor = self.actor;
+        let mut motion = LocomotionTick {
+            before_move_grounded: false,
+            jumped: false,
+            blocked_x: false,
+            blocked_y: false,
+        };
+        if control.dream_hitstop > 0 {
+            control.dream_hitstop -= 1;
+        } else {
+            let time = (control.dream_flight? - REFERENCE_DT).max(0.0);
+            actor
+                .horizontal
+                .advance(actor.horizontal_speed * REFERENCE_DT)?;
+            actor
+                .vertical
+                .axis
+                .advance(actor.vertical.speed * REFERENCE_DT)?;
+            let collision = &self.collision;
+            let bounds = self.bounds;
+            let local = |x: i32, y: i32| x.checked_sub(bounds.left).zip(y.checked_sub(bounds.top));
+            let solid = |x, y| {
+                local(x, y).is_none_or(|(x, y)| {
+                    collision.blocks_posture(CollisionProbe::Horizontal, x, y, false)
+                })
+            };
+            let x = actor.horizontal.position();
+            let y = actor.vertical.axis.position();
+            let inside = local(x, y)
+                .is_some_and(|(x, y)| collision.dormant_dream_blocks_posture(x, y, false));
+            if inside {
+                control.dream_flight = Some(time);
+            } else {
+                if solid(x, y) {
+                    // Preserve carry while searching the four quadrants of a tight exit.
+                    let corner = (1..=5)
+                        .flat_map(|dx| {
+                            [-dx, dx].into_iter().flat_map(move |dx| {
+                                (1..=5).flat_map(move |dy| [(dx, -dy), (dx, dy)])
+                            })
+                        })
+                        .find(|&(dx, dy)| {
+                            x.checked_add(dx)
+                                .zip(y.checked_add(dy))
+                                .is_some_and(|(x, y)| !solid(x, y))
+                        });
+                    if let Some((dx, dy)) = corner {
+                        actor.horizontal = PixelAxis::from_snapshot(
+                            x.checked_add(dx)?,
+                            actor.horizontal.remainder(),
+                        )?;
+                        actor.vertical.axis = PixelAxis::from_snapshot(
+                            y.checked_add(dy)?,
+                            actor.vertical.axis.remainder(),
+                        )?;
+                    } else {
+                        control.dream_crash = true;
+                    }
+                }
+                if control.dream_crash {
+                    control.dream_flight = None;
+                } else if time == 0.0 {
+                    let side = i32::from(actor.horizontal_speed > 0.0)
+                        - i32::from(actor.horizontal_speed < 0.0);
+                    if side != 0 {
+                        let x = actor.horizontal.position();
+                        let y = actor.vertical.axis.position();
+                        if solid(x.checked_sub(5 * side)?, y) {
+                            actor
+                                .horizontal
+                                .advance_until_blocked((-5 * side) as f32, |x| solid(x, y))?;
+                        }
+                    }
+                    // Leaving flight switches back to regular collision in this same update.
+                    (motion.blocked_x, motion.blocked_y) =
+                        actor.integrate_velocity(REFERENCE_DT, |probe, x, y| {
+                            local(x, y)
+                                .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
+                        })?;
+                    if side != 0 {
+                        actor.vertical.advance_ground_grace(true, REFERENCE_DT);
+                    }
+                    self.automatic_jump = true;
+                    self.grip.stamina = 110.0;
+                    control.charged = true;
+                    control.cooldown = 0.0;
+                    control.refill_delay = 0.0;
+                    control.dream_flight = None;
+                    control.dream_hitstop = 3;
+                } else {
+                    control.dream_flight = Some(time);
+                }
+            }
+        }
+        self.actor = actor;
+        self.ordinary_dash = Some(control);
+        self.previous_jump_held = input.jump_held;
+        let left_bounds = !self.in_bounds();
+        let side_exit = self.side_exit();
+        self.ended = left_bounds || side_exit.is_some();
+        Some(RoomTick {
+            motion,
+            left_bounds,
+            side_exit,
+        })
+    }
+
     fn step_dash_button(
         &mut self,
         input: RoomInput,
@@ -2058,6 +2210,9 @@ impl RoomRun {
         }
         if self.ended || !(self.in_bounds() || self.riding_falling_block()) {
             return None;
+        }
+        if control.dream_flight.is_some() || control.dream_hitstop > 0 {
+            return self.step_dream_flight(control, input);
         }
         if let Some(held) = held {
             control.button_buffer = if pressed {
@@ -2177,6 +2332,8 @@ impl RoomRun {
             }
             let bursting = dash.next_is_burst();
             let tile_contact = Cell::new(false);
+            let dream_contact = Cell::new(None);
+            let before_move = actor;
             let phase = dash.step_with_room_contact(
                 &mut actor,
                 DashAim {
@@ -2189,6 +2346,20 @@ impl RoomRun {
                 },
                 |probe, x, y| {
                     let hit = blocked(probe, x, y);
+                    if hit
+                        && control.dream_unlocked
+                        && bursting
+                        && !crouched
+                        && dream_contact.get().is_none()
+                        && x.checked_sub(bounds.left)
+                            .zip(y.checked_sub(bounds.top))
+                            .is_some_and(|(x, y)| {
+                                collision.dormant_dream_blocks_posture(x, y, false)
+                                    && !collision.non_dream_posture(x, y, false)
+                            })
+                    {
+                        dream_contact.set(Some(probe));
+                    }
                     if hit && probe == CollisionProbe::Horizontal {
                         tile_contact.set(
                             x.checked_sub(bounds.left)
@@ -2204,6 +2375,27 @@ impl RoomRun {
             if !matches!(phase, DashTick::Freeze(_)) {
                 control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
                 control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
+            }
+            if let Some(probe) = dream_contact.get() {
+                let [x, y] = dash.resolved_aim();
+                if probe == CollisionProbe::Horizontal {
+                    // A horizontal entry changes state before the vertical axis moves.
+                    actor.vertical.axis = before_move.vertical.axis;
+                }
+                actor.horizontal_speed = 240.0 * x;
+                actor.vertical.speed = 240.0 * y;
+                self.grip.stamina = 110.0;
+                self.grip.wall_retention = None;
+                control.active = None;
+                control.dream_flight = Some(0.1);
+                self.actor = actor;
+                self.ordinary_dash = Some(control);
+                self.previous_jump_held = input.jump_held;
+                return Some(RoomTick {
+                    motion,
+                    left_bounds: false,
+                    side_exit: None,
+                });
             }
             if let DashTick::Contact {
                 horizontal,
@@ -2820,6 +3012,8 @@ impl RoomRun {
             });
             next.actor = self.actor;
             next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
+                dream_flight: None,
+                dream_hitstop: 0,
                 button_buffer: 0.0,
                 ..control
             });
@@ -2827,6 +3021,8 @@ impl RoomRun {
         } else {
             next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
                 active: None,
+                dream_flight: None,
+                dream_hitstop: 0,
                 button_buffer: 0.0,
                 ..control
             });
@@ -2889,6 +3085,8 @@ impl RoomRun {
         next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
             active: None,
             cooldown: 0.2,
+            dream_flight: None,
+            dream_hitstop: 0,
             button_buffer: 0.0,
             ..control
         });

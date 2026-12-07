@@ -306,7 +306,7 @@ fn replay_room(
 mod sdl_frontend;
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
-const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>] [--story-content <content-dir> | --ordinary-dash [--city-content <content-dir>] [--dormant-dream-blocks]]";
+const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>] [--story-content <content-dir> | --ordinary-dash [--city-content <content-dir>] [--dormant-dream-blocks | --dream-dash]]";
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 struct PreviewOptions<'a> {
@@ -314,6 +314,7 @@ struct PreviewOptions<'a> {
     city_story: Option<&'a Path>,
     old_site_wake: bool,
     dormant_dreams: bool,
+    dream_dash: bool,
     follow: bool,
     ordinary_dash: bool,
 }
@@ -338,6 +339,7 @@ fn play_room(
     let (mut atlas, mut graphics, mut story, mut city_story, mut ordinary_dash) =
         (None, None, None, None, false);
     let mut dormant_dreams = false;
+    let mut dream_dash = false;
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--atlas-dir") if atlas.is_none() && graphics.is_none() => {
@@ -353,11 +355,14 @@ fn play_room(
             Some("--city-content") if city_story.is_none() && story.is_none() => {
                 city_story = Some(args.next().ok_or_else(usage)?)
             }
-            Some("--dormant-dream-blocks") if !dormant_dreams => dormant_dreams = true,
+            Some("--dormant-dream-blocks") if !dormant_dreams && !dream_dash => {
+                dormant_dreams = true
+            }
+            Some("--dream-dash") if !dormant_dreams && !dream_dash => dream_dash = true,
             _ => return Err(usage()),
         }
     }
-    if (city_story.is_some() || dormant_dreams) && !ordinary_dash {
+    if (city_story.is_some() || dormant_dreams || dream_dash) && !ordinary_dash {
         return Err(usage());
     }
     let bytes = read_limit(
@@ -389,6 +394,7 @@ fn play_room(
             city_story: city_story.as_deref().map(Path::new),
             old_site_wake: false,
             dormant_dreams,
+            dream_dash,
             follow,
             ordinary_dash,
         },
@@ -468,6 +474,7 @@ fn play_chapter_preview(
             city_story: matches!(chapter, PreviewChapter::ForsakenCity).then_some(content),
             old_site_wake: matches!(chapter, PreviewChapter::OldSite),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
+            dream_dash: false,
             follow: true,
             ordinary_dash: !prologue,
         },
@@ -514,7 +521,9 @@ fn play_viewport(
             if options.ordinary_dash {
                 viewport.enable_ordinary_dash();
                 viewport.enable_timed_side_handoffs();
-                if options.dormant_dreams {
+                if options.dream_dash {
+                    viewport.enable_dream_dash(map).map_err(|e| e.to_string())?;
+                } else if options.dormant_dreams {
                     viewport
                         .enable_dormant_dream_blocks(map)
                         .map_err(|e| e.to_string())?;
