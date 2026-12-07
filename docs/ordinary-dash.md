@@ -85,6 +85,19 @@ below 0.000005. A separate seventh-room up-right trace matched a transient
 corner contact and resumed motion within a 99-update matching prefix.
 Neither check establishes full-room native parity.
 
+## Floor snap after a horizontal dash
+
+For the first six normal updates after a free standing horizontal dash,
+the actor can snap down to a surface in its three-pixel probe. The snap
+clears vertical carry without cancelling velocity, uses the actor's
+current horizontal position, and is skipped when jumping or when the
+preview detects spikes in the correction path.
+
+The correction matched the native floor contact and following jump in a
+Forsaken City replay from the first authored spawn. The Rust and original
+Linux CelesteTAS inputs agreed on all 138 movement samples before entering
+the upward handoff. This covers the first room, not the chapter.
+
 ## Upward room handoff
 
 The preview can move from the Forsaken City arrival room into the room above
