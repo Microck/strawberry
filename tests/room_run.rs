@@ -3168,3 +3168,36 @@ fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
     );
     assert_eq!(run.actor.horizontal_speed, 0.0);
 }
+
+#[test]
+fn crouch_dash_enters_in_air_without_turning_horizontal_aim_downward() {
+    use strawberry_parity::room_run::{DashButtons, DashInput, GripInput, LifecycleEvent};
+
+    let m = redirect_map(true);
+    let mut room = RoomRun::load(&m, "lvl_test", checkpoint(-20, 15)).unwrap();
+    room.enable_ordinary_dash();
+    let left = RoomInput::from_code(b'4').unwrap();
+    for age in 0..5 {
+        let (_, phase) = room
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                left,
+                GripInput::default(),
+                DashButtons {
+                    crouch: DashInput {
+                        pressed: age == 0,
+                        held: true,
+                    },
+                    ..DashButtons::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(phase, LifecycleEvent::Active);
+        assert_eq!(room.collider_height(), 6);
+        assert_eq!(room.actor.vertical.axis.position(), 15);
+        assert_eq!(
+            room.actor.horizontal.position(),
+            if age == 4 { -24 } else { -20 }
+        );
+    }
+}
