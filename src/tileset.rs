@@ -353,16 +353,33 @@ impl<'a> Tilesets<'a> {
     }
 }
 
-/// Geometry and draw order for the supplied City completion illustration.
+/// Geometry and draw order for a supported chapter's completion illustration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResultsChapter {
+    City,
+    Resort,
+}
+
+impl ResultsChapter {
+    pub fn asset_key(self) -> &'static str {
+        match self {
+            Self::City => "ForsakenCity",
+            Self::Resort => "CelestialResort",
+        }
+    }
+}
+
+/// Geometry and draw order for a supported completion illustration.
 #[derive(Clone, Debug, PartialEq)]
-pub struct CityResultLayout<'a> {
+pub struct ChapterResultLayout<'a> {
     pub start: [f32; 2],
     pub center: [f32; 2],
-    pub layers: Vec<CityResultLayer<'a>>,
+    pub offset: [f32; 2],
+    pub layers: Vec<ChapterResultLayer<'a>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum CityResultLayer<'a> {
+pub enum ChapterResultLayer<'a> {
     Art {
         image: &'a str,
         position: [f32; 2],
@@ -374,10 +391,14 @@ pub enum CityResultLayer<'a> {
     },
 }
 
-/// Read only the authored City section. Image names are local atlas keys,
-/// never file paths. No XML declarations, entities or external references run.
-pub fn decode_city_results(data: &[u8]) -> Result<CityResultLayout<'_>, TilesetError> {
-    const BAD: TilesetError = TilesetError("invalid City completion layout");
+/// Read one supported section. Image names are local atlas keys, never
+/// file paths. No XML declarations, entities or external references run.
+pub fn decode_chapter_results(
+    data: &[u8],
+    chapter: ResultsChapter,
+) -> Result<ChapterResultLayout<'_>, TilesetError> {
+    const BAD: TilesetError = TilesetError("invalid chapter completion layout");
+    let section = chapter.asset_key();
     if data.len() > MAX_TILESET_BYTES {
         return Err(BAD);
     }
@@ -396,8 +417,8 @@ pub fn decode_city_results(data: &[u8]) -> Result<CityResultLayout<'_>, TilesetE
         if t.name == "Screens" && t.closing {
             return Err(BAD);
         }
-        if t.name == "ForsakenCity" && !t.closing && !t.leaf {
-            if t.attrs.get("atlas") != Some(&"ForsakenCity") {
+        if t.name == section && !t.closing && !t.leaf {
+            if t.attrs.get("atlas") != Some(&section) {
                 return Err(BAD);
             }
             break;
@@ -421,6 +442,7 @@ pub fn decode_city_results(data: &[u8]) -> Result<CityResultLayout<'_>, TilesetE
     let xy = |tag: &Tag<'_>| Ok([number(tag, "x", None)?, number(tag, "y", None)?]);
     let mut start = None;
     let mut center = None;
+    let mut offset = None;
     let mut layers_open = false;
     let mut layers_seen = false;
     let mut layers = Vec::new();
@@ -430,6 +452,7 @@ pub fn decode_city_results(data: &[u8]) -> Result<CityResultLayout<'_>, TilesetE
         match (tag.name, tag.closing, tag.leaf, layers_open) {
             ("start", false, true, false) if start.is_none() => start = Some(xy(&tag)?),
             ("center", false, true, false) if center.is_none() => center = Some(xy(&tag)?),
+            ("offset", false, true, false) if offset.is_none() => offset = Some(xy(&tag)?),
             ("layers", false, false, false) if !layers_seen => {
                 layers_open = true;
                 layers_seen = true;
@@ -454,7 +477,7 @@ pub fn decode_city_results(data: &[u8]) -> Result<CityResultLayout<'_>, TilesetE
                     if !(0.125..=8.0).contains(&scale) {
                         return Err(BAD);
                     }
-                    layers.push(CityResultLayer::Art {
+                    layers.push(ChapterResultLayer::Art {
                         image,
                         position: xy(&tag)?,
                         scroll,
@@ -462,25 +485,50 @@ pub fn decode_city_results(data: &[u8]) -> Result<CityResultLayout<'_>, TilesetE
                     });
                 } else if !heading {
                     heading = true;
-                    layers.push(CityResultLayer::Heading { scroll });
+                    layers.push(ChapterResultLayer::Heading { scroll });
                 } else {
                     return Err(BAD);
                 }
             }
-            ("ForsakenCity", true, false, false) if heading && layers.len() >= 2 => break,
+            (name, true, false, false) if name == section && heading && layers.len() >= 2 => break,
             _ => return Err(BAD),
         }
     }
-    Ok(CityResultLayout {
+    Ok(ChapterResultLayout {
         start: start.ok_or(BAD)?,
         center: center.ok_or(BAD)?,
+        offset: offset.unwrap_or_default(),
         layers,
     })
 }
 
 #[cfg(test)]
-mod city_results_tests {
+mod chapter_results_tests {
     use super::*;
+
+    #[test]
+    fn resort_layout_selects_the_right_section_and_validates_the_atlas() {
+        let data = br#"<Screens>
+<ForsakenCity atlas="ForsakenCity"><start x="0" y="0"/></ForsakenCity>
+<CelestialResort atlas="CelestialResort"><start x="0" y="600"/><center x="0" y="10"/>
+<offset x="-24" y="8"/><layers><layer img="lamp" x="30" y="-10"/>
+<ui scrollX="0.25"/></layers></CelestialResort></Screens>"#;
+        let art = decode_chapter_results(data, ResultsChapter::Resort).unwrap();
+        assert_eq!(art.offset, [-24.0, 8.0]);
+        assert_eq!(art.center, [0.0, 10.0]);
+        assert_eq!(
+            art.layers[1],
+            ChapterResultLayer::Heading {
+                scroll: [0.25, 0.0]
+            }
+        );
+        assert!(decode_chapter_results(data, ResultsChapter::City).is_err());
+        let bad = String::from_utf8_lossy(data)
+            .replace("atlas=\"CelestialResort", "atlas=\"ForsakenCity");
+        assert!(decode_chapter_results(bad.as_bytes(), ResultsChapter::Resort).is_err());
+        let bad = String::from_utf8_lossy(data).replace("x=\"-24\"", "x=\"NaN\"");
+        assert!(decode_chapter_results(bad.as_bytes(), ResultsChapter::Resort).is_err());
+    }
 
     #[test]
     fn city_layout_preserves_art_and_heading_order_and_rejects_paths() {
@@ -490,18 +538,18 @@ mod city_results_tests {
 <layers><layer img="first" x="0" y="0" scroll="0.03"/><ui scroll="0.62"/>
 <layer img="foreground" x="-80" y="-50" scroll="0.09" scale="2"/></layers>
 </ForsakenCity></Screens>"#;
-        let art = decode_city_results(data).unwrap();
+        let art = decode_chapter_results(data, ResultsChapter::City).unwrap();
         assert_eq!(art.start, [-10.0, 2000.0]);
         assert_eq!(art.center, [-10.0, 1200.0]);
         assert!(matches!(
             art.layers[1],
-            CityResultLayer::Heading {
+            ChapterResultLayer::Heading {
                 scroll: [0.62, 0.62]
             }
         ));
         let bad = String::from_utf8(data.to_vec())
             .unwrap()
             .replace("first", "../capture");
-        assert!(decode_city_results(bad.as_bytes()).is_err());
+        assert!(decode_chapter_results(bad.as_bytes(), ResultsChapter::City).is_err());
     }
 }
