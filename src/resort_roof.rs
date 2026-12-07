@@ -98,12 +98,13 @@ impl RooftopIntro {
     }
 }
 
-/// First movement beat in the authored chapter ending. The later
-/// dialogue, collapse and result transition are not part of this preview.
+/// Control and dialogue state for the opening of the rooftop ending.
+/// The unfinished collapse and results are deliberately not a clear.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RooftopEndingRun {
     target: i32,
     braking: bool,
+    phase: EndingPhase,
 }
 
 impl RooftopEndingRun {
@@ -125,12 +126,16 @@ impl RooftopEndingRun {
         Ok(Some(Self {
             target,
             braking: false,
+            phase: EndingPhase::Approach,
         }))
     }
 
     /// Set the scripted speed after normal grounded physics is sampled.
     /// Once within four pixels, let the dummy idle friction stop the actor.
     pub fn drive(&mut self, actor: &mut NormalLocomotion, dt: f32) -> bool {
+        if !self.approaching() {
+            return false;
+        }
         let x = actor.horizontal.position() as f32 + actor.horizontal.remainder();
         let delta = self.target as f32 - x;
         self.braking |= delta.abs() <= 4.0;
@@ -142,6 +147,63 @@ impl RooftopEndingRun {
         actor.horizontal_speed += (desired - actor.horizontal_speed).clamp(-max_change, max_change);
         true
     }
+
+    pub fn approaching(self) -> bool {
+        self.phase == EndingPhase::Approach
+    }
+
+    pub fn at_preview_boundary(self) -> bool {
+        self.phase == EndingPhase::PreviewBoundary
+    }
+
+    pub fn dialogue(self) -> bool {
+        matches!(
+            self.phase,
+            EndingPhase::Dialogue | EndingPhase::Impact(_) | EndingPhase::AfterImpact
+        )
+    }
+
+    pub fn impact_active(self) -> bool {
+        matches!(self.phase, EndingPhase::Impact(_))
+    }
+
+    pub fn begin_impact(&mut self, cue: u16) -> Option<u16> {
+        if cue != 0 || self.phase != EndingPhase::Dialogue {
+            return None;
+        }
+        self.phase = EndingPhase::Impact(18);
+        Some(18)
+    }
+
+    pub fn finish_dialogue(&mut self) -> bool {
+        if self.phase != EndingPhase::AfterImpact {
+            return false;
+        }
+        self.phase = EndingPhase::PreviewBoundary;
+        true
+    }
+
+    pub fn advance(&mut self, stopped: bool) {
+        use EndingPhase::*;
+        self.phase = match self.phase {
+            Approach if self.braking && stopped => LeadIn(150),
+            LeadIn(1) => Dialogue,
+            LeadIn(ticks) => LeadIn(ticks - 1),
+            Impact(1) => AfterImpact,
+            Impact(ticks) => Impact(ticks - 1),
+            unchanged => unchanged,
+        };
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EndingPhase {
+    Approach,
+    LeadIn(u16),
+    Dialogue,
+    Impact(u16),
+    AfterImpact,
+    PreviewBoundary,
 }
 
 #[cfg(test)]
@@ -155,6 +217,7 @@ mod tests {
         let mut scene = RooftopEndingRun {
             target: 176,
             braking: false,
+            phase: EndingPhase::Approach,
         };
         let mut actor = NormalLocomotion {
             horizontal: PixelAxis::new(24),
@@ -173,6 +236,40 @@ mod tests {
         assert!(hit_cruise_speed && scene.braking);
         assert!(actor.horizontal.position().abs_diff(scene.target) <= 2);
         assert_eq!(actor.horizontal_speed, 0.0);
+    }
+
+    #[test]
+    fn ending_dialogue_requires_approach_and_impact_before_its_preview_boundary() {
+        let mut scene = RooftopEndingRun {
+            target: 176,
+            braking: false,
+            phase: EndingPhase::Approach,
+        };
+        scene.advance(true);
+        assert!(scene.approaching());
+        assert_eq!(scene.begin_impact(0), None);
+        scene.braking = true;
+        scene.advance(true);
+        for _ in 0..149 {
+            scene.advance(true);
+            assert!(!scene.dialogue());
+        }
+        scene.advance(true);
+        assert!(scene.dialogue());
+        assert!(!scene.finish_dialogue());
+        assert_eq!(scene.begin_impact(1), None);
+        assert_eq!(scene.begin_impact(0), Some(18));
+        assert_eq!(scene.begin_impact(0), None);
+        for _ in 0..17 {
+            scene.advance(true);
+            assert!(scene.impact_active());
+            assert!(!scene.finish_dialogue());
+        }
+        scene.advance(true);
+        assert!(!scene.impact_active());
+        assert!(scene.finish_dialogue());
+        assert!(scene.at_preview_boundary());
+        assert!(!scene.dialogue());
     }
 
     #[test]

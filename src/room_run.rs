@@ -1233,9 +1233,34 @@ impl RoomRun {
             && self.horizontal_handoff.is_none()
     }
 
-    /// The first movement beat runs before the unimplemented ending scene.
     pub fn resort_ending_approach_active(&self) -> bool {
-        self.rooftop_ending_run.is_some()
+        self.rooftop_ending_run
+            .is_some_and(RooftopEndingRun::approaching)
+    }
+
+    pub fn resort_ending_dialogue(&self) -> bool {
+        self.rooftop_ending_run
+            .is_some_and(RooftopEndingRun::dialogue)
+    }
+
+    pub fn resort_ending_impact_active(&self) -> bool {
+        self.rooftop_ending_run
+            .is_some_and(RooftopEndingRun::impact_active)
+    }
+
+    pub fn resort_ending_cue(&mut self, cue: u16) -> Option<u16> {
+        self.rooftop_ending_run.as_mut()?.begin_impact(cue)
+    }
+
+    pub fn resort_ending_dialogue_finish(&mut self) -> bool {
+        self.rooftop_ending_run
+            .as_mut()
+            .is_some_and(RooftopEndingRun::finish_dialogue)
+    }
+
+    pub fn resort_ending_at_preview_boundary(&self) -> bool {
+        self.rooftop_ending_run
+            .is_some_and(RooftopEndingRun::at_preview_boundary)
     }
 
     pub fn resort_rooftop_dialogue(&self) -> bool {
@@ -2992,10 +3017,12 @@ impl RoomRun {
             REFERENCE_DT,
         );
         let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
-        if self.rooftop_ending_run.is_some()
-            && (blocked_x || !moving && actor.horizontal_speed == 0.0)
-        {
-            self.rooftop_ending_run = None;
+        if let Some(run) = &mut self.rooftop_ending_run {
+            if run.approaching() && blocked_x && moving {
+                self.rooftop_ending_run = None;
+            } else {
+                run.advance(actor.horizontal_speed == 0.0);
+            }
         }
         if refresh_gates {
             self.update_clutter_solids();
@@ -3060,7 +3087,7 @@ impl RoomRun {
                     || self.resort_hallway.is_some_and(Hallway::controls_locked)
                     || self.resort_clutter_controls_locked()
                     || self.resort_rooftop_locked()
-                    || self.resort_ending_approach_active()
+                    || self.rooftop_ending_run.is_some()
                 {
                     let row = self
                         .step_resort_dialogue(input)

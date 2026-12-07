@@ -142,6 +142,7 @@ pub(super) enum DialogueKind {
     ResortHallway(u8),
     HugeMess(u8),
     ResortRooftop,
+    ResortEnding,
 }
 
 impl<'a> DialogueAssets<'a> {
@@ -207,16 +208,19 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::HugeMess(3) => "CH3_OSHIRO_CLUTTER_ENDING",
             DialogueKind::HugeMess(_) => return Err("unsupported Huge Mess chapter state".into()),
             DialogueKind::ResortRooftop => "CH3_OSHIRO_START_CHASE",
+            DialogueKind::ResortEnding => "CH3_OSHIRO_CHASE_END",
         };
         let plan = plan_portrait_dialogue(&text, key).map_err(|e| e.to_string())?;
-        let expected_anchor: &[&str] =
-            if matches!(kind, DialogueKind::Prologue | DialogueKind::Badeline) {
-                &["anchor top"]
-            } else if kind == DialogueKind::HugeMess(3) {
-                &["anchor bottom"]
-            } else {
-                &[]
-            };
+        let expected_anchor: &[&str] = if matches!(
+            kind,
+            DialogueKind::Prologue | DialogueKind::Badeline | DialogueKind::ResortEnding
+        ) {
+            &["anchor top"]
+        } else if kind == DialogueKind::HugeMess(3) {
+            &["anchor bottom"]
+        } else {
+            &[]
+        };
         if plan.opening_markup != expected_anchor {
             return Err("unsupported dialogue anchor".into());
         }
@@ -296,7 +300,9 @@ impl<'a> DialogueAssets<'a> {
                         DialogueKind::Prologue if id > 6 => {
                             return Err("unknown prologue dialogue cue".into())
                         }
-                        DialogueKind::DreamPhone | DialogueKind::Lobby => {
+                        DialogueKind::DreamPhone
+                        | DialogueKind::Lobby
+                        | DialogueKind::ResortEnding => {
                             if id != 0 || moves != 0 || silent {
                                 return Err("unsupported single-scene cue".into());
                             }
@@ -336,7 +342,9 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::Prologue => (2, Some("CH0_END")),
             DialogueKind::Campfire => (1, Some("AREACOMPLETE_NORMAL")),
             DialogueKind::Badeline | DialogueKind::ResortRooftop => (4, None),
-            DialogueKind::DreamPhone | DialogueKind::Lobby => (1, None),
+            DialogueKind::DreamPhone | DialogueKind::Lobby | DialogueKind::ResortEnding => {
+                (1, None)
+            }
             DialogueKind::AwakePhone | DialogueKind::ResortHallway(_) => (0, None),
             DialogueKind::HugeMess(0) => (3, None),
             DialogueKind::HugeMess(_) => (0, None),
@@ -778,6 +786,7 @@ impl<'a> DialogueScene<'a> {
             DialogueKind::ResortHallway(index) => room.resort_hallway_dialogue() == Some(index),
             DialogueKind::HugeMess(index) => room.resort_clutter_dialogue() == Some(index),
             DialogueKind::ResortRooftop => room.resort_rooftop_dialogue(),
+            DialogueKind::ResortEnding => room.resort_ending_dialogue(),
         };
         if !active {
             return Ok(());
@@ -871,6 +880,13 @@ impl<'a> DialogueScene<'a> {
                     self.index += 1;
                     return Ok(Phase::CueWait(wait));
                 }
+                Some(Step::Cue { id, .. }) if self.kind == DialogueKind::ResortEnding => {
+                    let wait = room
+                        .resort_ending_cue(*id)
+                        .ok_or("ending dialogue cue out of order")?;
+                    self.index += 1;
+                    return Ok(Phase::CueWait(wait));
+                }
                 Some(Step::Cue { id, .. }) if self.kind == DialogueKind::ResortRooftop => {
                     if !room.resort_rooftop_cue(*id) {
                         return Err("rooftop dialogue cue out of order".into());
@@ -910,6 +926,7 @@ impl<'a> DialogueScene<'a> {
                         DialogueKind::ResortHallway(_) => room.resort_hallway_finish(),
                         DialogueKind::HugeMess(_) => room.resort_clutter_finish(),
                         DialogueKind::ResortRooftop => room.resort_rooftop_finish(),
+                        DialogueKind::ResortEnding => room.resort_ending_dialogue_finish(),
                         DialogueKind::DreamPhone | DialogueKind::AwakePhone => {
                             room.finish_old_site_phone()
                         }
