@@ -224,7 +224,7 @@ impl RooftopEndingRun {
                 | EndingPhase::FarewellWalk(_)
                 | EndingPhase::FarewellTurn(_)
                 | EndingPhase::FarewellAfterTurn
-                | EndingPhase::PreviewBoundary
+                | EndingPhase::ExitLeadIn(_, _)
         )
     }
 
@@ -276,12 +276,36 @@ impl RooftopEndingRun {
         false
     }
 
-    pub fn finish_farewell(&mut self) -> bool {
+    pub fn finish_farewell(&mut self, x: i32, right: i32) -> bool {
         if self.phase != EndingPhase::FarewellAfterTurn {
             return false;
         }
-        self.phase = EndingPhase::PreviewBoundary;
+        let target = x.saturating_add(128).min(right.saturating_sub(5));
+        self.phase = EndingPhase::ExitLeadIn(45, target);
         true
+    }
+
+    pub fn exit_running(self) -> bool {
+        matches!(self.phase, EndingPhase::ExitRun(_) | EndingPhase::ExitBrake)
+    }
+
+    pub fn drive_exit(&mut self, actor: &mut NormalLocomotion, dt: f32) -> bool {
+        let EndingPhase::ExitRun(target) = self.phase else {
+            return false;
+        };
+        let x = actor.horizontal.position() as f32 + actor.horizontal.remainder();
+        if target as f32 - x <= 4.0 {
+            self.phase = EndingPhase::ExitBrake;
+            return false;
+        }
+        actor.horizontal_speed = (actor.horizontal_speed + 1000.0 * dt).min(90.0);
+        true
+    }
+
+    pub fn settle_exit(&mut self, grounded: bool, stopped: bool) {
+        if self.phase == EndingPhase::ExitBrake && stopped && grounded {
+            self.phase = EndingPhase::PreviewBoundary;
+        }
     }
 
     pub fn landed(&mut self) {
@@ -304,6 +328,8 @@ impl RooftopEndingRun {
             Landing(ticks) => Landing(ticks - 1),
             FarewellTurn(1) if stopped => FarewellAfterTurn,
             FarewellTurn(ticks) if stopped => FarewellTurn(ticks - 1),
+            ExitLeadIn(1, target) => ExitRun(target),
+            ExitLeadIn(ticks, target) => ExitLeadIn(ticks - 1, target),
             unchanged => unchanged,
         };
     }
@@ -323,6 +349,9 @@ enum EndingPhase {
     FarewellWalk(ScriptedWalk),
     FarewellTurn(u16),
     FarewellAfterTurn,
+    ExitLeadIn(u16, i32),
+    ExitRun(i32),
+    ExitBrake,
     PreviewBoundary,
 }
 
@@ -399,7 +428,7 @@ mod tests {
         scene.landed();
         assert!(scene.on_lower_floor());
         assert!(!scene.at_preview_boundary());
-        assert!(!scene.finish_farewell());
+        assert!(!scene.finish_farewell(175, 300));
     }
 
     #[test]
