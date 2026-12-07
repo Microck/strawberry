@@ -16,7 +16,10 @@ use strawberry_parity::{
     climb::ClimbMotion,
     map::Map,
     movement::Direction,
-    room_run::{DashInput, GripInput, LifecycleEvent, RoomInput, RoomRun, SideExit, REFERENCE_DT},
+    room_run::{
+        DashButtons, DashInput, GripInput, LifecycleEvent, RoomInput, RoomRun, SideExit,
+        REFERENCE_DT,
+    },
     terrain::RoomTiles,
 };
 
@@ -54,6 +57,7 @@ const EVENT_KEY_UP: u32 = 0x301;
 const FOCUS_LOST: u8 = 13;
 const SCAN_R: i32 = 21;
 const SCAN_X: i32 = 27;
+const SCAN_C: i32 = 6;
 const SCAN_RETURN: i32 = 40;
 const SCAN_ESCAPE: i32 = 41;
 const SCAN_SPACE: i32 = 44;
@@ -1172,6 +1176,8 @@ struct Keys {
     confirm_edge: bool,
     dash: bool,
     dash_edge: bool,
+    crouch_dash: bool,
+    crouch_dash_edge: bool,
 }
 
 impl Keys {
@@ -1183,6 +1189,11 @@ impl Keys {
     fn set_dash(&mut self, held: bool, repeat: bool) {
         self.dash_edge |= held && !self.dash && !repeat;
         self.dash = held;
+    }
+
+    fn set_crouch_dash(&mut self, held: bool, repeat: bool) {
+        self.crouch_dash_edge |= held && !self.crouch_dash && !repeat;
+        self.crouch_dash = held;
     }
 
     fn input(&self) -> RoomInput {
@@ -1333,7 +1344,7 @@ pub fn play(
     let _sdl = Sdl;
     let mut room = load()?;
     let title = if room.has_ordinary_dash() {
-        c"Strawberry debug | Arrows, Space, Shift grab, X dash, R reset, Esc quit"
+        c"Strawberry debug | Arrows, Space, Shift grab, X dash, C crouch dash, R reset, Esc quit"
     } else if story_content.is_some() {
         c"Strawberry debug | Arrows, Space, Shift grab, Enter dialogue, R reset, Esc quit"
     } else {
@@ -1472,6 +1483,7 @@ pub fn play(
                         SCAN_SPACE => keys.jump = held,
                         SCAN_RETURN => keys.set_confirm(held, bytes[13] != 0),
                         SCAN_X => keys.set_dash(held, bytes[13] != 0),
+                        SCAN_C => keys.set_crouch_dash(held, bytes[13] != 0),
                         SCAN_UP => keys.up = held,
                         SCAN_DOWN => keys.down = held,
                         SCAN_LEFT_SHIFT => keys.left_shift = held,
@@ -1519,6 +1531,7 @@ pub fn play(
                 return Ok(exit);
             }
             let dash_edge = std::mem::take(&mut keys.dash_edge);
+            let crouch_dash_edge = std::mem::take(&mut keys.crouch_dash_edge);
             let input = keys.input();
             if !ended && dash_active {
                 let landed = room
@@ -1622,13 +1635,19 @@ pub fn play(
                     if confirm {
                         room.confirm_respawn();
                     }
-                    room.step_with_buffered_dash_lifecycle(
+                    room.step_with_dash_buttons_lifecycle(
                         map,
                         input,
                         keys.grip(),
-                        DashInput {
-                            pressed: dash_edge,
-                            held: keys.dash,
+                        DashButtons {
+                            ordinary: DashInput {
+                                pressed: dash_edge,
+                                held: keys.dash,
+                            },
+                            crouch: DashInput {
+                                pressed: crouch_dash_edge,
+                                held: keys.crouch_dash,
+                            },
                         },
                     )
                     .map_err(|e| e.to_string())?

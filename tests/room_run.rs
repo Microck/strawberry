@@ -3168,3 +3168,112 @@ fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
     );
     assert_eq!(run.actor.horizontal_speed, 0.0);
 }
+
+#[test]
+fn crouch_dash_enters_in_air_without_turning_horizontal_aim_downward() {
+    use strawberry_parity::room_run::{DashButtons, DashInput, GripInput, LifecycleEvent};
+
+    let m = redirect_map(true);
+    let mut room = RoomRun::load(&m, "lvl_test", checkpoint(-20, 15)).unwrap();
+    room.enable_ordinary_dash();
+    let left = RoomInput::from_code(b'4').unwrap();
+    for age in 0..5 {
+        let (_, phase) = room
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                left,
+                GripInput::default(),
+                DashButtons {
+                    crouch: DashInput {
+                        pressed: age == 0,
+                        held: true,
+                    },
+                    ..DashButtons::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(phase, LifecycleEvent::Active);
+        assert_eq!(room.collider_height(), 6);
+        assert_eq!(room.actor.vertical.axis.position(), 15);
+        assert_eq!(
+            room.actor.horizontal.position(),
+            if age == 4 { -24 } else { -20 }
+        );
+    }
+}
+
+#[test]
+fn crouch_and_ordinary_dash_share_one_airborne_charge() {
+    use strawberry_parity::room_run::{DashButtons, DashInput, GripInput, LifecycleEvent};
+
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[3].1 = Value::Short(256);
+    level.attributes[4].1 = Value::Short(256);
+    level.children[0].attributes[0].1 =
+        Value::Text(format!("{}{}", "\n".repeat(31), "1".repeat(32)).into());
+
+    let right = RoomInput::from_code(b'2').unwrap();
+    let left = RoomInput::from_code(b'4').unwrap();
+    let neutral = RoomInput::from_code(b'0').unwrap();
+    let grip = GripInput::default();
+    let pressed = DashInput {
+        pressed: true,
+        held: true,
+    };
+    let buttons = |crouch| {
+        if crouch {
+            DashButtons {
+                crouch: pressed,
+                ..DashButtons::default()
+            }
+        } else {
+            DashButtons {
+                ordinary: pressed,
+                ..DashButtons::default()
+            }
+        }
+    };
+    for first_is_crouched in [true, false] {
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(0, 100)).unwrap();
+        run.enable_ordinary_dash();
+        for update in 0..15 {
+            let dash = if update == 0 {
+                buttons(first_is_crouched)
+            } else {
+                DashButtons::default()
+            };
+            let (_, event) = run
+                .step_with_dash_buttons_lifecycle(&m, right, grip, dash)
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+        }
+        let x = run.actor.horizontal.position();
+        assert!(x > 0);
+        let other_button = buttons(!first_is_crouched);
+        run.step_with_dash_buttons_lifecycle(&m, left, grip, other_button)
+            .unwrap();
+        assert!(run.actor.horizontal.position() > x);
+        assert!(run.actor.horizontal_speed > 0.0);
+
+        for _ in 0..150 {
+            run.step_with_dash_buttons_lifecycle(&m, neutral, grip, DashButtons::default())
+                .unwrap();
+        }
+        let x = run.actor.horizontal.position();
+        for update in 0..5 {
+            run.step_with_dash_buttons_lifecycle(
+                &m,
+                left,
+                grip,
+                if update == 0 {
+                    other_button
+                } else {
+                    DashButtons::default()
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(run.actor.horizontal.position(), x - 4);
+    }
+}

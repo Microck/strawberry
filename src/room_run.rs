@@ -101,6 +101,13 @@ pub struct DashInput {
     pub held: bool,
 }
 
+/// Independent ordinary and crouch-dash buttons sharing one dash charge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DashButtons {
+    pub ordinary: DashInput,
+    pub crouch: DashInput,
+}
+
 /// Additional controls for the preview's stationary room climb.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GripInput {
@@ -329,6 +336,7 @@ struct DashControl {
     refill_delay: f32,
     floor_snap_updates: u8,
     button_buffer: f32,
+    buffered_crouch: bool,
     resort_down_attack: f32,
 }
 
@@ -351,6 +359,7 @@ impl Default for DashControl {
             refill_delay: 0.0,
             floor_snap_updates: 0,
             button_buffer: 0.0,
+            buffered_crouch: false,
             resort_down_attack: 0.0,
         }
     }
@@ -2355,8 +2364,26 @@ impl RoomRun {
         grip: GripInput,
         dash: DashInput,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
+        self.step_with_dash_buttons_lifecycle(
+            map,
+            input,
+            grip,
+            DashButtons {
+                ordinary: dash,
+                crouch: DashInput::default(),
+            },
+        )
+    }
+
+    pub fn step_with_dash_buttons_lifecycle(
+        &mut self,
+        map: &Map<'_>,
+        input: RoomInput,
+        grip: GripInput,
+        buttons: DashButtons,
+    ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
         self.advance_lifecycle(map, input, grip, |runner, input, grip| {
-            runner.step_dash_button(input, grip, dash.pressed, Some(dash.held))
+            runner.step_dash_button(input, grip, false, Some(buttons))
         })
     }
 
@@ -4273,7 +4300,7 @@ impl RoomRun {
         input: RoomInput,
         grip: GripInput,
         pressed: bool,
-        held: Option<bool>,
+        buttons: Option<DashButtons>,
     ) -> Option<RoomTick> {
         let Some(mut control) = self.ordinary_dash else {
             return self.step_with_grip(input, grip);
@@ -4293,16 +4320,26 @@ impl RoomRun {
         if control.dream_flight.is_some() || control.dream_hitstop > 0 {
             return self.step_dream_flight(control, input);
         }
-        if let Some(held) = held {
-            control.button_buffer = if pressed {
-                0.08
-            } else if held {
-                (control.button_buffer - REFERENCE_DT).max(0.0)
+        if let Some(buttons) = buttons {
+            if buttons.crouch.pressed || buttons.ordinary.pressed {
+                control.button_buffer = 0.08;
+                control.buffered_crouch = buttons.crouch.pressed;
             } else {
-                0.0
-            };
+                let held = if control.buffered_crouch {
+                    buttons.crouch.held
+                } else {
+                    buttons.ordinary.held
+                };
+                control.button_buffer = if held {
+                    (control.button_buffer - REFERENCE_DT).max(0.0)
+                } else {
+                    0.0
+                };
+            }
         }
-        let pressed = pressed || held.is_some() && control.button_buffer > 0.0;
+        let buffered = buttons.is_some() && control.button_buffer > 0.0;
+        let pressed = pressed || buffered;
+        let crouch_dash = buffered && control.buffered_crouch;
         let collision = &self.collision;
         let bounds = self.bounds;
         let crouched = self.grip.crouched;
@@ -4632,15 +4669,16 @@ impl RoomRun {
                 && control.charged
                 && control.cooldown == 0.0
                 && self.grip.current.is_none()
-                && (!crouched || grounded && grip.motion != ClimbMotion::Up)
+                && (crouch_dash || !crouched || grounded && grip.motion != ClimbMotion::Up)
             {
                 let facing = if self.grip.facing < 0 {
                     Direction::Left
                 } else {
                     Direction::Right
                 };
-                let duck_start = grounded && (crouched || grip.motion == ClimbMotion::Down);
-                if duck_start {
+                let duck_start =
+                    grounded && (crouch_dash || crouched || grip.motion == ClimbMotion::Down);
+                if duck_start || crouch_dash {
                     self.grip.crouched = true;
                 }
                 control.active = Some(if duck_start {
