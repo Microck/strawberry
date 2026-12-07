@@ -12,7 +12,7 @@ use crate::{
     dash::{DashAim, DashTick, OrdinaryDash, VerticalAim},
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion, NormalPosture},
     map::{Map, Node, Value},
-    movement::{Direction, PixelAxis},
+    movement::{linux_140_horizontal_speed, Direction, PixelAxis, RunContext},
     refill::DashRefill,
     room_collision::{coord, BridgeSimulation, DashBlock, RoomCollision, SolidRect},
     spikes::SpikeField,
@@ -119,6 +119,7 @@ struct GripState {
     hop_wait: i32,
     forced_move: f32,
     forced_direction: Direction,
+    climb_jump_retention: Option<(f32, f32)>,
     crouched: bool,
     slide_remaining: f32,
     was_sliding: bool,
@@ -133,6 +134,7 @@ impl Default for GripState {
             hop_wait: 0,
             forced_move: 0.0,
             forced_direction: Direction::Neutral,
+            climb_jump_retention: None,
             crouched: false,
             slide_remaining: 1.2,
             was_sliding: false,
@@ -1660,6 +1662,7 @@ impl RoomRun {
                     OrdinaryDash::start(&mut actor, facing)
                 });
                 self.automatic_jump = false;
+                self.grip.climb_jump_retention = None;
                 control.charged = false;
                 control.cooldown = 0.2;
                 control.refill_delay = 0.1;
@@ -1825,6 +1828,17 @@ impl RoomRun {
                 grip.facing = if direction == Direction::Left { -1 } else { 1 };
             }
             let side = grip.facing;
+            if let Some((speed, timer)) = grip.climb_jump_retention {
+                let approach = if speed < 0.0 { -1 } else { 1 };
+                grip.climb_jump_retention = if actor.horizontal_speed * speed < 0.0 {
+                    None
+                } else if !solid(x.checked_add(approach)?, y) {
+                    actor.horizontal_speed = speed;
+                    None
+                } else {
+                    (timer > dt).then_some((speed, timer - dt))
+                };
+            }
             let may_attach = grip_input.held
                 && !forced
                 && !grip.crouched
@@ -1887,8 +1901,13 @@ impl RoomRun {
                 } else {
                     None
                 };
+                let climb_jump = self.ordinary_dash.is_some()
+                    && grip_input.held
+                    && grip.stamina > 0.0
+                    && direction == toward
+                    && self.zip_lift.boost() == [0.0; 2];
                 let wall_jump = (jump.pressed
-                    && !grip_input.held
+                    && (!grip_input.held || climb_jump)
                     && !grip.crouched
                     && !actor.vertical.can_ground_jump(grounded, dt))
                 .then(|| {
@@ -1901,7 +1920,29 @@ impl RoomRun {
                     })
                 })
                 .flatten();
-                if let Some(side) = wall_jump {
+                if let Some(side) = wall_jump.filter(|&s| {
+                    climb_jump
+                        && s == grip.facing
+                        && x.checked_add(s * 3)
+                            .and_then(|target| local(target, y))
+                            .is_some_and(|(tx, ty)| collision.tile_blocks_posture(tx, ty, false))
+                }) {
+                    let speed = linux_140_horizontal_speed(
+                        actor.horizontal_speed,
+                        direction,
+                        RunContext::default(),
+                        dt,
+                    ) + 40.0 * side as f32;
+                    actor.horizontal_speed = speed;
+                    actor.vertical.update_fall_cap(down, dt);
+                    actor.vertical.start_wall_jump();
+                    grip.stamina -= 27.5;
+                    tick.jumped = true;
+                    (tick.blocked_x, tick.blocked_y) = actor.integrate_velocity(dt, blocked)?;
+                    if tick.blocked_x && grip.climb_jump_retention.is_none() {
+                        grip.climb_jump_retention = Some((speed, 0.06));
+                    }
+                } else if let Some(side) = wall_jump.filter(|_| !grip_input.held) {
                     let away = if side > 0 {
                         Direction::Left
                     } else {

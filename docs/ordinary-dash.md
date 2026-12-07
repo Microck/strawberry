@@ -328,3 +328,11 @@ clears the death boundary. The original Linux City replay now matches 473
 visible position and velocity samples and 66 player-absent ticks, including
 checkpoint respawn and resumed steering. Downward room transitions are not
 covered by this check.
+
+## Grabbing jump around a tile corner
+
+An airborne jump toward a stationary wall while holding grab spends stamina
+and launches upward. A horizontal collision can hold its takeoff speed
+briefly and restore it once the wall clears. The alternate Linux City replay
+matches 253 movement samples through the first grab-jump corner before the
+next unsupported dash-to-wall jump.
