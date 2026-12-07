@@ -1529,3 +1529,42 @@ fn a_falling_duck_stands_only_after_clearing_an_overhang() {
         "the full collider is clear during the fall"
     );
 }
+
+#[test]
+fn timed_lateral_handoff_preserves_the_active_dash_and_locks_input() {
+    use strawberry_parity::room_run::{GripInput, SideExit};
+    let m = adjacent_map();
+    let mut r = RoomRun::load(&m, "lvl_test", checkpoint(-14, 24)).unwrap();
+    r.enable_ordinary_dash();
+    r.enable_timed_side_handoffs();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let left = RoomInput::from_code(b'4').unwrap();
+    let mut pending = None;
+    for age in 0..15 {
+        let row = r
+            .step_with_dash(right, GripInput::default(), age == 0)
+            .unwrap();
+        if let Some(side) = row.side_exit {
+            pending = Some(side);
+            break;
+        }
+    }
+    assert_eq!(pending, Some(SideExit::Right));
+    assert_eq!(r.actor.horizontal.position(), -2);
+    let mut next = r.enter_side_room(&m, SideExit::Right).unwrap();
+    assert_eq!(next.actor.horizontal.position(), -2);
+    assert_eq!(next.actor.horizontal_speed, 240.0);
+    for age in 1..=40 {
+        let row = next
+            .step_with_dash(left, GripInput::default(), age % 2 == 0)
+            .unwrap();
+        assert_eq!(row.side_exit, None);
+        assert!(!row.left_bounds);
+        assert_eq!(next.actor.horizontal.position(), (age - 2).min(4));
+        assert_eq!(next.actor.horizontal_speed, 240.0);
+    }
+    next.step_with_dash(left, GripInput::default(), false)
+        .unwrap();
+    assert_eq!(next.actor.horizontal.position(), 8);
+    assert_eq!(next.actor.horizontal_speed, 240.0);
+}

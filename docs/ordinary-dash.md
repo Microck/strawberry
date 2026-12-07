@@ -98,6 +98,20 @@ velocity errors below 0.000001. Camera movement, transitions in other
 directions, obstacles across the opening, and checkpoint logic remain
 outside this comparison.
 
+## Timed lateral handoff
+
+The City viewport moves the actor into a clear adjacent room by one pixel
+per update until it reaches the landing. For 40 raw updates, movement and
+dash input are locked while existing dash direction and progress stay
+intact. The transition restores dash charge and climbing stamina. The
+older immediate handoff is unchanged for callers that do not opt in.
+
+Linux CelesteTAS crossings in each direction across the same City seam
+verified the lock and placement. All 85 samples in the leftward dash and
+all 46 samples through the rightward lock agreed with Rust. The original
+rightward entry also showed a separate three-update freeze after the lock;
+that pause, camera motion and other room-specific effects are not covered.
+
 ## Stationary spikes
 
 The ordinary-dash preview renders simple red collision markers for static

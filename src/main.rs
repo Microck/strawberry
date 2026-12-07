@@ -485,6 +485,7 @@ fn play_viewport(
             viewport.enable_buffered_jump();
             if options.ordinary_dash {
                 viewport.enable_ordinary_dash();
+                viewport.enable_timed_side_handoffs();
                 viewport
                     .enable_spike_respawn(map)
                     .map_err(|e| e.to_string())?;
