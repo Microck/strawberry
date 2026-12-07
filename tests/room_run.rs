@@ -44,6 +44,67 @@ fn checkpoint(x: i32, y: i32) -> NormalLocomotion {
 }
 
 #[test]
+fn resort_shelf_carries_a_rider_and_returns_after_a_jump() {
+    use strawberry_parity::room_run::GripInput;
+
+    let mut m = map();
+    let room = &mut m.root.children[0].children[0];
+    room.attributes.retain(|(k, _)| *k != "height");
+    room.attributes.push(("height", Value::Int(160)));
+    room.children = vec![Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![Node {
+            name: "sinkingPlatform",
+            attributes: vec![
+                ("x", Value::Byte(8)),
+                ("y", Value::Byte(32)),
+                ("width", Value::Byte(16)),
+            ],
+            children: vec![],
+        }],
+    }];
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-16, 40)).unwrap();
+    run.enable_resort_locks(&m).unwrap();
+    run.enable_resort_locks(&m).unwrap();
+    assert_eq!(run.collision.one_way_count(), 1);
+    for _ in 0..24 {
+        let (row, _) = run
+            .step_with_lifecycle(
+                &m,
+                RoomInput::from_code(b'0').unwrap(),
+                GripInput::default(),
+            )
+            .unwrap();
+        assert!(row.motion.before_move_grounded);
+        assert_eq!(
+            run.actor.vertical.axis.position(),
+            8 + run.collision.one_way_spans().next().unwrap().2
+        );
+    }
+    let lowered = run.collision.one_way_spans().next().unwrap().2;
+    assert!(lowered > 32);
+    let (row, _) = run
+        .step_with_lifecycle(
+            &m,
+            RoomInput::from_code(b'1').unwrap(),
+            GripInput::default(),
+        )
+        .unwrap();
+    assert!(row.motion.jumped);
+    for _ in 0..45 {
+        run.actor = checkpoint(-31, 40);
+        run.step_with_lifecycle(
+            &m,
+            RoomInput::from_code(b'0').unwrap(),
+            GripInput::default(),
+        )
+        .unwrap();
+    }
+    assert_eq!(run.collision.one_way_spans().next().unwrap().2, 32);
+}
+
+#[test]
 fn negative_origin_and_exit_keep_world_space_coordinates() {
     let m = map();
     let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-16, 24)).unwrap();
@@ -2483,4 +2544,511 @@ fn old_site_mirror_locks_control_then_unlocks_dream_dash() {
         reached_flight |= room.is_dream_dashing();
     }
     assert!(reached_flight);
+}
+
+#[test]
+fn active_node_dream_block_carries_a_top_rider_and_returns() {
+    use strawberry_parity::room_run::GripInput;
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.children[0].children.push(Node {
+        name: "dreamBlock",
+        attributes: vec![
+            ("x", Value::Byte(48)),
+            ("y", Value::Byte(44)),
+            ("width", Value::Byte(24)),
+            ("height", Value::Byte(24)),
+        ],
+        children: vec![Node {
+            name: "node",
+            attributes: vec![("x", Value::Byte(48)), ("y", Value::Byte(28))],
+            children: vec![],
+        }],
+    });
+    let mut room = RoomRun::load(&m, "lvl_test", checkpoint(-36, 52)).unwrap();
+    room.enable_ordinary_dash();
+    room.enable_dormant_dream_blocks(&m).unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    for _ in 0..10 {
+        room.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+            .unwrap();
+        assert_eq!(room.actor.vertical.axis.position(), 52);
+        assert!(room.active_dream_path_positions().next().is_none());
+    }
+    room.enable_dream_dash(&m).unwrap();
+    for i in 1..=160 {
+        room.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+            .unwrap();
+        let top = room.dormant_dream_rectangles().next().unwrap()[1];
+        assert_eq!(i64::from(room.actor.vertical.axis.position()), top);
+        assert_eq!(room.actor.vertical.speed, 0.0);
+        if i == 80 {
+            assert_eq!(top, 36);
+        } else if i == 160 {
+            assert_eq!(top, 52);
+        }
+    }
+}
+
+#[test]
+fn the_ordinary_dash_exit_can_still_enter_a_dream_block() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.children[0].children.push(Node {
+        name: "dreamBlock",
+        attributes: vec![
+            ("x", Value::Byte(48)),
+            ("y", Value::Byte(28)),
+            ("width", Value::Byte(32)),
+            ("height", Value::Byte(13)),
+        ],
+        children: vec![],
+    });
+    let mut room = RoomRun::load(&m, "lvl_test", checkpoint(-32, 100)).unwrap();
+    room.enable_ordinary_dash();
+    room.enable_dream_dash(&m).unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let aim = GripInput {
+        held: false,
+        motion: ClimbMotion::Up,
+    };
+    for age in 0..14 {
+        room.step_with_dash(idle, aim, age == 0).unwrap();
+        assert!(!room.is_dream_dashing());
+    }
+    assert_eq!(room.actor.vertical.axis.position(), 60);
+    room.step_with_dash(idle, aim, false).unwrap();
+    assert!(room.is_dream_dashing());
+    assert_eq!(room.actor.vertical.axis.position(), 60);
+    assert_eq!(room.actor.vertical.speed, -240.0);
+}
+
+#[test]
+fn old_site_introduction_waits_on_ground_and_accepts_authored_cues_once() {
+    use strawberry_parity::room_run::{GripInput, LifecycleEvent};
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[0].1 = Value::Text("lvl_3".into());
+    level.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![
+            Node {
+                name: "darkChaser",
+                attributes: vec![("x", Value::Byte(8)), ("y", Value::Byte(16))],
+                children: vec![],
+            },
+            Node {
+                name: "player",
+                attributes: vec![("x", Value::Byte(16)), ("y", Value::Byte(16))],
+                children: vec![],
+            },
+        ],
+    });
+    let grip = GripInput::default();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let mut room = RoomRun::load(&m, "lvl_3", checkpoint(-16, 24)).unwrap();
+    room.enable_ordinary_dash();
+    room.enable_old_site_story(&m).unwrap();
+    assert!(!room.badeline_intro_active());
+    room.step_with_dash_lifecycle(&m, idle, grip, false)
+        .unwrap();
+    assert!(room.badeline_intro_active());
+    for _ in 0..60 {
+        room.step_with_dash_lifecycle(&m, right, grip, true)
+            .unwrap();
+        assert_eq!(room.actor.horizontal.position(), -16);
+    }
+    assert!(room.badeline_dialogue_ready());
+    assert_eq!(room.badeline_intro_cue(2), None);
+    assert_eq!(room.badeline_intro_cue(0), Some(72));
+    assert_eq!(room.badeline_intro_cue(1), Some(132));
+    for _ in 0..72 {
+        room.step_with_dash_lifecycle(&m, idle, grip, false)
+            .unwrap();
+    }
+    assert_eq!(room.badeline_intro_visual(), Some(([-16, 0], false)));
+    assert_eq!(room.badeline_intro_cue(2), Some(12));
+    assert_eq!(room.badeline_intro_visual(), Some(([-16, 0], true)));
+    assert_eq!(room.badeline_intro_cue(3), Some(0));
+    assert!(room.badeline_intro_finish());
+    assert!(!room.badeline_intro_finish());
+    room.step_with_dash_lifecycle(&m, right, grip, false)
+        .unwrap();
+    assert!(room.actor.horizontal_speed > 0.0);
+    let caught = (0..160).any(|_| {
+        room.step_with_dash_lifecycle(&m, idle, grip, false)
+            .unwrap()
+            .1
+            == LifecycleEvent::Died
+    });
+    assert!(caught && room.is_badeline_respawn());
+    for _ in 0..95 {
+        room.step_with_dash_lifecycle(&m, idle, grip, false)
+            .unwrap();
+    }
+    assert_eq!(room.actor.horizontal.position(), -16);
+    assert!(!room.badeline_intro_active());
+    assert!(!room.is_badeline_respawn());
+}
+
+#[test]
+fn straight_up_dash_wall_bounce_launches_away_with_a_held_rise() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        room_run::{DashInput, GripInput},
+    };
+    for (side, column, jump, distance) in [(1, 12, b'5', 8), (-1, 11, b'3', 8), (1, 12, b'5', 10)] {
+        let mut m = dash_refill_room();
+        let tile = format!("{}1\n", "0".repeat(column));
+        m.root.children[0].children[0].children.push(Node {
+            name: "solids",
+            attributes: vec![("innerText", Value::Text(tile.repeat(20).into()))],
+            children: vec![],
+        });
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-distance * side, 100)).unwrap();
+        run.enable_ordinary_dash();
+        let idle = RoomInput::from_code(b'0').unwrap();
+        let up = GripInput {
+            held: false,
+            motion: ClimbMotion::Up,
+        };
+        for frame in 0..7 {
+            let input = DashInput {
+                pressed: frame == 0,
+                held: true,
+            };
+            run.step_with_buffered_dash_lifecycle(&m, idle, up, input)
+                .unwrap();
+        }
+        let jump = RoomInput::from_code(jump).unwrap();
+        let row = run
+            .step_with_dash(jump, GripInput::default(), false)
+            .unwrap();
+        if distance == 8 {
+            assert!(row.motion.jumped && !row.motion.blocked_x);
+            assert_eq!(run.actor.horizontal_speed, -170.0 * side as f32);
+            assert_eq!(run.actor.vertical.speed, -160.0);
+            let held = run
+                .step_with_dash(jump, GripInput::default(), false)
+                .unwrap();
+            assert!(!held.motion.jumped);
+            assert_eq!(run.actor.vertical.speed, -160.0);
+        } else {
+            assert!(!row.motion.jumped);
+        }
+    }
+}
+
+#[test]
+fn resort_button_requires_a_down_dash_then_locks_control_and_carries_its_rider() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        locomotion::CollisionProbe,
+        movement::Direction,
+        room_run::{ClutterColor, DashInput, GripInput},
+    };
+
+    let mut m = map();
+    let room = &mut m.root.children[0].children[0];
+    room.attributes
+        .retain(|(k, _)| *k != "width" && *k != "height");
+    room.attributes
+        .extend([("width", Value::Int(112)), ("height", Value::Int(120))]);
+    room.children = vec![
+        Node {
+            name: "solids",
+            attributes: vec![("innerText", Value::Text("".into()))],
+            children: vec![],
+        },
+        Node {
+            name: "entities",
+            attributes: vec![],
+            children: vec![
+                Node {
+                    name: "colorSwitch",
+                    attributes: vec![
+                        ("x", Value::Byte(16)),
+                        ("y", Value::Byte(48)),
+                        ("type", Value::Text("yellow".into())),
+                    ],
+                    children: vec![],
+                },
+                Node {
+                    name: "yellowBlocks",
+                    attributes: vec![
+                        ("x", Value::Byte(64)),
+                        ("y", Value::Byte(48)),
+                        ("width", Value::Byte(16)),
+                        ("height", Value::Byte(16)),
+                    ],
+                    children: vec![],
+                },
+            ],
+        },
+    ];
+
+    let load = |y| {
+        let mut r = RoomRun::load(&m, "lvl_test", checkpoint(0, y)).unwrap();
+        r.enable_ordinary_dash();
+        r.enable_buffered_jump();
+        r.enable_resort_locks(&m).unwrap();
+        r
+    };
+    let clear = |r: &RoomRun| !r.collision.blocks_standing(CollisionProbe::Up, 68, 60);
+    let mut walk = load(56);
+    for _ in 0..28 {
+        walk.step_with_buffered_dash_lifecycle(
+            &m,
+            RoomInput {
+                direction: Direction::Neutral,
+                jump_held: false,
+            },
+            GripInput::default(),
+            DashInput::default(),
+        )
+        .unwrap();
+        assert!(!walk.resort_clutter_press_locked());
+        assert!(!clear(&walk));
+    }
+    assert_eq!(walk.actor.vertical.axis.position(), 60);
+
+    let mut r = load(22);
+    for t in 1..=117 {
+        let direction = if t >= 20 {
+            Direction::Right
+        } else {
+            Direction::Neutral
+        };
+        let grip = GripInput {
+            held: false,
+            motion: if t <= 14 {
+                ClimbMotion::Down
+            } else {
+                ClimbMotion::Hold
+            },
+        };
+        r.step_with_buffered_dash_lifecycle(
+            &m,
+            RoomInput {
+                direction,
+                jump_held: false,
+            },
+            grip,
+            DashInput {
+                pressed: t == 1,
+                held: t <= 14,
+            },
+        )
+        .unwrap();
+        assert_eq!(clear(&r), t >= 13);
+        assert_eq!(r.resort_clutter_press_locked(), (13..116).contains(&t));
+        if (13..=25).contains(&t) {
+            assert_eq!(r.actor.vertical.axis.position(), 57);
+            assert_eq!(r.actor.vertical.speed, 240.0);
+        }
+        if (34..=116).contains(&t) {
+            assert_eq!(r.actor.horizontal.position(), -1);
+            assert_eq!(r.actor.horizontal_speed, 0.0);
+            assert_eq!(r.actor.vertical.axis.position(), 68);
+        }
+    }
+    assert!(r.actor.horizontal_speed > 0.0);
+    assert_eq!(
+        r.resort_clutter_markers().next(),
+        Some(([-16, 68, 16, 84], ClutterColor::Yellow))
+    );
+}
+
+#[test]
+fn descending_into_a_shallow_room_stops_at_its_floor() {
+    use strawberry_parity::room_run::{GripInput, SideExit};
+    let mut m = map();
+    let rooms = &mut m.root.children[0].children;
+    rooms[0].children.clear();
+    rooms.push(Node {
+        name: "level",
+        attributes: vec![
+            ("name", Value::Text("lvl_shallow".into())),
+            ("x", Value::Short(-32)),
+            ("y", Value::Byte(40)),
+            ("width", Value::Byte(32)),
+            ("height", Value::Byte(64)),
+        ],
+        children: vec![Node {
+            name: "solids",
+            attributes: vec![("innerText", Value::Text("0000\n1111".into()))],
+            children: Vec::new(),
+        }],
+    });
+    let mut actor = checkpoint(-16, 39);
+    actor.vertical.speed = 160.0;
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let grip = GripInput::default();
+    let mut upper = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    upper.enable_ordinary_dash();
+    let row = upper.step_with_dash(idle, grip, false).unwrap();
+    assert_eq!(row.side_exit, Some(SideExit::Down));
+    let mut lower = upper.enter_side_room(&m, SideExit::Down).unwrap();
+    for _ in 0..40 {
+        let row = lower.step_with_dash(idle, grip, false).unwrap();
+        assert!(!row.left_bounds);
+        assert!(lower.actor.vertical.axis.position() <= 48);
+    }
+    assert_eq!(lower.actor.vertical.axis.position(), 48);
+    lower.step_with_dash(idle, grip, false).unwrap();
+    assert_eq!(lower.actor.vertical.axis.position(), 48);
+    assert_eq!(lower.actor.vertical.speed, 0.0);
+}
+
+#[test]
+fn resort_downward_dead_end_respawns_without_abort_and_the_gap_still_exits() {
+    use strawberry_parity::room_run::{DashInput, GripInput, LifecycleEvent, SideExit};
+    let mut m = map();
+    let rooms = &mut m.root.children[0].children;
+    let room = &mut rooms[0];
+    room.attributes
+        .retain(|(k, _)| *k != "name" && *k != "height");
+    room.attributes.extend([
+        ("name", Value::Text("lvl_08-d".into())),
+        ("height", Value::Int(184)),
+    ]);
+    room.children = vec![Node {
+        name: "entities",
+        attributes: Vec::new(),
+        children: vec![Node {
+            name: "player",
+            attributes: vec![("x", Value::Byte(16)), ("y", Value::Byte(120))],
+            children: Vec::new(),
+        }],
+    }];
+    rooms.push(Node {
+        name: "level",
+        attributes: vec![
+            ("name", Value::Text("lvl_08-c".into())),
+            ("x", Value::Short(-32)),
+            ("y", Value::Int(192)),
+            ("width", Value::Byte(32)),
+            ("height", Value::Byte(64)),
+        ],
+        children: vec![Node {
+            name: "solids",
+            attributes: vec![("innerText", Value::Text("0110".into()))],
+            children: Vec::new(),
+        }],
+    });
+
+    let fall = |x| {
+        let mut actor = checkpoint(x, 187);
+        actor.vertical.speed = 160.0;
+        let mut r = RoomRun::load(&m, "lvl_08-d", actor).unwrap();
+        r.enable_ordinary_dash();
+        r.enable_resort_locks(&m).unwrap();
+        r
+    };
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let mut blocked = fall(-16);
+    let (row, event) = blocked
+        .step_with_buffered_dash_lifecycle(&m, idle, GripInput::default(), DashInput::default())
+        .unwrap();
+    assert_eq!(row.side_exit, None);
+    assert!(!row.left_bounds);
+    assert_eq!(event, LifecycleEvent::Died);
+    assert!(blocked.is_fall_respawn());
+
+    let mut in_gap = fall(-28);
+    let row = in_gap
+        .step_with_dash(idle, GripInput::default(), false)
+        .unwrap();
+    assert_eq!(row.side_exit, Some(SideExit::Down));
+    assert_eq!(
+        in_gap.enter_side_room(&m, SideExit::Down).unwrap().name,
+        "lvl_08-c"
+    );
+}
+
+#[test]
+fn resort_dust_checks_the_hurtbox_not_the_feet_of_the_movement_box() {
+    use strawberry_parity::room_run::{GripInput, LifecycleEvent};
+    let mut m = map();
+    let room = &mut m.root.children[0].children[0];
+    room.children = vec![Node {
+        name: "entities",
+        attributes: Vec::new(),
+        children: vec![
+            Node {
+                name: "player",
+                attributes: vec![("x", Value::Byte(8)), ("y", Value::Byte(8))],
+                children: Vec::new(),
+            },
+            Node {
+                name: "spinner",
+                attributes: vec![("x", Value::Byte(16)), ("y", Value::Byte(24))],
+                children: Vec::new(),
+            },
+        ],
+    }];
+    for (feet, expected) in [(27, LifecycleEvent::Active), (29, LifecycleEvent::Died)] {
+        let mut r = RoomRun::load(&m, "lvl_test", checkpoint(-16, feet)).unwrap();
+        r.enable_ordinary_dash();
+        r.enable_resort_locks(&m).unwrap();
+        let (_, event) = r
+            .step_with_buffered_dash_lifecycle(
+                &m,
+                RoomInput::from_code(b'0').unwrap(),
+                GripInput::default(),
+                Default::default(),
+            )
+            .unwrap();
+        assert_eq!(event, expected);
+    }
+}
+
+#[test]
+fn resort_ending_approach_runs_across_the_lip_before_releasing_controls() {
+    use strawberry_parity::room_run::GripInput;
+
+    let mut m = map();
+    let room = &mut m.root.children[0].children[0];
+    room.attributes
+        .retain(|(key, _)| !matches!(*key, "name" | "width"));
+    room.attributes
+        .push(("name", Value::Text("lvl_roof07".into())));
+    room.attributes.push(("width", Value::Byte(240)));
+    room.children = vec![Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![Node {
+            name: "resortRoofEnding",
+            attributes: vec![
+                ("x", Value::Byte(48)),
+                ("y", Value::Byte(24)),
+                ("width", Value::Byte(160)),
+            ],
+            children: vec![],
+        }],
+    }];
+
+    let mut run = RoomRun::load(&m, "lvl_roof07", checkpoint(-8, 32)).unwrap();
+    run.enable_resort_locks(&m).unwrap();
+    let mut frames = 0;
+    while run.resort_ending_approach_active() {
+        let (row, _) = run
+            .step_with_lifecycle(
+                &m,
+                RoomInput::from_code(b'5').unwrap(), // Oppose the run and hold jump.
+                GripInput::default(),
+            )
+            .unwrap();
+        assert_eq!(run.actor.vertical.axis.position(), 32);
+        assert!(!row.motion.jumped);
+        assert!(!row.motion.blocked_x);
+        frames += 1;
+        assert!(frames < 120);
+    }
+    assert!(frames > 90);
+    assert!(run.actor.horizontal.position().abs_diff(144) <= 2);
+    assert_eq!(run.actor.horizontal_speed, 0.0);
 }

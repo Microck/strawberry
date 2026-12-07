@@ -1,5 +1,6 @@
 //! Linux-only SDL2 debug viewport; game mechanics remain in the Rust library.
 
+use std::cell::OnceCell;
 use std::{
     collections::{btree_map::Entry, BTreeMap},
     ffi::{c_char, c_int, c_void, CStr, CString},
@@ -9,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use strawberry_parity::room_run::{ClutterColor, LobbyPhase, PhoneKind};
 use strawberry_parity::{
     atlas::{Atlas, Sprite, Texture},
     climb::ClimbMotion,
@@ -24,6 +26,12 @@ use terrain_preview::{RoomPicture, TerrainArt};
 #[path = "sdl_dialogue.rs"]
 mod dialogue_preview;
 use dialogue_preview::{DialogueAssets, DialogueKind, DialogueScene};
+
+#[path = "sdl_audio.rs"]
+mod local_audio;
+
+#[path = "sdl_menu.rs"]
+pub(super) mod chapter_menu;
 
 const WIDTH: i32 = 320;
 const HEIGHT: i32 = 180;
@@ -507,6 +515,12 @@ struct StageFrames<'a> {
     campfire: Option<CampfireFrames<'a>>,
     wake: Option<Vec<FrameTexture<'a>>>,
     mirror: Option<MirrorFrames<'a>>,
+    badeline: Option<[FrameTexture<'a>; 2]>,
+    payphone: Option<[FrameTexture<'a>; 2]>,
+    resort_locks: Option<[FrameTexture<'a>; 2]>,
+    resort_dust: Option<FrameTexture<'a>>,
+    resort_lobby: Option<[FrameTexture<'a>; 2]>,
+    rooftop_boss: Option<FrameTexture<'a>>,
 }
 
 impl<'a> StageFrames<'a> {
@@ -516,7 +530,18 @@ impl<'a> StageFrames<'a> {
         campfire: bool,
         waking: bool,
         dream_scene: bool,
+        old_site_story: bool,
+        resort: bool,
     ) -> Result<Self, String> {
+        let badeline = if old_site_story {
+            let fit = |s: Sprite| s.untrimmed_size.iter().all(|&d| (1..=128).contains(&d));
+            Some([
+                assets.upload(renderer, "characters/badeline/idle00", fit)?,
+                assets.upload(renderer, "characters/badeline/laugh00", fit)?,
+            ])
+        } else {
+            None
+        };
         let mirror = dream_scene
             .then(|| MirrorFrames::load(renderer, assets))
             .transpose()?;
@@ -541,10 +566,57 @@ impl<'a> StageFrames<'a> {
                     .collect::<Result<Vec<_>, _>>()
             })
             .transpose()?;
+        let payphone = if old_site_story {
+            let fit = |s: Sprite| s.untrimmed_size.iter().all(|&d| (1..=256).contains(&d));
+            Some([
+                assets.upload(renderer, "cutscenes/payphone/phone00", fit)?,
+                assets.upload(renderer, "cutscenes/payphone/phone11", fit)?,
+            ])
+        } else {
+            None
+        };
+        let resort_locks = if resort {
+            let fit = |s: Sprite| s.untrimmed_size.iter().all(|&d| (1..=128).contains(&d));
+            Some([
+                assets.upload(renderer, "objects/door/lockdoor00", fit)?,
+                assets.upload(renderer, "collectables/key/idle00", fit)?,
+            ])
+        } else {
+            None
+        };
+        let resort_dust = resort
+            .then(|| {
+                assets.upload(renderer, "danger/dustcreature/base00", |s: Sprite| {
+                    s.untrimmed_size.iter().all(|&d| (1..=128).contains(&d))
+                })
+            })
+            .transpose()?;
+        let resort_lobby = if resort {
+            let fit = |s: Sprite| s.untrimmed_size.iter().all(|&d| (1..=128).contains(&d));
+            Some([
+                assets.upload(renderer, "characters/oshiro/oshiro31", fit)?,
+                assets.upload(renderer, "objects/door/ghost_door00", fit)?,
+            ])
+        } else {
+            None
+        };
+        let rooftop_boss = resort
+            .then(|| {
+                assets.upload(renderer, "characters/oshiro/boss00", |s: Sprite| {
+                    s.untrimmed_size.iter().all(|&d| (1..=192).contains(&d))
+                })
+            })
+            .transpose()?;
         Ok(Self {
             campfire,
             wake,
             mirror,
+            badeline,
+            payphone,
+            resort_locks,
+            resort_dust,
+            resort_lobby,
+            rooftop_boss,
         })
     }
 }
@@ -791,9 +863,13 @@ impl Renderer {
             .saturating_sub(room.bounds.top);
         let room_w = room.bounds.right - room.bounds.left;
         let room_h = room.bounds.bottom - room.bounds.top;
-        let camera_x = x
-            .saturating_sub(WIDTH / 2)
-            .clamp(0, (room_w - WIDTH).max(0));
+        let camera_x = room.rooftop_camera_left().map_or_else(
+            || {
+                x.saturating_sub(WIDTH / 2)
+                    .clamp(0, (room_w - WIDTH).max(0))
+            },
+            |left| left.saturating_sub(room.bounds.left),
+        );
         let camera_y = y
             .saturating_sub(HEIGHT / 2)
             .clamp(0, (room_h - HEIGHT).max(0));
@@ -829,6 +905,15 @@ impl Renderer {
             .dormant_dream_rectangles()
             .map(|r| (r, (73, 79, 105)))
             .chain(room.spike_rectangles().map(|r| (r, (244, 98, 91))))
+            .chain(room.resort_tendril_markers().map(|(r, stage)| {
+                let color = match stage {
+                    0 => (63, 49, 65),
+                    1 => (131, 80, 107),
+                    2 => (191, 110, 142),
+                    _ => (244, 98, 91),
+                };
+                (r, color)
+            }))
             .chain(room.spring_rectangles().map(|r| (r, (90, 225, 133))))
             .chain(room.zip_rectangles().map(|r| (r, (227, 164, 95))))
             .chain(room.falling_rectangles().map(|(r, warning)| {
@@ -838,6 +923,24 @@ impl Renderer {
                         (239, 191, 142)
                     } else {
                         (164, 113, 92)
+                    },
+                )
+            }))
+            .chain(room.old_site_switch_markers().map(|(r, active)| {
+                let color = match active {
+                    None => (165, 133, 188),
+                    Some(false) => (178, 103, 163),
+                    Some(true) => (101, 224, 219),
+                };
+                (r, color)
+            }))
+            .chain(room.resort_clutter_markers().map(|(r, color)| {
+                (
+                    r,
+                    match color {
+                        ClutterColor::Red => (151, 77, 82),
+                        ClutterColor::Green => (92, 148, 106),
+                        ClutterColor::Yellow => (186, 146, 82),
                     },
                 )
             }))
@@ -874,10 +977,85 @@ impl Renderer {
                 i32::try_from(y - origin_y).unwrap_or(i32::MAX),
             )
         };
+        if let (Some(frames), Some(visual)) = (&stage.resort_lobby, room.resort_lobby_positions()) {
+            if let Some([x, y]) = visual.npc {
+                let (x, y) = local(i64::from(x), i64::from(y));
+                let [w, h] = frames[0].sprite.untrimmed_size.map(i32::from);
+                frames[0].draw_at(x, y, false, [w / 2, (h * 2 + 1) / 3])?;
+            }
+            if let Some([x, y]) = visual.door {
+                let (x, y) = local(i64::from(x), i64::from(y));
+                let [w, h] = frames[1].sprite.untrimmed_size.map(i32::from);
+                frames[1].draw_at(x, y, false, [w / 2, h / 2])?;
+            }
+        }
+        if let (Some(sprite), Some(([x, y], charging))) =
+            (&stage.rooftop_boss, room.rooftop_pursuer())
+        {
+            let (x, y) = local(x.round() as i64, y.round() as i64);
+            let [w, h] = sprite.sprite.untrimmed_size.map(i32::from);
+            if charging {
+                self.color((239, 191, 142))?;
+                self.fill(x - 9, y - 15, 18, 2)?;
+            }
+            sprite.draw_at(x, y, false, [w / 2, h / 2])?;
+        }
+        if let Some(dust) = &stage.resort_dust {
+            let [w, h] = dust.sprite.untrimmed_size.map(i32::from);
+            for center in room.resort_dust_centers() {
+                let (x, y) = local(center[0].round() as i64, center[1].round() as i64);
+                dust.draw_at(x, y, false, [w / 2, h / 2])?;
+            }
+        }
+        if let Some(frames) = &stage.resort_locks {
+            for ([left, top, right, bottom], key) in room.resort_lock_markers() {
+                let (x, y) = local(left + (right - left) / 2, top + (bottom - top) / 2);
+                let sprite = &frames[usize::from(key)];
+                let [w, h] = sprite.sprite.untrimmed_size.map(i32::from);
+                sprite.draw_at(x, y, false, [w / 2, h / 2])?;
+            }
+            if player_visible {
+                let sprite = &frames[1];
+                let [w, h] = sprite.sprite.untrimmed_size.map(i32::from);
+                for i in 0..room.resort_key_count().min(6) {
+                    sprite.draw_at(
+                        x.saturating_sub(camera_x).saturating_sub(14 + 9 * i as i32),
+                        y.saturating_sub(camera_y).saturating_sub(23),
+                        false,
+                        [w / 2, h / 2],
+                    )?;
+                }
+            }
+        }
         if let Some((feet, broken)) = room.dream_mirror_visual() {
             if let Some(mirror) = &stage.mirror {
                 let (x, y) = local(i64::from(feet[0]), i64::from(feet[1]));
                 mirror.draw(x, y, broken)?;
+            }
+        }
+        if let (Some(frames), Some((_, feet, handset, shadow))) =
+            (&stage.payphone, room.old_site_phone_view())
+        {
+            let (x, y) = local(i64::from(feet[0]), i64::from(feet[1]));
+            let sprite = &frames[usize::from(handset)];
+            let [w, h] = sprite.sprite.untrimmed_size.map(i32::from);
+            sprite.draw_at(x, y, false, [w / 2, h])?;
+            if shadow {
+                if let Some(frames) = &stage.badeline {
+                    frames[0].draw(x + 24, y, true)?;
+                }
+            }
+        }
+        if let (Some(frames), Some((feet, laughing))) =
+            (&stage.badeline, room.badeline_intro_visual())
+        {
+            let (x, y) = local(i64::from(feet[0]), i64::from(feet[1]));
+            frames[usize::from(laughing)].draw(x, y, false)?;
+        }
+        if let Some(frames) = &stage.badeline {
+            for (feet, left) in room.badeline_ghosts() {
+                let (x, y) = local(feet[0].round() as i64, feet[1].round() as i64);
+                frames[0].draw(x, y, left)?;
             }
         }
         let campfire = stage.campfire.as_ref();
@@ -1010,17 +1188,75 @@ impl BridgeCoda {
 pub enum SceneContent<'a> {
     Prologue(&'a Path),
     Campfire(&'a Path),
+    OldSite(&'a Path),
+    Resort(&'a Path),
+}
+
+fn scene_track(content: Option<&SceneContent<'_>>, room: &RoomRun) -> Option<local_audio::Track> {
+    use local_audio::Track;
+    match content? {
+        SceneContent::Resort(_) if room.resort_lobby_completed() => Some(Track::ResortExplore),
+        SceneContent::Resort(_)
+            if matches!(
+                room.resort_lobby_phase(),
+                Some(LobbyPhase::Dialogue | LobbyPhase::Leaving)
+            ) =>
+        {
+            Some(Track::ResortOshiro)
+        }
+        SceneContent::Resort(_) => Some(Track::ResortIntro),
+        SceneContent::Prologue(_) => Some(Track::Prologue),
+        SceneContent::Campfire(_) => Some(Track::City),
+        SceneContent::OldSite(_) if room.name.starts_with("lvl_end_") => Some(Track::OldSiteAwake),
+        SceneContent::OldSite(_) if room.old_site_phone_dialogue(PhoneKind::Dream) => {
+            Some(Track::OldSiteDreamPhone)
+        }
+        SceneContent::OldSite(_) if room.old_site_phone_ending() => {
+            Some(Track::OldSiteDreamPhoneEnd)
+        }
+        SceneContent::OldSite(_)
+            if room
+                .old_site_phone_state()
+                .is_some_and(|(_, active, _)| active) =>
+        {
+            None
+        }
+        SceneContent::OldSite(_) if room.badeline_intro_active() => {
+            Some(Track::OldSiteIntroduction)
+        }
+        SceneContent::OldSite(_) if room.badeline_intro_seen() => Some(Track::OldSitePursuit),
+        SceneContent::OldSite(_) if room.dream_mirror_cinematic() => None,
+        SceneContent::OldSite(_) if room.dream_dash_unlocked() => Some(Track::OldSiteMirror),
+        SceneContent::OldSite(_) => Some(Track::OldSiteBeginning),
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct PreviewExit {
+    pub(super) completed: bool,
+    pub(super) advance: bool,
+}
+
+pub(super) struct PlayConfig<'a> {
+    pub(super) campaign: bool,
+    pub(super) atlas_dir: Option<&'a Path>,
+    pub(super) graphics_dir: Option<&'a Path>,
+    pub(super) story_content: Option<SceneContent<'a>>,
 }
 
 pub fn play(
     map: &Map<'_>,
-    atlas_dir: Option<&Path>,
-    graphics_dir: Option<&Path>,
-    story_content: Option<SceneContent<'_>>,
+    config: PlayConfig<'_>,
     mut background: impl FnMut(&str) -> Result<RoomTiles, String>,
     mut load: impl FnMut() -> Result<RoomRun, String>,
     mut follow: impl FnMut(&RoomRun, SideExit) -> Result<Option<RoomRun>, String>,
-) -> Result<(), String> {
+) -> Result<PreviewExit, String> {
+    let PlayConfig {
+        campaign,
+        atlas_dir,
+        graphics_dir,
+        story_content,
+    } = config;
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
     let mut room = load()?;
@@ -1044,6 +1280,10 @@ pub fn play(
         })
         .ok_or_else(sdl_error)?,
     );
+    let mut audio = local_audio::GameAudio::from_environment().unwrap_or_else(|error| {
+        eprintln!("Strawberry local audio: {error}");
+        None
+    });
     let renderer = Renderer(
         NonNull::new(unsafe { SDL_CreateRenderer(window.0.as_ptr(), -1, RENDER_SOFTWARE) })
             .ok_or_else(sdl_error)?,
@@ -1051,12 +1291,25 @@ pub fn play(
     check(unsafe { SDL_RenderSetLogicalSize(renderer.0.as_ptr(), WIDTH, HEIGHT) })?;
     let (story_path, dialogue_kind) = match story_content {
         Some(SceneContent::Campfire(dir)) => (Some(dir), DialogueKind::Campfire),
+        Some(SceneContent::OldSite(dir)) => (Some(dir), DialogueKind::Badeline),
         Some(SceneContent::Prologue(dir)) => (Some(dir), DialogueKind::Prologue),
-        None => (None, DialogueKind::Prologue),
+        Some(SceneContent::Resort(_)) | None => (None, DialogueKind::Prologue),
     };
     let dialogue = story_path
         .map(|dir| DialogueAssets::load(&renderer, dir, dialogue_kind))
         .transpose()?;
+    let phone_assets = [OnceCell::new(), OnceCell::new()];
+    let lobby_assets = OnceCell::new();
+    let mut lobby_dialogue: Option<DialogueScene<'_>> = None;
+    let hallway_assets: [OnceCell<DialogueAssets<'_>>; 2] =
+        std::array::from_fn(|_| OnceCell::new());
+    let mut hallway_dialogue: Option<(usize, DialogueScene<'_>)> = None;
+    let clutter_assets: [OnceCell<DialogueAssets<'_>>; 4] =
+        std::array::from_fn(|_| OnceCell::new());
+    let mut clutter_dialogue: Option<(usize, DialogueScene<'_>)> = None;
+    let roof_assets = OnceCell::new();
+    let mut roof_dialogue: Option<DialogueScene<'_>> = None;
+    let mut phone_dialogues: [Option<DialogueScene<'_>>; 2] = [None, None];
     let mut city_results_age: Option<u16> = None;
     let mut city_results_art = None;
     let mut scene = dialogue
@@ -1075,8 +1328,10 @@ pub fn play(
             &renderer,
             &mut assets,
             dialogue_kind == DialogueKind::Campfire,
-            room.old_site_wake_frame().is_some(),
+            dialogue_kind == DialogueKind::Badeline,
             room.dream_blocks_enabled(),
+            dialogue_kind == DialogueKind::Badeline,
+            matches!(story_content, Some(SceneContent::Resort(_))),
         )?;
         (Some(frames), art, stage)
     } else {
@@ -1091,6 +1346,7 @@ pub fn play(
     let mut terrain = picture(&room)?;
     let mut keys = Keys::default();
     let mut ended = false;
+    let mut exit = PreviewExit::default();
     let mut player_visible = true;
     let mut dash_wait = 0u16;
     let mut dash_active = false;
@@ -1112,6 +1368,13 @@ pub fn play(
                 c"Strawberry debug | Old Site wake-up".as_ptr(),
             )
         };
+    } else if matches!(story_content, Some(SceneContent::Resort(_))) {
+        unsafe {
+            SDL_SetWindowTitle(
+                window.0.as_ptr(),
+                c"Strawberry debug | Celestial Resort arrival".as_ptr(),
+            )
+        };
     }
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     loop {
@@ -1120,14 +1383,14 @@ pub fn play(
             // SDL always writes the event type at offset zero. SDL_KeyboardEvent stores
             // SDL_Keysym starting at byte 16, and its scancode is its first 32-bit field.
             match unsafe { event.kind } {
-                EVENT_QUIT => return Ok(()),
+                EVENT_QUIT => return Ok(exit),
                 EVENT_WINDOW if unsafe { event.bytes[12] } == FOCUS_LOST => keys = Keys::default(),
                 kind @ (EVENT_KEY_DOWN | EVENT_KEY_UP) => {
                     let bytes = unsafe { event.bytes };
                     let scancode = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
                     let held = kind == EVENT_KEY_DOWN;
                     match scancode {
-                        SCAN_ESCAPE if held => return Ok(()),
+                        SCAN_ESCAPE if held => return Ok(exit),
                         SCAN_LEFT => keys.left = held,
                         SCAN_RIGHT => keys.right = held,
                         SCAN_SPACE => keys.jump = held,
@@ -1142,6 +1405,11 @@ pub fn play(
                             terrain = picture(&room)?;
                             animation = Animation::default();
                             ended = false;
+                            phone_dialogues = [None, None];
+                            lobby_dialogue = None;
+                            hallway_dialogue = None;
+                            clutter_dialogue = None;
+                            roof_dialogue = None;
                             player_visible = true;
                             dash_wait = 0;
                             dash_active = false;
@@ -1168,6 +1436,10 @@ pub fn play(
         let now = Instant::now();
         if now >= next {
             let confirm = std::mem::take(&mut keys.confirm_edge);
+            if campaign && exit.completed && confirm {
+                exit.advance = true;
+                return Ok(exit);
+            }
             let dash_edge = std::mem::take(&mut keys.dash_edge);
             let input = keys.input();
             if !ended && dash_active {
@@ -1191,6 +1463,11 @@ pub fn play(
                     },
                     Some(BridgeCoda::EXIT) => {
                         ended = true;
+                        exit.completed = true;
+                        if campaign {
+                            exit.advance = true;
+                            return Ok(exit);
+                        }
                         unsafe {
                             SDL_SetWindowTitle(
                                 window.0.as_ptr(),
@@ -1230,6 +1507,34 @@ pub fn play(
             } else if !ended {
                 let waking_before = room.old_site_wake_frame().is_some();
                 let mirror_before = room.dream_mirror_cinematic();
+                let badeline_before = room.badeline_intro_active();
+                let lobby_before = room.resort_lobby_phase();
+                let hallway_before = room.resort_hallway_phase();
+                if confirm && room.resort_lobby_talk() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Meeting Oshiro".as_ptr(),
+                        )
+                    };
+                }
+                if confirm && room.resort_clutter_talk(false) {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Meeting Oshiro in the Huge Mess".as_ptr(),
+                        );
+                    }
+                }
+                let keys_before = room.resort_key_count();
+                let unlock_before = room.resort_lock_opening();
+                let clutter_press_before = room.resort_clutter_press_locked();
+                let clutter_controls_before = room.resort_clutter_controls_locked();
+                let roof_controls_before = room.resort_rooftop_locked();
+                let ending_approach_before = room.resort_ending_approach_active();
+                let phone_before = room
+                    .old_site_phone_state()
+                    .is_some_and(|(_, active, _)| active);
                 let city_before = room.city_campfire_phase();
                 let (row, phase) = if room.has_ordinary_dash() {
                     if confirm {
@@ -1274,16 +1579,33 @@ pub fn play(
                         LifecycleEvent::Active,
                     )
                 };
+                if row.motion.jumped && row.motion.before_move_grounded && room.has_ordinary_dash()
+                {
+                    if let Some(audio) = &audio {
+                        if let Err(error) = audio.cue(local_audio::Cue::Jump) {
+                            eprintln!("Strawberry local audio: {error}");
+                        }
+                    }
+                }
                 player_visible = !matches!(phase, LifecycleEvent::Died | LifecycleEvent::Absent);
                 match phase {
                     LifecycleEvent::Active => animation.update(
-                        room.city_campfire_facing().unwrap_or(input.direction),
+                        room.city_campfire_facing()
+                            .or_else(|| room.badeline_intro_facing())
+                            .or_else(|| room.old_site_phone_facing())
+                            .unwrap_or(input.direction),
                         row.motion.before_move_grounded && !row.motion.jumped,
                         room.actor.horizontal_speed,
                         room.actor.vertical.speed,
                     ),
                     LifecycleEvent::Died => unsafe {
-                        let death = if room.is_fall_respawn() {
+                        let death = if room.is_badeline_respawn() {
+                            c"Strawberry debug | Badeline caught up"
+                        } else if room.is_rooftop_respawn() {
+                            c"Strawberry debug | Oshiro caught up"
+                        } else if room.is_dust_respawn() {
+                            c"Strawberry debug | Hit resort dust"
+                        } else if room.is_fall_respawn() {
                             c"Strawberry debug | Fell"
                         } else {
                             c"Strawberry debug | Spikes"
@@ -1304,7 +1626,10 @@ pub fn play(
                     },
                     LifecycleEvent::Absent | LifecycleEvent::Recovering => {}
                 }
-                if dialogue_kind == DialogueKind::Campfire {
+                if matches!(
+                    dialogue_kind,
+                    DialogueKind::Campfire | DialogueKind::Badeline
+                ) {
                     if let Some(scene) = &mut scene {
                         scene.advance(&mut room, confirm)?;
                     }
@@ -1315,7 +1640,208 @@ pub fn play(
                         SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr());
                     }
                 }
+                if room.resort_lobby_phase() == Some(LobbyPhase::Dialogue) {
+                    if lobby_assets.get().is_none() {
+                        let Some(SceneContent::Resort(content)) = story_content.as_ref() else {
+                            return Err("missing resort lobby content".into());
+                        };
+                        let assets = DialogueAssets::load(&renderer, content, DialogueKind::Lobby)?;
+                        let _ = lobby_assets.set(assets);
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Oshiro dialogue, Enter to continue".as_ptr(),
+                            )
+                        };
+                    }
+                    let assets = lobby_assets.get().ok_or("missing resort lobby dialogue")?;
+                    let dialogue = lobby_dialogue
+                        .get_or_insert_with(|| DialogueScene::new(assets, DialogueKind::Lobby));
+                    dialogue.advance(&mut room, confirm)?;
+                }
+                if lobby_before != Some(LobbyPhase::Open)
+                    && room.resort_lobby_phase() == Some(LobbyPhase::Open)
+                {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Oshiro opened the lobby door".as_ptr(),
+                        )
+                    };
+                }
+                if let Some(section) = room.resort_hallway_dialogue() {
+                    let index = usize::from(section);
+                    let cell = &hallway_assets[index];
+                    if cell.get().is_none() {
+                        let Some(SceneContent::Resort(content)) = story_content.as_ref() else {
+                            return Err("missing resort hallway content".into());
+                        };
+                        let assets = DialogueAssets::load(
+                            &renderer,
+                            content,
+                            DialogueKind::ResortHallway(section),
+                        )?;
+                        let _ = cell.set(assets);
+                    }
+                    if hallway_before != Some(LobbyPhase::Dialogue) {
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Oshiro hallway dialogue, Enter to continue"
+                                    .as_ptr(),
+                            );
+                        }
+                    }
+                    let assets = cell.get().ok_or("missing resort hallway dialogue")?;
+                    if hallway_dialogue
+                        .as_ref()
+                        .is_none_or(|(current, _)| *current != index)
+                    {
+                        hallway_dialogue = Some((
+                            index,
+                            DialogueScene::new(assets, DialogueKind::ResortHallway(section)),
+                        ));
+                    }
+                    if let Some((_, scene)) = &mut hallway_dialogue {
+                        scene.advance(&mut room, confirm)?;
+                    }
+                } else if hallway_before == Some(LobbyPhase::Leaving)
+                    && room.resort_hallway_phase() == Some(LobbyPhase::Open)
+                {
+                    hallway_dialogue = None;
+                    unsafe {
+                        SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr());
+                    }
+                }
+                if let Some(section) = room.resort_clutter_dialogue() {
+                    let index = usize::from(section);
+                    let cell = &clutter_assets[index];
+                    if cell.get().is_none() {
+                        let Some(SceneContent::Resort(content)) = story_content.as_ref() else {
+                            return Err("missing Huge Mess dialogue content".into());
+                        };
+                        let assets = DialogueAssets::load(
+                            &renderer,
+                            content,
+                            DialogueKind::HugeMess(section),
+                        )?;
+                        let _ = cell.set(assets);
+                    }
+                    let assets = cell.get().ok_or("missing Huge Mess dialogue")?;
+                    if clutter_dialogue
+                        .as_ref()
+                        .is_none_or(|(current, _)| *current != index)
+                    {
+                        clutter_dialogue = Some((
+                            index,
+                            DialogueScene::new(assets, DialogueKind::HugeMess(section)),
+                        ));
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Huge Mess dialogue, Enter to continue"
+                                    .as_ptr(),
+                            );
+                        }
+                    }
+                    if let Some((_, scene)) = &mut clutter_dialogue {
+                        scene.advance(&mut room, confirm)?;
+                    }
+                } else {
+                    clutter_dialogue = None;
+                }
+                if clutter_controls_before && !room.resort_clutter_controls_locked() {
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
+                }
+                if room.resort_rooftop_dialogue() {
+                    let kind = DialogueKind::ResortRooftop;
+                    if roof_assets.get().is_none() {
+                        let Some(SceneContent::Resort(content)) = story_content.as_ref() else {
+                            return Err("missing rooftop dialogue content".into());
+                        };
+                        let _ = roof_assets.set(DialogueAssets::load(&renderer, content, kind)?);
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Rooftop dialogue, Enter to continue".as_ptr(),
+                            )
+                        };
+                    }
+                    let data = roof_assets.get().ok_or("missing rooftop assets")?;
+                    let scene = roof_dialogue.get_or_insert_with(|| DialogueScene::new(data, kind));
+                    scene.advance(&mut room, confirm)?;
+                } else {
+                    roof_dialogue = None;
+                }
+                if roof_controls_before && !room.resort_rooftop_locked() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Rooftop pursuit preview".as_ptr(),
+                        )
+                    };
+                }
+                if ending_approach_before && !room.resort_ending_approach_active() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Resort ending approach preview".as_ptr(),
+                        )
+                    };
+                }
+                let keys_after = room.resort_key_count();
+                let clutter_press_after = room.resort_clutter_press_locked();
+                if clutter_press_before != clutter_press_after {
+                    let status = if clutter_press_after {
+                        c"Strawberry debug | Resort color switch pressed"
+                    } else {
+                        c"Strawberry debug | Resort color switch released controls"
+                    };
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
+                }
+                if let Some(audio) = &audio {
+                    for (cue, fired) in [
+                        (local_audio::Cue::KeyCollected, keys_after > keys_before),
+                        (
+                            local_audio::Cue::ResortUnlock,
+                            !unlock_before && room.resort_lock_opening(),
+                        ),
+                    ] {
+                        if fired {
+                            if let Err(error) = audio.cue(cue) {
+                                eprintln!("Strawberry local audio: {error}");
+                            }
+                        }
+                    }
+                }
+
+                if keys_after != keys_before {
+                    let status = if keys_after > keys_before {
+                        c"Strawberry debug | Resort key collected"
+                    } else {
+                        c"Strawberry debug | Resort lock opened"
+                    };
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
+                }
+                let badeline_after = room.badeline_intro_active();
+                if badeline_before != badeline_after {
+                    let status = if badeline_after {
+                        c"Strawberry debug | Old Site introduction, Enter for dialogue"
+                    } else {
+                        c"Strawberry debug | Old Site introduction finished"
+                    };
+                    unsafe {
+                        SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr());
+                    }
+                }
                 let mirror_after = room.dream_mirror_cinematic();
+                if mirror_after && !mirror_before {
+                    if let Some(audio) = &audio {
+                        if let Err(error) = audio.cue(local_audio::Cue::MirrorStart) {
+                            eprintln!("Strawberry local audio: {error}");
+                        }
+                    }
+                }
                 if mirror_before != mirror_after {
                     let status = if mirror_after {
                         c"Strawberry debug | Old Site mirror"
@@ -1343,6 +1869,66 @@ pub fn play(
                     unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                 }
                 ended = row.left_bounds || row.side_exit.is_some();
+                if let Some((kind, true, done)) = room.old_site_phone_state() {
+                    let index = usize::from(kind == PhoneKind::Awake);
+                    let kind_tag = if index == 0 {
+                        DialogueKind::DreamPhone
+                    } else {
+                        DialogueKind::AwakePhone
+                    };
+                    if !phone_before {
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Old Site phone call".as_ptr(),
+                            )
+                        };
+                    }
+                    if room.old_site_phone_dialogue(kind) {
+                        if phone_assets[index].get().is_none() {
+                            let content = story_path.ok_or("missing Old Site story content")?;
+                            let assets = DialogueAssets::load(&renderer, content, kind_tag)?;
+                            let _ = phone_assets[index].set(assets);
+                            unsafe {
+                                SDL_SetWindowTitle(
+                                    window.0.as_ptr(),
+                                    c"Strawberry debug | Phone dialogue, Enter to continue"
+                                        .as_ptr(),
+                                )
+                            };
+                        }
+                        let assets = phone_assets[index]
+                            .get()
+                            .ok_or("missing Old Site phone dialogue")?;
+                        let dialogue = phone_dialogues[index]
+                            .get_or_insert_with(|| DialogueScene::new(assets, kind_tag));
+                        dialogue.advance(&mut room, confirm)?;
+                    }
+                    if done {
+                        if kind == PhoneKind::Dream {
+                            room = room.old_site_awake_room(map).map_err(|e| e.to_string())?;
+                            terrain = picture(&room)?;
+                            animation = Animation::default();
+                            phone_dialogues[index] = None;
+                            unsafe {
+                                SDL_SetWindowTitle(
+                                    window.0.as_ptr(),
+                                    c"Strawberry debug | Old Site awake".as_ptr(),
+                                )
+                            };
+                        } else {
+                            ended = true;
+                            exit.completed = true;
+                            unsafe {
+                                SDL_SetWindowTitle(
+                                    window.0.as_ptr(),
+                                    c"Strawberry debug | Old Site preview complete".as_ptr(),
+                                )
+                            };
+                        }
+                    }
+                }
+
                 if let Some(side) = row.side_exit {
                     if let Some(next_room) = follow(&room, side)? {
                         room = next_room;
@@ -1363,7 +1949,7 @@ pub fn play(
                             c"Strawberry debug | Bridge rescue reached".as_ptr(),
                         )
                     };
-                } else if ended {
+                } else if ended && !exit.completed {
                     unsafe {
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
@@ -1391,6 +1977,15 @@ pub fn play(
                         );
                     }
                 }
+                if campaign && !exit.completed {
+                    exit.completed = true;
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry preview | Chapter complete, Enter for Old Site".as_ptr(),
+                        );
+                    }
+                }
                 if let (Some(art), Some(dialogue)) = (&city_results_art, &dialogue) {
                     art.draw(&renderer, dialogue, age - CityResults::WIPE_TICKS)?;
                 }
@@ -1406,6 +2001,27 @@ pub fn play(
                 if let (Some(dialogue), Some(scene)) = (&dialogue, &scene) {
                     dialogue.draw(scene)?;
                 }
+                if let (Some(assets), Some(dialogue)) = (lobby_assets.get(), &lobby_dialogue) {
+                    assets.draw(dialogue)?;
+                }
+                if let Some((index, dialogue)) = &hallway_dialogue {
+                    if let Some(assets) = hallway_assets[*index].get() {
+                        assets.draw(dialogue)?;
+                    }
+                }
+                if let Some((index, dialogue)) = &clutter_dialogue {
+                    if let Some(assets) = clutter_assets[*index].get() {
+                        assets.draw(dialogue)?;
+                    }
+                }
+                if let (Some(assets), Some(dialogue)) = (roof_assets.get(), &roof_dialogue) {
+                    assets.draw(dialogue)?;
+                }
+                for (assets, dialogue) in phone_assets.iter().zip(&phone_dialogues) {
+                    if let (Some(assets), Some(dialogue)) = (assets.get(), dialogue) {
+                        assets.draw(dialogue)?;
+                    }
+                }
                 if let (Some(dialogue), Some((rise, fade))) = (&dialogue, coda.visual()) {
                     dialogue.draw_end_card(rise, fade)?;
                 }
@@ -1414,6 +2030,16 @@ pub fn play(
                 }
             }
             unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
+            let audio_error = audio.as_mut().and_then(|audio| {
+                audio
+                    .set_track(scene_track(story_content.as_ref(), &room))
+                    .and_then(|()| audio.update())
+                    .err()
+            });
+            if let Some(error) = audio_error {
+                eprintln!("Strawberry local audio: {error}");
+                audio = None;
+            }
             next = next.checked_add(FRAME).unwrap_or(now);
             if now.saturating_duration_since(next) > FRAME * 4 {
                 next = now + FRAME;

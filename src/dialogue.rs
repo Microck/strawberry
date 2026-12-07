@@ -52,6 +52,7 @@ pub enum RevealPart {
         wave: bool,
         color: Option<[u8; 3]>,
     },
+    Spacing(i16),
     LineBreak,
     Pause(f32),
 }
@@ -84,7 +85,7 @@ impl<'a> RevealClock<'a> {
                 RevealPart::Glyph { delay, .. } | RevealPart::Pause(delay) => {
                     !(0.0..=30.0).contains(&delay)
                 }
-                RevealPart::LineBreak => false,
+                RevealPart::LineBreak | RevealPart::Spacing(_) => false,
             })
         {
             return Err(DialogueError("invalid reveal clock instructions"));
@@ -111,7 +112,7 @@ impl<'a> RevealClock<'a> {
         while let Some(part) = self.parts.get(self.frame.parts_processed) {
             self.frame.parts_processed += 1;
             match *part {
-                RevealPart::LineBreak => {}
+                RevealPart::LineBreak | RevealPart::Spacing(_) => {}
                 RevealPart::Pause(seconds) => {
                     self.remaining = seconds;
                     return self.frame;
@@ -158,6 +159,16 @@ pub fn compile_reveal_page(
             DialogueToken::Markup("n") => parts.push(RevealPart::LineBreak),
             DialogueToken::Markup("~") => wave = true,
             DialogueToken::Markup("/~") => wave = false,
+            DialogueToken::Markup("*" | "/*" | "big" | "/big") => {}
+            DialogueToken::Markup(tag) if tag.starts_with("s ") => {
+                let units = tag[2..]
+                    .trim()
+                    .parse::<i16>()
+                    .ok()
+                    .filter(|s| (-32..=32).contains(s))
+                    .ok_or(DialogueError("invalid dialogue spacing"))?;
+                parts.push(RevealPart::Spacing(units * 5));
+            }
             DialogueToken::Markup(tag) if tag.starts_with('#') => color = reveal_color(tag)?,
             DialogueToken::Markup(">>") => delay = DEFAULT_REVEAL_DELAY,
             DialogueToken::Markup(tag) if tag.starts_with(">> ") => {
@@ -177,14 +188,24 @@ pub fn compile_reveal_page(
                 let words = tokenize_section(document, tag[1..].trim())?;
                 let before = parts.len();
                 let mut ended = false;
+                let mut substitution_wave = wave;
                 for word in words {
                     if ended && !matches!(word, DialogueToken::LineEnd) {
                         return Err(DialogueError("multiline dialogue substitution"));
                     }
                     match word {
                         DialogueToken::Text(phrase) => {
-                            push_reveal_text(&mut parts, phrase, delay, wave, color)?
+                            push_reveal_text(&mut parts, phrase, delay, substitution_wave, color)?
                         }
+                        DialogueToken::Markup("~") => substitution_wave = true,
+                        DialogueToken::Markup("/~") => substitution_wave = false,
+                        DialogueToken::Markup("savedata Name") => push_reveal_text(
+                            &mut parts,
+                            "Madeline",
+                            delay,
+                            substitution_wave,
+                            color,
+                        )?,
                         DialogueToken::Markup(tag) if tag.starts_with('#') => {
                             color = reveal_color(tag)?
                         }
@@ -318,6 +339,20 @@ pub fn plan_portrait_dialogue<'a>(
                 tokens_on_line = true;
             }
             next => {
+                // A new physical line after authored text starts a new page,
+                // even if its first token is a formatting tag or a macro.
+                // Explicit {n} remains a line break within the current page.
+                if let Some((portrait, current)) = &page {
+                    if current
+                        .iter()
+                        .any(|token| matches!(token, DialogueToken::Text(_)))
+                        && current.last() == Some(&DialogueToken::LineEnd)
+                    {
+                        let portrait = *portrait;
+                        finish_portrait_page(page.take(), &mut result.steps)?;
+                        page = Some((portrait, Vec::new()));
+                    }
+                }
                 let Some((_, current)) = page.as_mut() else {
                     return Err(DialogueError("portrait page not started"));
                 };

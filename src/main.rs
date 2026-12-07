@@ -304,6 +304,8 @@ fn replay_room(
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+mod campaign;
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 mod sdl_frontend;
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -313,11 +315,14 @@ const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphi
 struct PreviewOptions<'a> {
     story: Option<&'a Path>,
     city_story: Option<&'a Path>,
+    old_site_story: Option<&'a Path>,
+    resort_intro: Option<&'a Path>,
     old_site_wake: bool,
     dormant_dreams: bool,
     dream_dash: bool,
     follow: bool,
     ordinary_dash: bool,
+    campaign: bool,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -393,13 +398,17 @@ fn play_room(
         PreviewOptions {
             story: story.as_deref().map(Path::new),
             city_story: city_story.as_deref().map(Path::new),
+            old_site_story: None,
+            resort_intro: None,
             old_site_wake: false,
             dormant_dreams,
             dream_dash,
             follow,
             ordinary_dash,
+            campaign: false,
         },
     )
+    .map(|_| ExitCode::SUCCESS)
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -408,6 +417,7 @@ enum PreviewChapter {
     Prologue,
     ForsakenCity,
     OldSite,
+    CelestialResort,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -417,6 +427,7 @@ impl PreviewChapter {
             Self::Prologue => "play-prologue-preview",
             Self::ForsakenCity => "play-city-preview",
             Self::OldSite => "play-old-site-preview",
+            Self::CelestialResort => "play-resort-preview",
         }
     }
 
@@ -425,6 +436,7 @@ impl PreviewChapter {
             Self::Prologue => ("Maps/0-Intro.bin", "lvl_-1"),
             Self::ForsakenCity => ("Maps/1-ForsakenCity.bin", "lvl_1"),
             Self::OldSite => ("Maps/2-OldSite.bin", "lvl_start"),
+            Self::CelestialResort => ("Maps/3-CelestialResort.bin", "lvl_s0"),
         }
     }
 }
@@ -434,10 +446,6 @@ fn play_chapter_preview(
     args: impl Iterator<Item = std::ffi::OsString>,
     chapter: PreviewChapter,
 ) -> Result<ExitCode, String> {
-    use strawberry_parity::{
-        locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
-        vertical::NormalVertical,
-    };
     let mut args = args;
     let (Some(content), None) = (args.next(), args.next()) else {
         return Err(format!(
@@ -445,7 +453,19 @@ fn play_chapter_preview(
             chapter.command()
         ));
     };
-    let content = Path::new(&content);
+    play_chapter(Path::new(&content), chapter, false).map(|_| ExitCode::SUCCESS)
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_chapter(
+    content: &Path,
+    chapter: PreviewChapter,
+    campaign: bool,
+) -> Result<sdl_frontend::PreviewExit, String> {
+    use strawberry_parity::{
+        locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
+        vertical::NormalVertical,
+    };
     let (map_file, room) = chapter.arrival();
     let bytes = read_limit(
         &content.join(map_file),
@@ -454,7 +474,9 @@ fn play_chapter_preview(
     )?;
     let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
     let [x, y] = match chapter {
-        PreviewChapter::OldSite => RoomRun::spawn_at(&map, room, 0),
+        PreviewChapter::OldSite | PreviewChapter::CelestialResort => {
+            RoomRun::spawn_at(&map, room, 0)
+        }
         _ => RoomRun::single_spawn(&map, room),
     }
     .map_err(|e| e.to_string())?;
@@ -473,13 +495,58 @@ fn play_chapter_preview(
         PreviewOptions {
             story: prologue.then_some(content),
             city_story: matches!(chapter, PreviewChapter::ForsakenCity).then_some(content),
+            old_site_story: matches!(chapter, PreviewChapter::OldSite).then_some(content),
             old_site_wake: matches!(chapter, PreviewChapter::OldSite),
+            resort_intro: matches!(chapter, PreviewChapter::CelestialResort).then_some(content),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
             dream_dash: false,
             follow: true,
             ordinary_dash: !prologue,
+            campaign,
         },
     )
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_campaign(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode, String> {
+    let mut args = args;
+    let (Some(content), Some(save)) = (args.next(), args.next()) else {
+        return Err("usage: strawberry-parity play-campaign-preview <content-dir> <save.strawberry> [--chapter-select]".into());
+    };
+    let choose = match (args.next(), args.next()) {
+        (None, None) => false,
+        (Some(flag), None) if flag == "--chapter-select" => true,
+        _ => return Err("usage: strawberry-parity play-campaign-preview <content-dir> <save.strawberry> [--chapter-select]".into()),
+    };
+    let (content, save) = (Path::new(&content), Path::new(&save));
+    let mut progress = campaign::CampaignProgress::load(save)
+        .map_err(|error| format!("read preview save: {error}"))?;
+    let mut next = if choose {
+        sdl_frontend::chapter_menu::select(content, campaign::ChapterCursor::new(progress))?
+    } else {
+        progress.next()
+    };
+    while let Some(index) = next {
+        let chapter = [
+            PreviewChapter::Prologue,
+            PreviewChapter::ForsakenCity,
+            PreviewChapter::OldSite,
+            PreviewChapter::CelestialResort,
+        ][usize::from(index)];
+        let result = play_chapter(content, chapter, true)?;
+        let new_clear = result.completed && progress.record(index);
+        if new_clear {
+            progress
+                .save(save)
+                .map_err(|error| format!("write preview save: {error}"))?;
+        }
+        next = if result.advance && new_clear {
+            progress.next()
+        } else {
+            None
+        };
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -490,16 +557,25 @@ fn play_viewport(
     atlas: Option<&Path>,
     graphics: Option<&Path>,
     options: PreviewOptions<'_>,
-) -> Result<ExitCode, String> {
+) -> Result<sdl_frontend::PreviewExit, String> {
     use strawberry_parity::room_run::RoomRun;
     sdl_frontend::play(
         map,
-        atlas,
-        graphics,
-        options
-            .story
-            .map(sdl_frontend::SceneContent::Prologue)
-            .or_else(|| options.city_story.map(sdl_frontend::SceneContent::Campfire)),
+        sdl_frontend::PlayConfig {
+            campaign: options.campaign,
+            atlas_dir: atlas,
+            graphics_dir: graphics,
+            story_content: options
+                .story
+                .map(sdl_frontend::SceneContent::Prologue)
+                .or_else(|| options.city_story.map(sdl_frontend::SceneContent::Campfire))
+                .or_else(|| {
+                    options
+                        .old_site_story
+                        .map(sdl_frontend::SceneContent::OldSite)
+                })
+                .or(options.resort_intro.map(sdl_frontend::SceneContent::Resort)),
+        },
         |name| {
             let level = map
                 .root
@@ -522,11 +598,21 @@ fn play_viewport(
             if options.ordinary_dash {
                 viewport.enable_ordinary_dash();
                 viewport.enable_timed_side_handoffs();
+                if options.resort_intro.is_some() {
+                    viewport
+                        .enable_resort_locks(map)
+                        .map_err(|e| e.to_string())?;
+                }
                 if options.dream_dash {
                     viewport.enable_dream_dash(map).map_err(|e| e.to_string())?;
                 } else if options.dormant_dreams {
                     viewport
                         .enable_dormant_dream_blocks(map)
+                        .map_err(|e| e.to_string())?;
+                }
+                if options.old_site_story.is_some() {
+                    viewport
+                        .enable_old_site_story(map)
                         .map_err(|e| e.to_string())?;
                 }
                 if options.old_site_wake {
@@ -582,8 +668,7 @@ fn play_viewport(
                 Ok(None)
             }
         },
-    )?;
-    Ok(ExitCode::SUCCESS)
+    )
 }
 
 fn run() -> Result<ExitCode, String> {
@@ -609,10 +694,12 @@ fn run() -> Result<ExitCode, String> {
             {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
+                println!("usage: strawberry-parity play-campaign-preview <content-dir> <save.strawberry> [--chapter-select]");
                 for chapter in [
                     PreviewChapter::Prologue,
                     PreviewChapter::ForsakenCity,
                     PreviewChapter::OldSite,
+                    PreviewChapter::CelestialResort,
                 ] {
                     println!(
                         "usage: strawberry-parity {} <content-dir>",
@@ -642,8 +729,14 @@ fn run() -> Result<ExitCode, String> {
             return play_chapter_preview(args, PreviewChapter::ForsakenCity)
         }
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-campaign-preview") => return play_campaign(args),
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-old-site-preview") => {
             return play_chapter_preview(args, PreviewChapter::OldSite)
+        }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-resort-preview") => {
+            return play_chapter_preview(args, PreviewChapter::CelestialResort)
         }
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {

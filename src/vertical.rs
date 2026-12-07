@@ -82,6 +82,10 @@ impl NormalVertical {
         self.start_held_rise(-105.0);
     }
 
+    pub(crate) fn start_super_wall_rise(&mut self) {
+        self.start_rise(-160.0, 0.25);
+    }
+
     pub(crate) fn start_held_rise(&mut self, speed: f32) {
         self.start_rise(speed, 0.2);
     }

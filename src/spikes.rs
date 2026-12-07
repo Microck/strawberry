@@ -158,3 +158,187 @@ impl SpikeField {
         })
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Tendril {
+    Dormant,
+    Waiting(f32),
+    Rising(f32),
+    Extended,
+}
+
+/// Resort trigger spikes arm in four-pixel segments. A player still
+/// overlapping a segment or its neighbor postpones its extension.
+#[derive(Clone, Debug)]
+pub(crate) struct TriggerStrip {
+    rect: [i64; 4],
+    points: Points,
+    tendrils: Vec<Tendril>,
+}
+
+impl TriggerStrip {
+    pub fn from_room(room: &Node<'_>) -> Result<Vec<Self>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid trigger spike geometry");
+        let mut strips = Vec::new();
+        let mut count = 0;
+        for node in room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|group| &group.children)
+        {
+            let points = match node.name {
+                "triggerSpikesUp" => Points::Up,
+                "triggerSpikesDown" => Points::Down,
+                "triggerSpikesLeft" => Points::Left,
+                "triggerSpikesRight" => Points::Right,
+                _ => continue,
+            };
+            let vertical = matches!(points, Points::Up | Points::Down);
+            let length = coord(node, if vertical { "width" } else { "height" })
+                .filter(|&n| (4..=16_384).contains(&n) && n % 4 == 0)
+                .ok_or(BAD)?;
+            let x =
+                i64::from(coord(room, "x").ok_or(BAD)?) + i64::from(coord(node, "x").ok_or(BAD)?);
+            let y =
+                i64::from(coord(room, "y").ok_or(BAD)?) + i64::from(coord(node, "y").ok_or(BAD)?);
+            let len = i64::from(length);
+            let rect = match points {
+                Points::Up => [x, y - 4, x + len, y],
+                Points::Down => [x, y, x + len, y + 4],
+                Points::Left => [x - 4, y, x, y + len],
+                Points::Right => [x, y, x + 4, y + len],
+            };
+            count += length / 4;
+            if count > 16_384 {
+                return Err(BAD);
+            }
+            strips.push(Self {
+                rect,
+                points,
+                tendrils: vec![Tendril::Dormant; (length / 4) as usize],
+            });
+        }
+        Ok(strips)
+    }
+
+    fn contact(&self, actor: NormalLocomotion, height: i32, hurtbox: bool) -> Option<(i64, i64)> {
+        let x = i64::from(actor.horizontal.position());
+        let y = i64::from(actor.vertical.axis.position());
+        let (left, top, right, bottom) = (
+            x - 4,
+            y - i64::from(height),
+            x + 4,
+            y - if hurtbox { 2 } else { 0 },
+        );
+        let [l, t, r, b] = self.rect;
+        if left >= r || top >= b || right <= l || bottom <= t {
+            return None;
+        }
+        match self.points {
+            Points::Up if actor.vertical.speed >= 0.0 => Some(((left - l) / 4, (right - l) / 4)),
+            Points::Down if actor.vertical.speed <= 0.0 => Some(((left - l) / 4, (right - l) / 4)),
+            Points::Left if actor.horizontal_speed >= 0.0 => {
+                Some(((top - t) / 4, (bottom - t) / 4))
+            }
+            Points::Right if actor.horizontal_speed <= 0.0 => {
+                Some(((top - t) / 4, (bottom - t) / 4))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn advance(&mut self, actor: NormalLocomotion, height: i32, dt: f32) {
+        let overlap = self.contact(actor, height, false);
+        for (i, segment) in self.tendrils.iter_mut().enumerate() {
+            let index = i as i64;
+            *segment = match *segment {
+                Tendril::Waiting(left) if left > dt => Tendril::Waiting(left - dt),
+                Tendril::Waiting(_)
+                    if overlap.is_some_and(|(lo, hi)| lo <= index + 1 && hi >= index - 1) =>
+                {
+                    Tendril::Waiting(0.05)
+                }
+                Tendril::Waiting(_) => Tendril::Rising(0.0),
+                Tendril::Rising(extent) if extent + 8.0 * dt < 1.0 => {
+                    Tendril::Rising(extent + 8.0 * dt)
+                }
+                Tendril::Rising(_) => Tendril::Extended,
+                _ => *segment,
+            };
+        }
+    }
+
+    pub fn touch(&mut self, actor: NormalLocomotion, height: i32) -> bool {
+        let Some((lo, hi)) = self.contact(actor, height, true) else {
+            return false;
+        };
+        let lo = lo.max(0);
+        let hi = hi.min(self.tendrils.len() as i64 - 1);
+        for index in lo..=hi {
+            let segment = &mut self.tendrils[index as usize];
+            match segment {
+                Tendril::Dormant => *segment = Tendril::Waiting(0.4),
+                Tendril::Extended => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    pub fn markers(&self) -> impl Iterator<Item = ([i64; 4], u8)> + '_ {
+        self.tendrils.iter().enumerate().map(|(i, segment)| {
+            let [l, t, r, b] = self.rect;
+            let offset = i as i64 * 4;
+            let stage = match segment {
+                Tendril::Dormant => 0,
+                Tendril::Waiting(_) => 1,
+                Tendril::Rising(_) => 2,
+                Tendril::Extended => 3,
+            };
+            let rect = match self.points {
+                Points::Up | Points::Down => [l + offset, t, l + offset + 4, b],
+                Points::Left | Points::Right => [l, t + offset, r, t + offset + 4],
+            };
+            (rect, stage)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{movement::PixelAxis, vertical::NormalVertical};
+
+    fn actor(x: i32, speed: f32) -> NormalLocomotion {
+        NormalLocomotion {
+            horizontal: PixelAxis::new(x),
+            horizontal_speed: speed,
+            vertical: NormalVertical::new(PixelAxis::new(19), 0.0),
+        }
+    }
+
+    #[test]
+    fn trigger_spikes_wait_for_clearance_and_only_full_extension_kills() {
+        let dt = crate::room_run::REFERENCE_DT;
+        let mut strip = TriggerStrip {
+            rect: [16, 0, 20, 32],
+            points: Points::Left,
+            tendrils: vec![Tendril::Dormant; 8],
+        };
+        assert!(!strip.touch(actor(16, -25.0), 11));
+        assert!(strip.markers().all(|(_, state)| state == 0));
+        assert!(!strip.touch(actor(16, 0.0), 11));
+        assert_eq!(strip.markers().filter(|(_, s)| *s == 1).count(), 3);
+        for _ in 0..52 {
+            strip.advance(actor(16, 0.0), 11, dt);
+            assert!(!strip.touch(actor(16, 0.0), 11));
+        }
+        for _ in 0..12 {
+            strip.advance(actor(8, 0.0), 11, dt);
+        }
+        assert_eq!(strip.markers().filter(|(_, s)| *s == 3).count(), 3);
+        assert!(strip.touch(actor(16, 0.0), 11));
+        assert!(!strip.touch(actor(16, -25.0), 11));
+    }
+}

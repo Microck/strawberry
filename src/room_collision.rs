@@ -2,10 +2,13 @@
 
 use crate::{
     bridge::{BridgeEvent, PlankClock},
+    cloud::Cloud,
     crumble::CrumbleBlock,
     locomotion::CollisionProbe,
     map::{Node, Value},
+    resort_clutter::SinkingShelf,
     terrain::{RoomTerrain, TerrainError},
+    travel_platform::TravelPlatform,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +109,7 @@ struct BridgeLayout {
 pub(crate) struct DreamRect {
     pub body: SolidRect,
     pub has_path: bool,
+    pub collidable: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -113,7 +117,12 @@ pub struct RoomCollision {
     pub terrain: RoomTerrain,
     platforms: Vec<Platform>,
     bridges: Vec<BridgeLayout>,
+    ending_roofs: Vec<SolidRect>,
     pub(crate) zip_solids: Vec<Option<SolidRect>>,
+    pub(crate) switch_solid: Option<SolidRect>,
+    pub(crate) lock_solids: Vec<Option<SolidRect>>,
+    pub(crate) lobby_solid: Option<SolidRect>,
+    pub(crate) clutter_solids: Vec<SolidRect>,
     pub(crate) falling_solids: Vec<Option<SolidRect>>,
     pub(crate) crumbles: Option<Vec<CrumbleBlock>>,
     pub(crate) dash_blocks: Option<Vec<DashBlock>>,
@@ -204,12 +213,13 @@ fn append_intact_bridge(
 }
 
 impl RoomCollision {
-    /// Read authored solids and intact one-way platforms. Bridge collapse is not simulated.
-    /// Other entities and neighboring rooms are intentionally not loaded.
+    /// Read authored terrain, selected solid entities, and intact one-way platforms.
+    /// Bridge collapse and neighboring rooms are not loaded here.
     pub fn from_room(room: &Node<'_>) -> Result<Self, TerrainError> {
         let terrain = RoomTerrain::from_room(room)?;
         let mut platforms = Vec::new();
         let mut bridges = Vec::new();
+        let mut ending_roofs = Vec::new();
         for entity in room
             .children
             .iter()
@@ -221,6 +231,22 @@ impl RoomCollision {
                 if bridge.start != bridge.end {
                     bridges.push(bridge);
                 }
+                continue;
+            }
+            if entity.name == "resortRoofEnding" {
+                const BAD: TerrainError = TerrainError("invalid Resort ending roof geometry");
+                let left = coord(entity, "x").ok_or(BAD)?;
+                let top = coord(entity, "y").ok_or(BAD)?;
+                let right = coord(entity, "width")
+                    .filter(|&w| w > 0)
+                    .and_then(|w| left.checked_add(w))
+                    .ok_or(BAD)?;
+                ending_roofs.push(SolidRect {
+                    left,
+                    top,
+                    right,
+                    bottom: top.checked_add(2).ok_or(BAD)?,
+                });
                 continue;
             }
             if entity.name != "jumpThru" {
@@ -243,8 +269,13 @@ impl RoomCollision {
             terrain,
             platforms,
             bridges,
+            ending_roofs,
             zip_solids: Vec::new(),
             falling_solids: Vec::new(),
+            switch_solid: None,
+            lock_solids: Vec::new(),
+            lobby_solid: None,
+            clutter_solids: Vec::new(),
             crumbles: None,
             dash_blocks: None,
             dormant_dreams: None,
@@ -278,6 +309,139 @@ impl RoomCollision {
 
     pub fn one_way_count(&self) -> usize {
         self.one_way_spans().count()
+    }
+
+    pub(crate) fn load_clouds(&mut self, room: &Node<'_>) -> Result<Vec<Cloud>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid cloud geometry");
+        let mut clouds = Vec::new();
+        for node in room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|group| &group.children)
+            .filter(|n| n.name == "cloud")
+        {
+            let center = coord(node, "x").ok_or(BAD)?;
+            let top = coord(node, "y").ok_or(BAD)?;
+            if clouds.len() >= 256 {
+                return Err(BAD);
+            }
+            let fragile = node
+                .attributes
+                .iter()
+                .any(|(key, value)| *key == "fragile" && matches!(value, Value::Bool(true)));
+            clouds.push(Cloud::new(self.platforms.len(), top, fragile));
+            self.platforms.push(Platform {
+                left: center.checked_sub(16).ok_or(BAD)?,
+                right: center.checked_add(16).ok_or(BAD)?,
+                top,
+                collidable: true,
+            });
+        }
+        Ok(clouds)
+    }
+
+    pub(crate) fn load_travel_platforms(
+        &mut self,
+        room: &Node<'_>,
+    ) -> Result<Vec<TravelPlatform>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid moving platform geometry");
+        let mut motors = Vec::new();
+        for node in room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|group| &group.children)
+            .filter(|n| n.name == "movingPlatform")
+        {
+            let left = coord(node, "x").ok_or(BAD)?;
+            let top = coord(node, "y").ok_or(BAD)?;
+            let width = coord(node, "width")
+                .filter(|v| (1..=16_384).contains(v))
+                .ok_or(BAD)?;
+            let mut end = node.children.iter().filter(|n| n.name == "node");
+            let target = end.next().ok_or(BAD)?;
+            let to = [
+                coord(target, "x").ok_or(BAD)?,
+                coord(target, "y").ok_or(BAD)?,
+            ];
+            if motors.len() >= 256 || end.next().is_some() || to[0].checked_add(width).is_none() {
+                return Err(BAD);
+            }
+            motors.push(TravelPlatform::new(self.platforms.len(), [left, top], to).ok_or(BAD)?);
+            self.platforms.push(Platform {
+                left,
+                top,
+                right: left.checked_add(width).ok_or(BAD)?,
+                collidable: true,
+            });
+        }
+        Ok(motors)
+    }
+
+    pub(crate) fn move_span(&mut self, slot: usize, x: i32, y: i32) -> Option<[i32; 2]> {
+        let p = &mut self.platforms[slot];
+        let dx = x.checked_sub(p.left)?;
+        let dy = y.checked_sub(p.top)?;
+        p.right = p.right.checked_add(dx)?;
+        p.left = x;
+        p.top = y;
+        Some([dx, dy])
+    }
+
+    pub(crate) fn load_sinking_shelves(
+        &mut self,
+        room: &Node<'_>,
+        replace_from: Option<usize>,
+    ) -> Result<Vec<SinkingShelf>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid sinking shelf geometry");
+        let first = replace_from.unwrap_or(self.platforms.len());
+        let mut spans = Vec::new();
+        for node in room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|group| &group.children)
+            .filter(|n| n.name == "sinkingPlatform")
+        {
+            let left = coord(node, "x").ok_or(BAD)?;
+            let top = coord(node, "y").ok_or(BAD)?;
+            let right = coord(node, "width")
+                .filter(|w| (1..=16_384).contains(w))
+                .and_then(|w| left.checked_add(w))
+                .ok_or(BAD)?;
+            if spans.len() >= 256 {
+                return Err(BAD);
+            }
+            spans.push(Platform {
+                left,
+                right,
+                top,
+                collidable: true,
+            });
+        }
+        let shelves = spans
+            .iter()
+            .enumerate()
+            .map(|(i, span)| SinkingShelf::new(first + i, span.top))
+            .collect();
+        self.platforms.truncate(first);
+        self.platforms.extend(spans);
+        Ok(shelves)
+    }
+
+    pub(crate) fn one_way_supports(&self, slot: usize, x: i32, feet: i32) -> bool {
+        let p = self.platforms[slot];
+        p.collidable
+            && p.top == feet
+            && i64::from(x) - 4 < i64::from(p.right)
+            && i64::from(x) + 4 > i64::from(p.left)
+    }
+
+    pub(crate) fn move_one_way(&mut self, slot: usize, top: i32, solid: bool) -> i32 {
+        let p = &mut self.platforms[slot];
+        p.collidable = solid;
+        top - std::mem::replace(&mut p.top, top)
     }
 
     pub(crate) fn has_bridge(&self) -> bool {
@@ -370,8 +534,14 @@ impl RoomCollision {
         self.dream_posture(x, y, crouched, |_| true)
     }
 
-    pub(crate) fn stationary_dream_posture(&self, x: i32, y: i32, crouched: bool) -> bool {
-        self.dream_posture(x, y, crouched, |d| !d.has_path)
+    pub(crate) fn dream_flight_posture(
+        &self,
+        x: i32,
+        y: i32,
+        crouched: bool,
+        active_paths: bool,
+    ) -> bool {
+        self.dream_posture(x, y, crouched, |d| active_paths || !d.has_path)
     }
 
     fn dream_posture(
@@ -390,10 +560,16 @@ impl RoomCollision {
         self.dormant_dreams
             .iter()
             .flatten()
-            .any(|d| eligible(d) && d.body.overlaps(left, top, right, y))
+            .any(|d| d.collidable && eligible(d) && d.body.overlaps(left, top, right, y))
     }
 
-    pub(crate) fn non_dream_posture(&self, x: i32, y: i32, crouched: bool) -> bool {
+    pub(crate) fn non_dream_posture(
+        &self,
+        x: i32,
+        y: i32,
+        crouched: bool,
+        active_paths: bool,
+    ) -> bool {
         let height = if crouched { 6 } else { 11 };
         let (Some(left), Some(top), Some(right)) =
             (x.checked_sub(4), y.checked_sub(height), x.checked_add(4))
@@ -402,7 +578,7 @@ impl RoomCollision {
         };
         self.non_dream_solid_at(left, top, right, y)
             || self.dash_block_at(left, top, right, y).is_some()
-            || self.dream_posture(x, y, crouched, |d| d.has_path)
+            || (!active_paths && self.dream_posture(x, y, crouched, |d| d.has_path))
     }
 
     fn other_solid_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
@@ -411,15 +587,22 @@ impl RoomCollision {
                 .dormant_dreams
                 .iter()
                 .flatten()
-                .any(|r| r.body.overlaps(left, top, right, bottom))
+                .any(|r| r.collidable && r.body.overlaps(left, top, right, bottom))
     }
 
     fn non_dream_solid_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
         self.terrain.overlaps(left, top, right, bottom)
             || self
+                .clutter_solids
+                .iter()
+                .chain(&self.ending_roofs)
+                .any(|solid| solid.overlaps(left, top, right, bottom))
+            || self
                 .zip_solids
                 .iter()
                 .chain(&self.falling_solids)
+                .chain([&self.switch_solid, &self.lobby_solid])
+                .chain(&self.lock_solids)
                 .flatten()
                 .any(|solid| solid.overlaps(left, top, right, bottom))
             || self
@@ -427,6 +610,13 @@ impl RoomCollision {
                 .iter()
                 .flatten()
                 .any(|b| b.solid() && b.rect.overlaps(left, top, right, bottom))
+    }
+
+    pub(crate) fn point_solid(&self, x: i32, y: i32) -> bool {
+        self.other_solid_at(x, y, x.saturating_add(1), y.saturating_add(1))
+            || self
+                .dash_block_at(x, y, x.saturating_add(1), y.saturating_add(1))
+                .is_some()
     }
 
     fn dash_block_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> Option<usize> {

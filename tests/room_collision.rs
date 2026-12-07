@@ -144,3 +144,33 @@ fn intact_bridge_uses_plank_widths_and_skips_starts_inside_the_gap() {
     b.children.pop();
     assert!(RoomCollision::from_room(&level).is_err());
 }
+
+#[test]
+fn resort_ending_roof_is_a_two_pixel_full_solid() {
+    use CollisionProbe::{Down, Ground, Horizontal, Up};
+    let mut level = room(8);
+    let entities = &mut level.children[0];
+    entities.children.clear();
+    entities.children.push(node(
+        "resortRoofEnding",
+        vec![
+            ("x", Value::Byte(16)),
+            ("y", Value::Byte(40)),
+            ("width", Value::Byte(16)),
+        ],
+        vec![],
+    ));
+    let world = RoomCollision::from_room(&level).unwrap();
+    assert_eq!(world.one_way_count(), 0);
+    assert!(!world.blocks_standing(Down, 24, 40));
+    assert!(world.blocks_standing(Ground, 24, 41));
+    assert!(world.blocks_standing(Down, 24, 41));
+    assert!(world.blocks_standing(Up, 24, 52));
+    assert!(!world.blocks_standing(Up, 24, 53));
+    assert!(world.blocks_standing(Horizontal, 13, 49));
+    assert!(!world.blocks_standing(Horizontal, 12, 49));
+    assert!(!world.blocks_standing(Horizontal, 36, 49));
+
+    level.children[0].children[0].attributes[2].1 = Value::Byte(0);
+    assert!(RoomCollision::from_room(&level).is_err());
+}
