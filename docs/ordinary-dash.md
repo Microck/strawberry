@@ -319,3 +319,12 @@ dash updates consume that lock; the three raw hitstop updates do not. In an
 authored-arrival Linux CelesteTAS route, the Rust replay agrees on all 365
 compared movement samples through the first room and into the second. The
 route still stops at a later downward edge that is not covered by this check.
+
+## Bottomless pits
+
+In an ordinary room with a supported checkpoint and no lower room at the
+drop, falling past the bottom keeps simulating until the player's collider
+clears the death boundary. The original Linux City replay now matches 473
+visible position and velocity samples and 66 player-absent ticks, including
+checkpoint respawn and resumed steering. Downward room transitions are not
+covered by this check.

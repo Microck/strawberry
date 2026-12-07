@@ -864,10 +864,10 @@ pub fn play(
                         room.actor.vertical.speed,
                     ),
                     LifecycleEvent::Died => unsafe {
-                        let death = if room.has_ordinary_dash() {
-                            c"Strawberry debug | Spikes"
-                        } else {
+                        let death = if room.is_fall_respawn() {
                             c"Strawberry debug | Fell"
+                        } else {
+                            c"Strawberry debug | Spikes"
                         };
                         SDL_SetWindowTitle(window.0.as_ptr(), death.as_ptr());
                     },

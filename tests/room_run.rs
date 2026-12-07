@@ -1737,3 +1737,86 @@ fn wall_jump_input_lock_expires_during_a_dash() {
     r.step_with_dash(right, grip, false).unwrap();
     assert!((r.actor.horizontal_speed + 149.166_64).abs() < 0.000_1);
 }
+
+#[test]
+fn ordinary_pit_reloads_the_checkpoint_after_the_player_clears_the_bottom() {
+    use strawberry_parity::room_run::{GripInput, LifecycleEvent};
+
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    level.children[0].attributes[0].1 = Value::Text("0000\n0000\n1100".into());
+    level.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![Node {
+            name: "player",
+            attributes: vec![("x", Value::Byte(8)), ("y", Value::Byte(16))],
+            children: vec![],
+        }],
+    });
+    let grip = GripInput::default();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let mut actor = checkpoint(-9, 37);
+    actor.vertical.speed = 160.0;
+    let mut run = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    run.enable_ordinary_dash();
+    run.enable_spike_respawn(&m).unwrap();
+    let (_, mut event) = run.step_with_dash_lifecycle(&m, idle, grip, false).unwrap();
+    let mut went_below = false;
+    while event == LifecycleEvent::Active {
+        assert!(run.actor.vertical.axis.position() <= 55);
+        went_below |= run.actor.vertical.axis.position() >= 40;
+        let (row, next) = run.step_with_dash_lifecycle(&m, idle, grip, false).unwrap();
+        assert!(!row.left_bounds);
+        event = next;
+    }
+    assert!(went_below);
+    assert_eq!(event, LifecycleEvent::Died);
+    assert!(run.is_fall_respawn());
+    assert!(run.actor.vertical.axis.position() > 55);
+    assert_eq!(run.actor.vertical.speed, 0.0);
+
+    let mut next = || {
+        run.step_with_dash_lifecycle(&m, right, grip, false)
+            .unwrap()
+            .1
+    };
+    for _ in 0..66 {
+        assert_eq!(next(), LifecycleEvent::Absent);
+    }
+    assert_eq!(next(), LifecycleEvent::Spawned);
+    for _ in 0..35 {
+        assert_eq!(next(), LifecycleEvent::Recovering);
+    }
+    assert_eq!(next(), LifecycleEvent::ControlsReady);
+    assert_eq!(next(), LifecycleEvent::Active);
+    assert_eq!(run.actor.horizontal.position(), -24);
+    assert!(run.actor.horizontal_speed > 0.0);
+    assert_eq!(run.actor.vertical.axis.position(), 24);
+
+    m.root.children[0].children.push(Node {
+        name: "level",
+        attributes: vec![
+            ("name", Value::Text("lvl_below".into())),
+            ("x", Value::Short(-32)),
+            ("y", Value::Byte(40)),
+            ("width", Value::Byte(32)),
+            ("height", Value::Byte(32)),
+        ],
+        children: vec![],
+    });
+    let mut run = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    run.enable_ordinary_dash();
+    run.enable_spike_respawn(&m).unwrap();
+    let mut outside = false;
+    for _ in 0..3 {
+        let (row, event) = run.step_with_dash_lifecycle(&m, idle, grip, false).unwrap();
+        assert_eq!(event, LifecycleEvent::Active);
+        if row.left_bounds {
+            outside = true;
+            break;
+        }
+    }
+    assert!(outside);
+}
