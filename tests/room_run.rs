@@ -3130,6 +3130,7 @@ fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
     assert_eq!(run.actor.horizontal_speed, 0.0);
     assert!(!run.resort_ending_at_preview_boundary());
     assert!(run.resort_farewell_finish());
+    assert_eq!(run.resort_exit_wipe_age(), Some(0));
     assert!(!run.resort_ending_at_preview_boundary());
     assert!(!run.resort_farewell_dialogue());
     assert!(!run.resort_farewell_finish());
@@ -3153,6 +3154,10 @@ fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
         }
     }
     assert!(ran && fell && run.resort_ending_at_preview_boundary());
+    assert_eq!(
+        run.resort_exit_wipe_age(),
+        Some(RoomRun::RESORT_EXIT_WIPE_TICKS)
+    );
     assert_eq!(run.actor.vertical.axis.position(), 112);
     assert!(
         run.actor

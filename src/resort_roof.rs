@@ -105,6 +105,7 @@ pub(crate) struct RooftopEndingRun {
     target: i32,
     braking: bool,
     phase: EndingPhase,
+    exit_wipe_age: Option<u16>,
 }
 
 impl RooftopEndingRun {
@@ -127,6 +128,7 @@ impl RooftopEndingRun {
             target,
             braking: false,
             phase: EndingPhase::Approach,
+            exit_wipe_age: None,
         }))
     }
 
@@ -282,6 +284,7 @@ impl RooftopEndingRun {
         }
         let target = x.saturating_add(128).min(right.saturating_sub(5));
         self.phase = EndingPhase::ExitLeadIn(45, target);
+        self.exit_wipe_age = Some(0);
         true
     }
 
@@ -302,10 +305,10 @@ impl RooftopEndingRun {
         true
     }
 
-    pub fn settle_exit(&mut self, grounded: bool, stopped: bool) {
-        if self.phase == EndingPhase::ExitBrake && stopped && grounded {
-            self.phase = EndingPhase::PreviewBoundary;
-        }
+    pub const EXIT_WIPE_TICKS: u16 = 108;
+
+    pub fn exit_wipe_age(self) -> Option<u16> {
+        self.exit_wipe_age
     }
 
     pub fn landed(&mut self) {
@@ -316,6 +319,13 @@ impl RooftopEndingRun {
 
     pub fn advance(&mut self, stopped: bool) {
         use EndingPhase::*;
+        if let Some(age) = &mut self.exit_wipe_age {
+            *age = age.saturating_add(1).min(Self::EXIT_WIPE_TICKS);
+            if *age == Self::EXIT_WIPE_TICKS {
+                self.phase = PreviewBoundary;
+                return;
+            }
+        }
         self.phase = match self.phase {
             Approach if self.braking && stopped => LeadIn(150),
             LeadIn(1) => Dialogue,
@@ -367,6 +377,7 @@ mod tests {
             target: 176,
             braking: false,
             phase: EndingPhase::Approach,
+            exit_wipe_age: None,
         };
         let mut actor = NormalLocomotion {
             horizontal: PixelAxis::new(24),
@@ -393,6 +404,7 @@ mod tests {
             target: 176,
             braking: false,
             phase: EndingPhase::Approach,
+            exit_wipe_age: None,
         };
         scene.advance(true);
         assert!(scene.approaching());
@@ -432,6 +444,41 @@ mod tests {
     }
 
     #[test]
+    fn exit_wipe_continues_through_movement_and_not_until_the_actor_stops() {
+        use crate::{movement::PixelAxis, room_run::REFERENCE_DT, vertical::NormalVertical};
+        let mut scene = RooftopEndingRun {
+            target: 176,
+            braking: true,
+            phase: EndingPhase::FarewellAfterTurn,
+            exit_wipe_age: None,
+        };
+        let mut actor = NormalLocomotion {
+            horizontal: PixelAxis::new(175),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(80), 0.0),
+        };
+        assert!(scene.finish_farewell(175, 500));
+        assert_eq!(scene.exit_wipe_age(), Some(0));
+        for age in 1..=RooftopEndingRun::EXIT_WIPE_TICKS {
+            if age > 45 {
+                assert!(scene.drive_exit(&mut actor, REFERENCE_DT));
+                actor
+                    .integrate_velocity(REFERENCE_DT, |_, _, _| false)
+                    .unwrap();
+            }
+            scene.advance(false);
+            assert_eq!(scene.exit_wipe_age(), Some(age));
+            assert_eq!(
+                scene.at_preview_boundary(),
+                age == RooftopEndingRun::EXIT_WIPE_TICKS
+            );
+        }
+        assert_eq!(actor.horizontal_speed, 90.0);
+        assert!(actor.horizontal.position().abs_diff(175) < 128);
+        assert!(!scene.exit_running());
+    }
+
+    #[test]
     fn collapsing_roof_launch_returns_to_full_speed_and_does_not_finish_in_midair() {
         use crate::{movement::PixelAxis, room_run::REFERENCE_DT, vertical::NormalVertical};
 
@@ -439,6 +486,7 @@ mod tests {
             target: 176,
             braking: true,
             phase: EndingPhase::Falling(0),
+            exit_wipe_age: None,
         };
         let mut actor = NormalLocomotion {
             horizontal: PixelAxis::new(175),
