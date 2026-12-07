@@ -345,9 +345,10 @@ impl RoomCollision {
                         && p.left < right
                 }))
     }
-    pub(crate) fn tile_blocks_standing(&self, x: i32, y: i32) -> bool {
+    pub(crate) fn tile_blocks_posture(&self, x: i32, y: i32, crouched: bool) -> bool {
+        let height = if crouched { 6 } else { 11 };
         let (Some(left), Some(top), Some(right)) =
-            (x.checked_sub(4), y.checked_sub(11), x.checked_add(4))
+            (x.checked_sub(4), y.checked_sub(height), x.checked_add(4))
         else {
             return false;
         };

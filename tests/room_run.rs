@@ -1439,3 +1439,53 @@ fn dash_refill_requires_strict_overlap_at_all_edges() {
         );
     }
 }
+
+#[test]
+fn grounded_down_diagonal_dash_uses_a_short_horizontal_slide() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.children.push(Node {
+        name: "solids",
+        attributes: vec![(
+            "innerText",
+            Value::Text(format!("{}{}", "\n".repeat(14), "1".repeat(48)).into()),
+        )],
+        children: vec![],
+    });
+    let down = GripInput {
+        held: false,
+        motion: ClimbMotion::Down,
+    };
+    let idle = RoomInput::from_code(b'0').unwrap();
+    for (preduck, code, sign) in [(false, b'2', 1.0), (true, b'2', 1.0), (true, b'4', -1.0)] {
+        let start = -12;
+        let mut r = RoomRun::load(&m, "lvl_test", checkpoint(start, 120)).unwrap();
+        r.enable_ordinary_dash();
+        if preduck {
+            for _ in 0..4 {
+                r.step_with_dash(idle, down, false).unwrap();
+                assert_eq!(r.collider_height(), 6);
+            }
+        }
+        let travel = RoomInput::from_code(code).unwrap();
+        for age in 0..=14 {
+            r.step_with_dash(travel, down, age == 0).unwrap();
+            assert_eq!(r.collider_height(), 6);
+            assert_eq!(r.actor.vertical.axis.position(), 120);
+            assert_eq!(r.actor.vertical.speed, 0.0);
+            let expected: f32 = match age {
+                0..=3 => 0.0,
+                4..=13 => 203.64676,
+                _ => 160.0,
+            };
+            assert_eq!(r.actor.horizontal_speed, sign * expected);
+        }
+        r.step_with_dash(travel, down, true).unwrap();
+        assert_eq!(
+            r.actor.horizontal_speed, 0.0,
+            "grounded exit restored its charge"
+        );
+    }
+}

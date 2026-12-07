@@ -68,6 +68,8 @@ pub struct OrdinaryDash {
     age: u8,
     facing: Direction,
     aim: [f32; 2],
+    grounded_duck: bool,
+    ground_slide: bool,
 }
 
 impl OrdinaryDash {
@@ -79,7 +81,20 @@ impl OrdinaryDash {
             age: 0,
             facing,
             aim: [0.0; 2],
+            grounded_duck: false,
+            ground_slide: false,
         }
+    }
+
+    pub(crate) fn start_grounded_duck(actor: &mut NormalLocomotion, facing: Direction) -> Self {
+        Self {
+            grounded_duck: true,
+            ..Self::start(actor, facing)
+        }
+    }
+
+    pub(crate) fn uses_grounded_duck(self) -> bool {
+        self.grounded_duck
     }
 
     pub(crate) fn freezes_world_next(&self) -> bool {
@@ -140,10 +155,20 @@ impl OrdinaryDash {
             4..=14 => {
                 if next.age == 4 {
                     next.aim = aim.unit(next.facing);
+                    if next.grounded_duck && next.aim[0] != 0.0 && next.aim[1] > 0.0 {
+                        next.aim = [next.aim[0].signum(), 0.0];
+                        next.ground_slide = true;
+                    }
                 }
                 let exit = next.age == 14;
                 let [x, y] = next.aim;
-                let speed = if exit { 160.0 } else { 240.0 };
+                let speed = if exit {
+                    160.0
+                } else if next.ground_slide {
+                    (240.0 * std::f32::consts::FRAC_1_SQRT_2) * 1.2
+                } else {
+                    240.0
+                };
                 candidate.horizontal_speed = x * speed;
                 candidate.vertical.speed = if exit && y < 0.0 {
                     y * speed * 0.75
