@@ -411,3 +411,11 @@ velocity, and displayed room over 285 fixed updates through the drop and
 landing. The preview loads the destination for movement on the seam
 update; the original publishes its destination room label on the next
 update. This does not compare the camera or transition artwork.
+
+Before the mirror unlock, dream blocks with a path node are also solid at
+their authored origin. They do not start their path while dormant. In the
+direct unlock probe, traversal still applies only to blocks without a path;
+moving-block traversal and carrying are separate work. The original Linux
+preview kept the first path block in the long Old Site corridor stationary
+for 180 standing updates, and Rust matched a further 42 dash/contact and
+fall updates up to the original's spike death.
