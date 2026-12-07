@@ -657,6 +657,7 @@ fn upward_handoff_requires_preview_mode_and_locks_input_during_crossing() {
     });
     let mut actor = checkpoint(-16, 12);
     actor.vertical.speed = -120.0;
+    actor.horizontal = PixelAxis::from_snapshot(-16, 0.25).unwrap();
     let neutral = RoomInput::from_code(b'0').unwrap();
     let mut legacy = RoomRun::load(&m, "lvl_test", actor).unwrap();
     assert_eq!(legacy.step(neutral).unwrap().side_exit, None);
@@ -670,6 +671,7 @@ fn upward_handoff_requires_preview_mode_and_locks_input_during_crossing() {
     let mut above = origin.enter_side_room(&m, SideExit::Up).unwrap();
     assert_eq!(above.name, "lvl_above");
     assert_eq!(above.actor.horizontal_speed, 0.0);
+    assert_eq!(above.actor.horizontal.remainder(), 0.25);
     assert_eq!(above.actor.vertical.speed, -105.0);
     let held = RoomInput {
         direction: Direction::Right,
@@ -682,6 +684,7 @@ fn upward_handoff_requires_preview_mode_and_locks_input_during_crossing() {
         assert_eq!(row.side_exit, None);
         assert!(!row.motion.jumped && !row.left_bounds);
         assert_eq!(above.actor.horizontal.position(), -16);
+        assert_eq!(above.actor.horizontal.remainder(), 0.0);
     }
     assert_eq!(above.actor.vertical.axis.position(), 3);
     above
