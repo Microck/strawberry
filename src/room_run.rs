@@ -15,7 +15,7 @@ use crate::{
     map::{Map, Node, Value},
     movement::{linux_140_horizontal_speed, Direction, PixelAxis, RunContext},
     refill::DashRefill,
-    room_collision::{coord, BridgeSimulation, DashBlock, RoomCollision, SolidRect},
+    room_collision::{coord, BridgeSimulation, DashBlock, DreamRect, RoomCollision, SolidRect},
     spikes::SpikeField,
     spring::FloorSpring,
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
@@ -929,7 +929,7 @@ impl RoomRun {
         Ok(())
     }
 
-    /// Before dream dash is unlocked, stationary authored dream blocks are solid.
+    /// Before dream dash is unlocked, authored dream blocks are solid at their origins.
     pub fn enable_dormant_dream_blocks(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
         const BAD: TerrainError = TerrainError("invalid dormant dream block geometry");
         if self.collision.dormant_dreams.is_some() {
@@ -941,7 +941,7 @@ impl RoomRun {
             .iter()
             .filter(|n| n.name == "entities")
             .flat_map(|n| &n.children)
-            .filter(|n| n.name == "dreamBlock" && !n.children.iter().any(|n| n.name == "node"))
+            .filter(|n| n.name == "dreamBlock")
             .map(|n| {
                 let left = coord(n, "x").ok_or(BAD)?;
                 let top = coord(n, "y").ok_or(BAD)?;
@@ -952,11 +952,14 @@ impl RoomRun {
                 };
                 let right = left.checked_add(extent("width")?).ok_or(BAD)?;
                 let bottom = top.checked_add(extent("height")?).ok_or(BAD)?;
-                Ok(SolidRect {
-                    left,
-                    top,
-                    right,
-                    bottom,
+                Ok(DreamRect {
+                    body: SolidRect {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                    has_path: n.children.iter().any(|n| n.name == "node"),
                 })
             })
             .collect::<Result<Vec<_>, TerrainError>>()?;
@@ -988,7 +991,8 @@ impl RoomRun {
             .dormant_dreams
             .iter()
             .flatten()
-            .map(move |r| {
+            .map(move |d| {
+                let r = d.body;
                 [
                     x + i64::from(r.left),
                     y + i64::from(r.top),
@@ -2128,8 +2132,8 @@ impl RoomRun {
             };
             let x = actor.horizontal.position();
             let y = actor.vertical.axis.position();
-            let inside = local(x, y)
-                .is_some_and(|(x, y)| collision.dormant_dream_blocks_posture(x, y, false));
+            let inside =
+                local(x, y).is_some_and(|(x, y)| collision.stationary_dream_posture(x, y, false));
             if inside {
                 control.dream_flight = Some(time);
             } else {
@@ -2372,7 +2376,7 @@ impl RoomRun {
                         && x.checked_sub(bounds.left)
                             .zip(y.checked_sub(bounds.top))
                             .is_some_and(|(x, y)| {
-                                collision.dormant_dream_blocks_posture(x, y, false)
+                                collision.stationary_dream_posture(x, y, false)
                                     && !collision.non_dream_posture(x, y, false)
                             })
                     {

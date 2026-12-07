@@ -2220,7 +2220,7 @@ fn old_site_wake_locks_input_before_releasing_ordinary_movement() {
 }
 
 #[test]
-fn dormant_stationary_dream_blocks_are_solid_before_unlock() {
+fn dormant_dream_blocks_are_solid_at_authored_origins() {
     use strawberry_parity::room_run::GripInput;
 
     let mut m = map();
@@ -2241,10 +2241,10 @@ fn dormant_stationary_dream_blocks_are_solid_before_unlock() {
         children: vec![
             block(16, vec![]),
             block(
-                0,
+                24,
                 vec![Node {
                     name: "node",
-                    attributes: vec![],
+                    attributes: vec![("x", Value::Byte(8)), ("y", Value::Byte(0))],
                     children: vec![],
                 }],
             ),
@@ -2255,7 +2255,7 @@ fn dormant_stationary_dream_blocks_are_solid_before_unlock() {
     room.enable_dormant_dream_blocks(&m).unwrap();
     assert_eq!(
         room.dormant_dream_rectangles().collect::<Vec<_>>(),
-        vec![[-16, 12, -8, 24]]
+        vec![[-16, 12, -8, 24], [-8, 12, 0, 24]]
     );
     let right = RoomInput::from_code(b'2').unwrap();
     let grip = GripInput::default();

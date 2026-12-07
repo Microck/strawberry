@@ -102,6 +102,12 @@ struct BridgeLayout {
     end: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DreamRect {
+    pub body: SolidRect,
+    pub has_path: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct RoomCollision {
     pub terrain: RoomTerrain,
@@ -111,7 +117,7 @@ pub struct RoomCollision {
     pub(crate) falling_solids: Vec<Option<SolidRect>>,
     pub(crate) crumbles: Option<Vec<CrumbleBlock>>,
     pub(crate) dash_blocks: Option<Vec<DashBlock>>,
-    pub(crate) dormant_dreams: Option<Vec<SolidRect>>,
+    pub(crate) dormant_dreams: Option<Vec<DreamRect>>,
 }
 
 pub(crate) struct BridgeSimulation(Vec<PlankClock>);
@@ -361,6 +367,20 @@ impl RoomCollision {
     }
 
     pub(crate) fn dormant_dream_blocks_posture(&self, x: i32, y: i32, crouched: bool) -> bool {
+        self.dream_posture(x, y, crouched, |_| true)
+    }
+
+    pub(crate) fn stationary_dream_posture(&self, x: i32, y: i32, crouched: bool) -> bool {
+        self.dream_posture(x, y, crouched, |d| !d.has_path)
+    }
+
+    fn dream_posture(
+        &self,
+        x: i32,
+        y: i32,
+        crouched: bool,
+        eligible: impl Fn(&DreamRect) -> bool,
+    ) -> bool {
         let height = if crouched { 6 } else { 11 };
         let (Some(left), Some(top), Some(right)) =
             (x.checked_sub(4), y.checked_sub(height), x.checked_add(4))
@@ -370,7 +390,7 @@ impl RoomCollision {
         self.dormant_dreams
             .iter()
             .flatten()
-            .any(|r| r.overlaps(left, top, right, y))
+            .any(|d| eligible(d) && d.body.overlaps(left, top, right, y))
     }
 
     pub(crate) fn non_dream_posture(&self, x: i32, y: i32, crouched: bool) -> bool {
@@ -382,6 +402,7 @@ impl RoomCollision {
         };
         self.non_dream_solid_at(left, top, right, y)
             || self.dash_block_at(left, top, right, y).is_some()
+            || self.dream_posture(x, y, crouched, |d| d.has_path)
     }
 
     fn other_solid_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
@@ -390,7 +411,7 @@ impl RoomCollision {
                 .dormant_dreams
                 .iter()
                 .flatten()
-                .any(|r| r.overlaps(left, top, right, bottom))
+                .any(|r| r.body.overlaps(left, top, right, bottom))
     }
 
     fn non_dream_solid_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
