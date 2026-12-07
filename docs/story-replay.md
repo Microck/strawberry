@@ -42,6 +42,8 @@ advances the two pages, with the original movement cue between them.
 A native Linux CelesteTAS recording matched 1,161 position and velocity
 updates through the approach, the two cue walks, and the rest before the
 second page when the first cue was supplied at its measured frame. This
-comparison does not measure text reveal timing. The preview does not yet
-reproduce the campfire and bird presentation, chapter results screen, or save
-progress. Reaching the end of the dialogue does not mark the chapter complete.
+comparison does not measure text reveal timing. The preview also draws the
+locally supplied campfire, Madeline’s rest poses, and the bird; 334 compared
+bird positions match the original within 0.001 pixel. The camera, chapter
+results screen, music and save progression remain outside this check.
+Reaching the end of the dialogue does not mark the chapter complete.
