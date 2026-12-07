@@ -169,6 +169,32 @@ pub enum LifecycleEvent {
     ControlsReady,
 }
 
+/// The supported lead-in to Forsaken City's campfire dialogue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CityCampfirePhase {
+    Exploring,
+    Approach,
+    Dialogue,
+}
+
+#[derive(Clone, Copy)]
+enum CityEndBeat {
+    Exploring,
+    Pending,
+    Pause(u8),
+    Walk(ScriptedWalk),
+    Settle(u8),
+    Turn(u8),
+    Dialogue,
+}
+
+#[derive(Clone, Copy)]
+struct CityEnding {
+    trigger: SolidRect,
+    destination: i32,
+    beat: CityEndBeat,
+}
+
 #[derive(Clone, Copy)]
 enum Recovery {
     Active,
@@ -273,6 +299,7 @@ pub struct RoomRun {
     story_walk: Option<ScriptedWalk>,
     story_next_move: u8,
     story_completed: bool,
+    city_ending: Option<CityEnding>,
     neighbors: Vec<(String, Bounds)>,
     ended: bool,
 }
@@ -432,6 +459,7 @@ impl RoomRun {
             story_walk: None,
             story_next_move: 0,
             story_completed: false,
+            city_ending: None,
             neighbors,
             ended: false,
         })
@@ -1013,6 +1041,193 @@ impl RoomRun {
         })
     }
 
+    /// Read the authored campfire trigger and bonfire position in the City end room.
+    pub fn enable_city_ending(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid City campfire geometry");
+        if self.name != "lvl_end" || self.ordinary_dash.is_none() {
+            return Ok(());
+        }
+        let Some(room) = map
+            .root
+            .children
+            .iter()
+            .filter(|n| n.name == "levels")
+            .flat_map(|n| &n.children)
+            .find(|n| room_name(n) == Ok(&self.name))
+        else {
+            return Ok(());
+        };
+        let mut triggers = room
+            .children
+            .iter()
+            .filter(|n| n.name == "triggers")
+            .flat_map(|n| &n.children)
+            .filter(|n| {
+                n.name == "eventTrigger"
+                    && n.attributes.iter().any(|(key, value)| {
+                        *key == "event" && matches!(value, Value::Text(tag) if tag == "end_city")
+                    })
+            });
+        let Some(trigger) = triggers.next() else {
+            return Ok(());
+        };
+        let mut fires = room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|n| &n.children)
+            .filter(|n| n.name == "bonfire");
+        let fire = fires.next().ok_or(BAD)?;
+        if triggers.next().is_some() || fires.next().is_some() {
+            return Err(BAD);
+        }
+        let left = self
+            .bounds
+            .left
+            .checked_add(coord(trigger, "x").ok_or(BAD)?)
+            .ok_or(BAD)?;
+        let top = self
+            .bounds
+            .top
+            .checked_add(coord(trigger, "y").ok_or(BAD)?)
+            .ok_or(BAD)?;
+        let size = |key| coord(trigger, key).filter(|&v| v > 0).ok_or(BAD);
+        let right = left.checked_add(size("width")?).ok_or(BAD)?;
+        let bottom = top.checked_add(size("height")?).ok_or(BAD)?;
+        let destination = self
+            .bounds
+            .left
+            .checked_add(coord(fire, "x").ok_or(BAD)?)
+            .and_then(|x| x.checked_add(40))
+            .ok_or(BAD)?;
+        if self.bounds.left > left
+            || self.bounds.right < right
+            || self.bounds.top > top
+            || self.bounds.bottom < bottom
+            || !(self.bounds.left..self.bounds.right).contains(&destination)
+        {
+            return Err(BAD);
+        }
+        self.city_ending = Some(CityEnding {
+            trigger: SolidRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            destination,
+            beat: CityEndBeat::Exploring,
+        });
+        Ok(())
+    }
+
+    pub fn city_campfire_phase(&self) -> CityCampfirePhase {
+        match self.city_ending.map(|e| e.beat) {
+            None | Some(CityEndBeat::Exploring | CityEndBeat::Pending) => {
+                CityCampfirePhase::Exploring
+            }
+            Some(CityEndBeat::Dialogue) => CityCampfirePhase::Dialogue,
+            _ => CityCampfirePhase::Approach,
+        }
+    }
+
+    pub fn city_campfire_facing(&self) -> Option<Direction> {
+        (self.city_campfire_phase() != CityCampfirePhase::Exploring).then_some(
+            if self.grip.facing < 0 {
+                Direction::Left
+            } else {
+                Direction::Right
+            },
+        )
+    }
+
+    fn sample_city_ending(&mut self) {
+        let height = self.collider_height();
+        let Some(ending) = &mut self.city_ending else {
+            return;
+        };
+        let x = self.actor.horizontal.position();
+        let y = self.actor.vertical.axis.position();
+        if matches!(ending.beat, CityEndBeat::Pending) {
+            ending.beat = CityEndBeat::Pause(31);
+            self.grip.crouched = false;
+            return;
+        }
+        if matches!(ending.beat, CityEndBeat::Exploring)
+            && x.checked_sub(4)
+                .zip(x.checked_add(4))
+                .zip(y.checked_sub(height))
+                .is_some_and(|((l, r), t)| ending.trigger.overlaps(l, t, r, y))
+        {
+            ending.beat = CityEndBeat::Pending;
+        }
+    }
+
+    fn step_city_ending(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let mut ending = self.city_ending?;
+        let (x, y) = (
+            self.actor.horizontal.position(),
+            self.actor.vertical.axis.position(),
+        );
+        let block = |probe, x: i32, y: i32| {
+            x.checked_sub(self.bounds.left)
+                .zip(y.checked_sub(self.bounds.top))
+                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+        };
+        let grounded = self
+            .actor
+            .vertical
+            .is_grounded(|y| block(CollisionProbe::Ground, x, y))?;
+        let mut actor = self.actor;
+        let walking = matches!(ending.beat, CityEndBeat::Walk(_));
+        story::settle(&mut actor, grounded, walking, REFERENCE_DT);
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, block)?;
+        let start_walk = |actor: &mut NormalLocomotion| {
+            let walk = ScriptedWalk::new(
+                WalkTarget::Near(ending.destination),
+                actor.horizontal.position(),
+            );
+            walk.drive(actor, REFERENCE_DT, |at| {
+                block(CollisionProbe::Horizontal, at, y)
+            });
+            CityEndBeat::Walk(walk)
+        };
+        ending.beat = match ending.beat {
+            CityEndBeat::Pause(0) => start_walk(&mut actor),
+            CityEndBeat::Pause(ticks) => CityEndBeat::Pause(ticks - 1),
+            CityEndBeat::Walk(walk) => {
+                if walk.drive(&mut actor, REFERENCE_DT, |at| {
+                    block(CollisionProbe::Horizontal, at, y)
+                }) {
+                    CityEndBeat::Walk(walk)
+                } else {
+                    CityEndBeat::Settle(90)
+                }
+            }
+            CityEndBeat::Settle(0) => {
+                self.grip.facing = -1;
+                CityEndBeat::Turn(30)
+            }
+            CityEndBeat::Settle(ticks) => CityEndBeat::Settle(ticks - 1),
+            CityEndBeat::Turn(0) => CityEndBeat::Dialogue,
+            CityEndBeat::Turn(ticks) => CityEndBeat::Turn(ticks - 1),
+            state => state,
+        };
+        self.previous_jump_held = input.jump_held;
+        self.actor = actor;
+        self.city_ending = Some(ending);
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
     /// Confirm during a pit death in the ordinary-room preview.
     pub fn confirm_pit_respawn(&mut self) {
         if self.is_fall_respawn() {
@@ -1176,6 +1391,12 @@ impl RoomRun {
                 LifecycleEvent::Active
             }
             Recovery::Active => {
+                if self.city_campfire_phase() != CityCampfirePhase::Exploring {
+                    let row = self
+                        .step_city_ending(input)
+                        .ok_or(TerrainError("invalid City ending motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
                 let handing_off = self.up_handoff.is_some() || self.horizontal_handoff.is_some();
                 let dash_frozen = self
                     .ordinary_dash
@@ -1239,6 +1460,9 @@ impl RoomRun {
                         self.advance_dash_refills();
                     }
                 }
+                if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
+                    self.sample_city_ending();
+                }
                 return Ok((row, LifecycleEvent::Active));
             }
             Recovery::Absent {
@@ -1273,6 +1497,9 @@ impl RoomRun {
                 }
                 if self.falling_blocks.is_some() {
                     fresh.enable_falling_blocks(map)?;
+                }
+                if self.city_ending.is_some() {
+                    fresh.enable_city_ending(map)?;
                 }
                 fresh.restore_dash_blocks_from(self, map)?;
                 if self.dash_refills.is_some() {

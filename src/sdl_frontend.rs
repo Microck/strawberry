@@ -825,6 +825,7 @@ pub fn play(
                     }
                 }
             } else if !ended {
+                let city_before = room.city_campfire_phase();
                 let (row, phase) = if room.has_ordinary_dash() {
                     if confirm {
                         room.confirm_respawn();
@@ -871,7 +872,7 @@ pub fn play(
                 player_visible = !matches!(phase, LifecycleEvent::Died | LifecycleEvent::Absent);
                 match phase {
                     LifecycleEvent::Active => animation.update(
-                        input.direction,
+                        room.city_campfire_facing().unwrap_or(input.direction),
                         row.motion.before_move_grounded && !row.motion.jumped,
                         room.actor.horizontal_speed,
                         room.actor.vertical.speed,
@@ -897,6 +898,18 @@ pub fn play(
                         SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr());
                     },
                     LifecycleEvent::Absent | LifecycleEvent::Recovering => {}
+                }
+                use strawberry_parity::room_run::CityCampfirePhase;
+                let city_after = room.city_campfire_phase();
+                if city_after != city_before {
+                    let status = match city_after {
+                        CityCampfirePhase::Exploring => title,
+                        CityCampfirePhase::Approach => c"Strawberry debug | Campfire approach",
+                        CityCampfirePhase::Dialogue => {
+                            c"Strawberry debug | Campfire dialogue not yet ported, R reset"
+                        }
+                    };
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                 }
                 ended = row.left_bounds || row.side_exit.is_some();
                 if let Some(side) = row.side_exit {

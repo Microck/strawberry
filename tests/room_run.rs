@@ -2042,3 +2042,73 @@ fn spike_reload_confirm_is_ignored_before_the_death_freeze_ends() {
         assert_eq!(spawn, Some(expected_spawn));
     }
 }
+
+#[test]
+fn city_ending_takes_control_only_after_authored_trigger_overlap() {
+    use strawberry_parity::room_run::{CityCampfirePhase, GripInput, LifecycleEvent};
+
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[0].1 = Value::Text("lvl_end".into());
+    level.children[0].children = vec![Node {
+        name: "bonfire",
+        attributes: vec![("x", Value::Short(144))],
+        children: vec![],
+    }];
+    level.children.push(Node {
+        name: "solids",
+        attributes: vec![(
+            "innerText",
+            Value::Text(format!("{}{}", "\n".repeat(14), "1".repeat(48)).into()),
+        )],
+        children: vec![],
+    });
+    level.children.push(Node {
+        name: "triggers",
+        attributes: vec![],
+        children: vec![Node {
+            name: "eventTrigger",
+            attributes: vec![
+                ("event", Value::Text("end_city".into())),
+                ("x", Value::Short(128)),
+                ("y", Value::Byte(88)),
+                ("width", Value::Byte(64)),
+                ("height", Value::Byte(24)),
+            ],
+            children: vec![],
+        }],
+    });
+    let grip = GripInput::default();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let jump_left = RoomInput::from_code(b'5').unwrap();
+    let mut room = RoomRun::load(&m, "lvl_end", checkpoint(20, 120)).unwrap();
+    room.enable_ordinary_dash();
+    room.enable_city_ending(&m).unwrap();
+    for _ in 0..8 {
+        room.step_with_dash_lifecycle(&m, right, grip, false)
+            .unwrap();
+        assert_eq!(room.city_campfire_phase(), CityCampfirePhase::Exploring);
+    }
+    room.step_with_dash_lifecycle(&m, right, grip, false)
+        .unwrap();
+    assert_eq!(room.city_campfire_phase(), CityCampfirePhase::Approach);
+    assert_eq!(room.actor.horizontal_speed, 90.0);
+    for _ in 0..202 {
+        let (row, event) = room
+            .step_with_dash_lifecycle(&m, jump_left, grip, true)
+            .unwrap();
+        assert_eq!(event, LifecycleEvent::Active);
+        assert!(!row.motion.jumped && !row.left_bounds);
+        assert_eq!(room.actor.vertical.axis.position(), 120);
+    }
+    assert_eq!(room.city_campfire_phase(), CityCampfirePhase::Approach);
+    room.step_with_dash_lifecycle(&m, jump_left, grip, true)
+        .unwrap();
+    assert_eq!(room.city_campfire_phase(), CityCampfirePhase::Dialogue);
+    assert_eq!(
+        room.city_campfire_facing(),
+        Some(strawberry_parity::movement::Direction::Left)
+    );
+    assert_eq!(room.actor.horizontal.position(), 86);
+    assert_eq!(room.actor.horizontal_speed, 0.0);
+}
