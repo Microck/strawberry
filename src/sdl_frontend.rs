@@ -621,6 +621,8 @@ impl<'a> StageFrames<'a> {
     }
 }
 
+use strawberry_parity::tileset::ResultsChapter;
+
 enum ResultLayer<'a> {
     Art {
         frame: FrameTexture<'a>,
@@ -631,33 +633,39 @@ enum ResultLayer<'a> {
     Heading([f32; 2]),
 }
 
-struct CityResults<'a> {
+struct ChapterResults<'a> {
     start: [f32; 2],
     center: [f32; 2],
+    offset: [f32; 2],
     layers: Vec<ResultLayer<'a>>,
 }
 
-impl<'a> CityResults<'a> {
+impl<'a> ChapterResults<'a> {
     const WIPE_TICKS: u16 = 108;
 
-    fn load(renderer: &'a Renderer, content: &Path) -> Result<Self, String> {
-        use strawberry_parity::tileset::{decode_city_results, CityResultLayer};
+    fn load(
+        renderer: &'a Renderer,
+        content: &Path,
+        chapter: ResultsChapter,
+    ) -> Result<Self, String> {
+        use strawberry_parity::tileset::{decode_chapter_results, ChapterResultLayer};
+        let key = chapter.asset_key();
         let graphics = content.join("Graphics");
         let text = crate::read_limit(
             &graphics.join("CompleteScreens.xml"),
             1024 * 1024,
             "chapter completion layout",
         )?;
-        let layout = decode_city_results(&text).map_err(|e| e.to_string())?;
+        let layout = decode_chapter_results(&text, chapter).map_err(|e| e.to_string())?;
         let atlas = graphics.join("Atlases");
-        let assets = GameplayAssets::open_named(&atlas, "ForsakenCity")?;
-        if assets.atlas.page_stems != ["ForsakenCity"] {
-            return Err("unsupported City results atlas layout".into());
+        let assets = GameplayAssets::open_named(&atlas, key)?;
+        if assets.atlas.page_stems != [key] {
+            return Err("unsupported chapter results atlas layout".into());
         }
         let mut layers = Vec::new();
         for layer in layout.layers {
             layers.push(match layer {
-                CityResultLayer::Art {
+                ChapterResultLayer::Art {
                     image,
                     position,
                     scroll,
@@ -667,11 +675,11 @@ impl<'a> CityResults<'a> {
                         .atlas
                         .sprites
                         .get(image)
-                        .ok_or_else(|| format!("missing City results sprite: {image}"))?;
+                        .ok_or_else(|| format!("missing chapter results sprite: {image}"))?;
                     let bytes = crate::read_limit(
-                        &atlas.join("ForsakenCity").join(format!("{image}.data")),
+                        &atlas.join(key).join(format!("{image}.data")),
                         16 * 1024 * 1024,
-                        "City results layer",
+                        "chapter results layer",
                     )?;
                     let texture = Texture::decode(&bytes).map_err(|e| e.to_string())?;
                     if sprite.rect.x != 0
@@ -679,7 +687,7 @@ impl<'a> CityResults<'a> {
                         || texture.width != u32::from(sprite.rect.width)
                         || texture.height != u32::from(sprite.rect.height)
                     {
-                        return Err("unsupported separately stored City results layer".into());
+                        return Err("unsupported separately stored chapter results layer".into());
                     }
                     ResultLayer::Art {
                         frame: renderer.upload(sprite, &texture.pixels)?,
@@ -688,12 +696,13 @@ impl<'a> CityResults<'a> {
                         scale,
                     }
                 }
-                CityResultLayer::Heading { scroll } => ResultLayer::Heading(scroll),
+                ChapterResultLayer::Heading { scroll } => ResultLayer::Heading(scroll),
             });
         }
         Ok(Self {
             start: layout.start,
             center: layout.center,
+            offset: layout.offset,
             layers,
         })
     }
@@ -738,7 +747,11 @@ impl<'a> CityResults<'a> {
                 }
                 ResultLayer::Heading(factor) if age >= 42 => {
                     let drift = self.center[1] - scroll[1];
-                    dialogue.draw_results_heading(960.0, 120.0 + drift * factor[1], age - 42)?;
+                    dialogue.draw_results_heading(
+                        960.0 + self.offset[0],
+                        120.0 + self.offset[1] + drift * factor[1],
+                        age - 42,
+                    )?;
                 }
                 ResultLayer::Heading(_) => {}
             }
@@ -748,8 +761,8 @@ impl<'a> CityResults<'a> {
 }
 
 fn city_spotlight_radius(age: u16) -> f32 {
-    let open =
-        1.0 - f32::from(age.min(CityResults::WIPE_TICKS)) / f32::from(CityResults::WIPE_TICKS);
+    let open = 1.0
+        - f32::from(age.min(ChapterResults::WIPE_TICKS)) / f32::from(ChapterResults::WIPE_TICKS);
     if open >= 0.8 {
         48.0 + (open - 0.8) * (320.0 - 48.0) / 0.2
     } else if open >= 0.2 {
@@ -1314,6 +1327,8 @@ pub fn play(
     let mut phone_dialogues: [Option<DialogueScene<'_>>; 2] = [None, None];
     let mut city_results_age: Option<u16> = None;
     let mut city_results_art = None;
+    let mut resort_results_age: Option<u16> = None;
+    let mut resort_results_art = None;
     let mut scene = dialogue
         .as_ref()
         .map(|assets| DialogueScene::new(assets, dialogue_kind));
@@ -1418,6 +1433,7 @@ pub fn play(
                             dash_active = false;
                             coda = BridgeCoda::default();
                             city_results_age = None;
+                            resort_results_age = None;
                             shake = ShakeRng::default();
                             scene = dialogue
                                 .as_ref()
@@ -2030,12 +2046,49 @@ pub fn play(
             {
                 city_results_age = Some(city_results_age.map_or(0, |age| age.saturating_add(1)));
             }
-            if let Some(age) = city_results_age.filter(|&age| age >= CityResults::WIPE_TICKS) {
+            if room.resort_ending_at_preview_boundary() {
+                resort_results_age =
+                    Some(resort_results_age.map_or(0, |age| age.saturating_add(1)));
+            }
+            if let Some(age) = resort_results_age {
+                if resort_results_art.is_none() {
+                    let Some(SceneContent::Resort(content)) = story_content.as_ref() else {
+                        return Err("missing Resort results content".into());
+                    };
+                    resort_results_art = Some(ChapterResults::load(
+                        &renderer,
+                        content,
+                        ResultsChapter::Resort,
+                    )?);
+                }
+                if age == 0 {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Celestial Resort results illustration preview"
+                                .as_ptr(),
+                        );
+                    }
+                }
+                let art = resort_results_art
+                    .as_ref()
+                    .ok_or("missing Resort results art")?;
+                let heading = ending_assets[1]
+                    .get()
+                    .ok_or("missing Resort results heading")?;
+                art.draw(&renderer, heading, age)?;
+            } else if let Some(age) =
+                city_results_age.filter(|&age| age >= ChapterResults::WIPE_TICKS)
+            {
                 if city_results_art.is_none() {
                     let content = story_path.ok_or("missing City results content")?;
-                    city_results_art = Some(CityResults::load(&renderer, content)?);
+                    city_results_art = Some(ChapterResults::load(
+                        &renderer,
+                        content,
+                        ResultsChapter::City,
+                    )?);
                 }
-                if age == CityResults::WIPE_TICKS {
+                if age == ChapterResults::WIPE_TICKS {
                     unsafe {
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
@@ -2053,7 +2106,7 @@ pub fn play(
                     }
                 }
                 if let (Some(art), Some(dialogue)) = (&city_results_art, &dialogue) {
-                    art.draw(&renderer, dialogue, age - CityResults::WIPE_TICKS)?;
+                    art.draw(&renderer, dialogue, age - ChapterResults::WIPE_TICKS)?;
                 }
             } else {
                 renderer.draw(

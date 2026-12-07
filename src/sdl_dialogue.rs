@@ -345,10 +345,10 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::Prologue => (2, Some("CH0_END")),
             DialogueKind::Campfire => (1, Some("AREACOMPLETE_NORMAL")),
             DialogueKind::Badeline | DialogueKind::ResortRooftop => (4, None),
-            DialogueKind::DreamPhone
-            | DialogueKind::Lobby
-            | DialogueKind::ResortEnding
-            | DialogueKind::ResortFarewell => (1, None),
+            DialogueKind::DreamPhone | DialogueKind::Lobby | DialogueKind::ResortEnding => {
+                (1, None)
+            }
+            DialogueKind::ResortFarewell => (1, Some("AREACOMPLETE_NORMAL")),
             DialogueKind::AwakePhone | DialogueKind::ResortHallway(_) => (0, None),
             DialogueKind::HugeMess(0) => (3, None),
             DialogueKind::HugeMess(_) => (0, None),
