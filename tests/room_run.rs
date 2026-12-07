@@ -1925,3 +1925,84 @@ fn fresh_airborne_jump_exits_a_horizontal_dash_at_a_tile_wall() {
         assert!((run.actor.horizontal_speed + 119.166_65 * side as f32).abs() < 0.000_1);
     }
 }
+
+#[test]
+fn falling_block_carries_a_top_rider_and_stops_on_tile_floor() {
+    use strawberry_parity::room_run::{GripInput, LifecycleEvent};
+
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.children[0].children = vec![
+        Node {
+            name: "fallingBlock",
+            attributes: vec![
+                ("x", Value::Byte(48)),
+                ("y", Value::Byte(40)),
+                ("width", Value::Byte(32)),
+                ("height", Value::Byte(16)),
+            ],
+            children: vec![],
+        },
+        Node {
+            name: "player",
+            attributes: vec![("x", Value::Byte(56)), ("y", Value::Byte(40))],
+            children: vec![],
+        },
+        Node {
+            name: "spikesDown",
+            attributes: vec![
+                ("x", Value::Byte(48)),
+                ("y", Value::Byte(56)),
+                ("width", Value::Byte(32)),
+            ],
+            children: vec![],
+        },
+        Node {
+            name: "spikesDown",
+            attributes: vec![("x", Value::Byte(100)), ("y", Value::Byte(56))],
+            children: vec![],
+        },
+    ];
+    level.children.push(Node {
+        name: "solids",
+        attributes: vec![(
+            "innerText",
+            Value::Text(format!("{}{}", "\n".repeat(14), "1".repeat(48)).into()),
+        )],
+        children: vec![],
+    });
+
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-40, 48)).unwrap();
+    run.enable_ordinary_dash();
+    run.enable_spike_respawn(&m).unwrap();
+    run.enable_falling_blocks(&m).unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let grip = GripInput::default();
+    assert_eq!(
+        run.falling_rectangles().next(),
+        Some(([-48, 48, -16, 64], false))
+    );
+    for tick in 0..110 {
+        let (_, ev) = run.step_with_dash_lifecycle(&m, idle, grip, false).unwrap();
+        assert_eq!(ev, LifecycleEvent::Active);
+        let (body, warning) = run.falling_rectangles().next().unwrap();
+        assert_eq!(i64::from(run.actor.vertical.axis.position()), body[1]);
+        assert_eq!(run.actor.vertical.speed, 0.0);
+        assert!(run
+            .spike_rectangles()
+            .any(|r| r == [-48, body[3], -16, body[3] + 3]));
+        assert!(run.spike_rectangles().any(|r| r == [4, 64, 12, 67]));
+        if tick == 0 || tick == 36 {
+            assert!(warning);
+            assert_eq!(body[1], 48);
+        }
+        if tick == 39 {
+            assert!(!warning);
+            assert_eq!(body[1], 49);
+        }
+    }
+    assert_eq!(
+        run.falling_rectangles().next(),
+        Some(([-48, 104, -16, 120], false))
+    );
+}

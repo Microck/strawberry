@@ -492,6 +492,16 @@ impl Renderer {
             .map(|r| (r, (244, 98, 91)))
             .chain(room.spring_rectangles().map(|r| (r, (90, 225, 133))))
             .chain(room.zip_rectangles().map(|r| (r, (227, 164, 95))))
+            .chain(room.falling_rectangles().map(|(r, warning)| {
+                (
+                    r,
+                    if warning {
+                        (239, 191, 142)
+                    } else {
+                        (164, 113, 92)
+                    },
+                )
+            }))
             .chain(room.dash_refill_markers().map(|r| (r, (98, 228, 213))))
             .chain(room.dash_block_rectangles().map(|r| (r, (188, 144, 110))))
             .chain(room.crumble_rectangles().map(|(r, warning)| {
