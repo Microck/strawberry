@@ -105,8 +105,16 @@ impl OrdinaryDash {
         (3..=12).contains(&self.age)
     }
 
+    pub(crate) fn can_enter_dream_on_contact(&self) -> bool {
+        (3..=13).contains(&self.age)
+    }
+
     pub(crate) fn resolved_aim(&self) -> [f32; 2] {
         self.aim
+    }
+
+    pub(crate) fn aims_straight_down(&self) -> bool {
+        self.aim == [0.0, 1.0]
     }
 
     pub(crate) fn horizontal_side(&self) -> Option<i32> {

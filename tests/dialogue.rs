@@ -207,3 +207,48 @@ fn reveal_batches_short_glyphs_and_waits_until_the_update_after_expiry() {
     assert_eq!(reveal.advance(0.0166667), frames[6]);
     assert!(RevealClock::new(&[RevealPart::Pause(f32::NAN)]).is_err());
 }
+
+#[test]
+fn authored_line_continuations_keep_the_portrait_and_use_new_pages() {
+    use strawberry_parity::dialogue::{plan_portrait_dialogue, PortraitStep};
+    let doc = b"INTRO=\n {anchor top}\n [BADELINE left normal]\n First.\n Second{n}still second.\n {trigger 0 Turn}\n [MADELINE right sad]\n Third.\n";
+    let p = plan_portrait_dialogue(doc, "INTRO").unwrap();
+    assert_eq!(p.opening_markup, ["anchor top"]);
+    assert_eq!(p.steps.len(), 4);
+    assert!(matches!(
+        p.steps[0],
+        PortraitStep::Page {
+            portrait: "BADELINE left normal",
+            ..
+        }
+    ));
+    assert!(matches!(
+        p.steps[1],
+        PortraitStep::Page {
+            portrait: "BADELINE left normal",
+            ..
+        }
+    ));
+    assert!(matches!(p.steps[2], PortraitStep::Cue { id: 0, .. }));
+    assert!(matches!(
+        p.steps[3],
+        PortraitStep::Page {
+            portrait: "MADELINE right sad",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn formatted_continuation_can_start_a_new_page() {
+    let doc = b"INTRO=\n [OSHIRO right worried]\n {~}First.{/~}\n {~}Second.{/~}\n";
+    let plan = plan_portrait_dialogue(doc, "INTRO").unwrap();
+    assert_eq!(plan.steps.len(), 2);
+    for step in &plan.steps {
+        let PortraitStep::Page { portrait, tokens } = step else {
+            panic!("expected an authored portrait page")
+        };
+        assert_eq!(*portrait, "OSHIRO right worried");
+        assert!(compile_reveal_page(doc, tokens).is_ok());
+    }
+}

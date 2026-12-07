@@ -15,7 +15,7 @@ use strawberry_parity::{
     room_run::{RoomRun, REFERENCE_DT},
 };
 
-use super::{FrameTexture, GameplayAssets, Rect, Renderer, WIDTH};
+use super::{FrameTexture, GameplayAssets, Rect, Renderer, HEIGHT, WIDTH};
 
 // The local GUI uses a 1920 × 1080 layout; the debug viewport is 320 × 180.
 const HUD_SCALE: f32 = 6.0;
@@ -42,13 +42,31 @@ struct Glyph {
 enum Speaker {
     Madeline,
     Granny,
+    Oshiro,
+    Badeline,
+    MadelinePhone,
+    ExPhone,
+    MomPhone,
 }
 
 impl Speaker {
     fn directory(self) -> &'static str {
         match self {
-            Self::Madeline => "madeline",
+            Self::Madeline | Self::MadelinePhone => "madeline",
             Self::Granny => "granny",
+            Self::Oshiro => "oshiro",
+            Self::Badeline => "badeline",
+            Self::ExPhone | Self::MomPhone => "default",
+        }
+    }
+
+    fn portraits(self) -> &'static str {
+        match self {
+            Self::Badeline => "ghost",
+            Self::MadelinePhone => "madelineph",
+            Self::ExPhone => "exph",
+            Self::MomPhone => "momph",
+            _ => self.directory(),
         }
     }
 }
@@ -59,12 +77,17 @@ enum Side {
     Right,
 }
 
-fn portrait_tag(tag: &str) -> Result<(Speaker, Side, &str), String> {
-    let bad = "unsupported prologue portrait tag";
+fn portrait_tag(tag: &str) -> Result<(Speaker, Side, &str, bool), String> {
+    let bad = "unsupported dialogue portrait tag";
     let mut fields = tag.split_ascii_whitespace();
     let speaker = match fields.next() {
         Some("MADELINE") => Speaker::Madeline,
         Some("GRANNY") => Speaker::Granny,
+        Some("OSHIRO") => Speaker::Oshiro,
+        Some("BADELINE") => Speaker::Badeline,
+        Some("MADELINE_PHONE") => Speaker::MadelinePhone,
+        Some("EX_PHONE") => Speaker::ExPhone,
+        Some("MOM_PHONE") => Speaker::MomPhone,
         _ => return Err(bad.into()),
     };
     let side = match fields.next() {
@@ -76,15 +99,18 @@ fn portrait_tag(tag: &str) -> Result<(Speaker, Side, &str), String> {
         .next()
         .filter(|v| !v.is_empty() && v.len() <= 24 && v.bytes().all(|c| c.is_ascii_alphanumeric()))
         .ok_or(bad)?;
-    if fields.next().is_some() {
-        return Err(bad.into());
-    }
-    Ok((speaker, side, expression))
+    let flip = match fields.next() {
+        None => false,
+        Some("flip") if fields.next().is_none() => true,
+        _ => return Err(bad.into()),
+    };
+    Ok((speaker, side, expression, flip))
 }
 
 struct Page {
     speaker: Speaker,
     side: Side,
+    flip: bool,
     portrait: String,
     parts: Vec<RevealPart>,
     glyphs: Vec<Glyph>,
@@ -102,12 +128,20 @@ pub(super) struct DialogueAssets<'a> {
     portraits: BTreeMap<String, FrameTexture<'a>>,
     end_card: Vec<Glyph>,
     steps: Vec<Step>,
+    align_bottom: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DialogueKind {
     Prologue,
     Campfire,
+    Badeline,
+    DreamPhone,
+    AwakePhone,
+    Lobby,
+    ResortHallway(u8),
+    HugeMess(u8),
+    ResortRooftop,
 }
 
 impl<'a> DialogueAssets<'a> {
@@ -160,13 +194,29 @@ impl<'a> DialogueAssets<'a> {
         let key = match kind {
             DialogueKind::Prologue => "CH0_GRANNY",
             DialogueKind::Campfire => "CH1_END",
+            DialogueKind::Badeline => "CH2_BADELINE_INTRO",
+            DialogueKind::DreamPhone => "CH2_DREAM_PHONECALL",
+            DialogueKind::AwakePhone => "CH2_END_PHONECALL",
+            DialogueKind::Lobby => "CH3_OSHIRO_FRONT_DESK",
+            DialogueKind::ResortHallway(0) => "CH3_OSHIRO_HALLWAY_A",
+            DialogueKind::ResortHallway(1) => "CH3_OSHIRO_HALLWAY_B",
+            DialogueKind::ResortHallway(_) => return Err("unsupported hallway scene".into()),
+            DialogueKind::HugeMess(0) => "CH3_OSHIRO_CLUTTER0",
+            DialogueKind::HugeMess(1) => "CH3_OSHIRO_CLUTTER1",
+            DialogueKind::HugeMess(2) => "CH3_OSHIRO_CLUTTER2",
+            DialogueKind::HugeMess(3) => "CH3_OSHIRO_CLUTTER_ENDING",
+            DialogueKind::HugeMess(_) => return Err("unsupported Huge Mess chapter state".into()),
+            DialogueKind::ResortRooftop => "CH3_OSHIRO_START_CHASE",
         };
         let plan = plan_portrait_dialogue(&text, key).map_err(|e| e.to_string())?;
-        let expected_anchor: &[&str] = if kind == DialogueKind::Prologue {
-            &["anchor top"]
-        } else {
-            &[]
-        };
+        let expected_anchor: &[&str] =
+            if matches!(kind, DialogueKind::Prologue | DialogueKind::Badeline) {
+                &["anchor top"]
+            } else if kind == DialogueKind::HugeMess(3) {
+                &["anchor bottom"]
+            } else {
+                &[]
+            };
         if plan.opening_markup != expected_anchor {
             return Err("unsupported dialogue anchor".into());
         }
@@ -190,16 +240,18 @@ impl<'a> DialogueAssets<'a> {
         for step in plan.steps {
             steps.push(match step {
                 PortraitStep::Page { portrait, tokens } => {
-                    let (speaker, side, expression) = portrait_tag(portrait)?;
+                    let (speaker, side, expression, flip) = portrait_tag(portrait)?;
                     let directory = speaker.directory();
-                    let portrait = format!("{directory}/{expression}00");
+                    let wide = speaker == Speaker::Badeline && expression == "serious";
+                    let frame = if wide { "13" } else { "00" };
+                    let portrait = format!("{}/{expression}{frame}", speaker.portraits());
                     if let Entry::Vacant(slot) = portraits.entry(portrait.clone()) {
                         slot.insert(upload_portrait(
                             renderer,
                             &portrait_atlas,
                             &portrait_dir,
                             &portrait,
-                            [160, 160],
+                            if wide { [640, 640] } else { [160, 160] },
                         )?);
                     }
                     if let Entry::Vacant(slot) = skins.entry(speaker) {
@@ -208,7 +260,11 @@ impl<'a> DialogueAssets<'a> {
                             &portrait_atlas,
                             &portrait_dir,
                             &format!("textbox/{directory}"),
-                            [1800, 400],
+                            if directory == "default" {
+                                [1688, 272]
+                            } else {
+                                [1800, 400]
+                            },
                         )?);
                     }
                     let parts = compile_reveal_page(&text, &tokens).map_err(|e| e.to_string())?;
@@ -217,39 +273,81 @@ impl<'a> DialogueAssets<'a> {
                     Step::Page(Page {
                         speaker,
                         side,
+                        flip,
                         portrait,
                         parts,
                         glyphs,
                     })
                 }
                 PortraitStep::Cue { id, silent } => {
-                    if kind == DialogueKind::Campfire {
-                        if id != 0 || moves != 0 || silent {
-                            return Err("unsupported campfire dialogue cue".into());
+                    match kind {
+                        DialogueKind::Campfire => {
+                            if id != 0 || moves != 0 || silent {
+                                return Err("unsupported campfire dialogue cue".into());
+                            }
+                            moves += 1;
                         }
-                        moves += 1;
-                    } else if id < 2 {
-                        if id != moves || silent {
-                            return Err("unsupported prologue movement cue order".into());
+                        DialogueKind::Prologue if id < 2 => {
+                            if id != moves || silent {
+                                return Err("unsupported prologue movement cue order".into());
+                            }
+                            moves += 1;
                         }
-                        moves += 1;
-                    } else if id > 6 {
-                        return Err("unknown prologue dialogue cue".into());
+                        DialogueKind::Prologue if id > 6 => {
+                            return Err("unknown prologue dialogue cue".into())
+                        }
+                        DialogueKind::DreamPhone | DialogueKind::Lobby => {
+                            if id != 0 || moves != 0 || silent {
+                                return Err("unsupported single-scene cue".into());
+                            }
+                            moves += 1;
+                        }
+                        DialogueKind::HugeMess(index) => {
+                            if index != 0
+                                || [1, 2, 0].get(usize::from(moves)) != Some(&id)
+                                || silent
+                            {
+                                return Err("unsupported Huge Mess dialogue cue".into());
+                            }
+                            moves += 1;
+                        }
+                        DialogueKind::AwakePhone | DialogueKind::ResortHallway(_) => {
+                            return Err("unexpected dialogue cue".into())
+                        }
+                        DialogueKind::ResortRooftop => {
+                            if id > 3 || id != moves || silent {
+                                return Err("unsupported rooftop dialogue cue".into());
+                            }
+                            moves += 1;
+                        }
+                        DialogueKind::Badeline => {
+                            if id > 3 || id != moves || silent {
+                                return Err("unsupported Old Site dialogue cue".into());
+                            }
+                            moves += 1;
+                        }
+                        _ => {}
                     }
                     Step::Cue { id, silent }
                 }
             });
         }
-        let expected_cues = if kind == DialogueKind::Prologue { 2 } else { 1 };
+        let (expected_cues, end_key) = match kind {
+            DialogueKind::Prologue => (2, Some("CH0_END")),
+            DialogueKind::Campfire => (1, Some("AREACOMPLETE_NORMAL")),
+            DialogueKind::Badeline | DialogueKind::ResortRooftop => (4, None),
+            DialogueKind::DreamPhone | DialogueKind::Lobby => (1, None),
+            DialogueKind::AwakePhone | DialogueKind::ResortHallway(_) => (0, None),
+            DialogueKind::HugeMess(0) => (3, None),
+            DialogueKind::HugeMess(_) => (0, None),
+        };
         if moves != expected_cues {
             return Err("missing authored dialogue cues".into());
         }
-        let end_key = if kind == DialogueKind::Prologue {
-            "CH0_END"
-        } else {
-            "AREACOMPLETE_NORMAL"
-        };
-        let end_card = layout_end_card(&font, texture.sprite, &text, end_key)?;
+        let end_card = end_key
+            .map(|key| layout_end_card(&font, texture.sprite, &text, key))
+            .transpose()?
+            .unwrap_or_default();
         Ok(Self {
             texture,
             button,
@@ -257,6 +355,7 @@ impl<'a> DialogueAssets<'a> {
             portraits,
             end_card,
             steps,
+            align_bottom: kind == DialogueKind::HugeMess(3),
         })
     }
 
@@ -315,7 +414,12 @@ impl<'a> DialogueAssets<'a> {
             return Ok(());
         }
         let right = page.side == Side::Right;
-        let top = BOX_TOP + (BOX_HEIGHT * 0.5 * (1.0 - ease)).floor();
+        let anchor = if self.align_bottom {
+            HEIGHT as f32 * HUD_SCALE - BOX_HEIGHT - BOX_TOP
+        } else {
+            BOX_TOP
+        };
+        let top = anchor + (BOX_HEIGHT * 0.5 * (1.0 - ease)).floor();
         let center = [
             WIDTH as f32 * HUD_SCALE / 2.0,
             top + BOX_HEIGHT * ease * 0.5,
@@ -331,8 +435,9 @@ impl<'a> DialogueAssets<'a> {
             ((BOX_HEIGHT * ease - 2.0 * PORTRAIT_PAD) / 160.0 * 0.9).max(0.0),
         ];
         if portrait_scale[1] > 0.05 {
-            let rect = trimmed_rect(portrait.sprite, [x, center[1]], portrait_scale, right);
-            portrait.draw_scaled(&rect, right)?;
+            let flip = right ^ page.flip;
+            let rect = trimmed_rect(portrait.sprite, [x, center[1]], portrait_scale, flip);
+            portrait.draw_scaled(&rect, flip)?;
         }
         let text_x = BOX_MARGIN
             + if right {
@@ -453,7 +558,11 @@ fn trimmed_rect(sprite: Sprite, center: [f32; 2], scale: [f32; 2], flip: bool) -
 
 /// Map an untrimmed font cell into the uploaded trimmed surface. Spaces and
 /// other transparent margins still advance the text cursor.
-fn glyph_rect(sprite: Sprite, metric: GlyphMetrics, pen: [i32; 2]) -> Option<(Rect, Rect)> {
+pub(super) fn glyph_rect(
+    sprite: Sprite,
+    metric: GlyphMetrics,
+    pen: [i32; 2],
+) -> Option<(Rect, Rect)> {
     let [x, y, w, h] = metric.rect.map(i32::from);
     let [trim_x, trim_y] = sprite.draw_offset;
     let left = x.max(trim_x);
@@ -557,14 +666,26 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
                 _ => None,
             })
             .collect();
+        let spacing: i32 = parts[start..end]
+            .iter()
+            .map(|p| match *p {
+                RevealPart::Spacing(units) => i32::from(units),
+                _ => 0,
+            })
+            .sum();
         if word
             && pen[0] != 0
-            && i64::from(pen[0]) + i64::from(font.measure(&text)[0]) > i64::from(LINE_LIMIT)
+            && i64::from(pen[0]) + i64::from(font.measure(&text)[0]) + i64::from(spacing)
+                > i64::from(LINE_LIMIT)
         {
             pen = [0, pen[1] + line];
             previous = None;
         }
         for (i, part) in parts[start..end].iter().enumerate() {
+            if let RevealPart::Spacing(units) = *part {
+                pen[0] = (pen[0] + i32::from(units)).max(0);
+                continue;
+            }
             let RevealPart::Glyph {
                 character, color, ..
             } = *part
@@ -620,6 +741,7 @@ enum Phase<'a> {
     Ready { gate: f32 },
     Closing,
     Walking,
+    CueWait(u16),
     Finished,
 }
 
@@ -645,16 +767,24 @@ impl<'a> DialogueScene<'a> {
     }
 
     pub(super) fn advance(&mut self, room: &mut RoomRun, confirm: bool) -> Result<(), String> {
-        use strawberry_parity::room_run::CityCampfirePhase;
+        use strawberry_parity::room_run::{CityCampfirePhase, LobbyPhase, PhoneKind};
         let active = match self.kind {
             DialogueKind::Prologue => room.story_locked(),
             DialogueKind::Campfire => room.city_campfire_phase() == CityCampfirePhase::Dialogue,
+            DialogueKind::Badeline => room.badeline_dialogue_ready(),
+            DialogueKind::DreamPhone => room.old_site_phone_dialogue(PhoneKind::Dream),
+            DialogueKind::AwakePhone => room.old_site_phone_dialogue(PhoneKind::Awake),
+            DialogueKind::Lobby => room.resort_lobby_phase() == Some(LobbyPhase::Dialogue),
+            DialogueKind::ResortHallway(index) => room.resort_hallway_dialogue() == Some(index),
+            DialogueKind::HugeMess(index) => room.resort_clutter_dialogue() == Some(index),
+            DialogueKind::ResortRooftop => room.resort_rooftop_dialogue(),
         };
         if !active {
             return Ok(());
         }
         self.phase = match std::mem::replace(&mut self.phase, Phase::Next) {
-            Phase::Next => self.next_step(room)?,
+            Phase::Next | Phase::CueWait(0) => self.next_step(room)?,
+            Phase::CueWait(remaining) => Phase::CueWait(remaining - 1),
             Phase::Reveal(mut clock) => {
                 if self.ease < 1.0 {
                     self.ease = (self.ease + EASE_STEP).min(1.0);
@@ -683,6 +813,13 @@ impl<'a> DialogueScene<'a> {
                     self.next_step(room)?
                 } else {
                     Phase::Closing
+                }
+            }
+            Phase::Walking if self.kind == DialogueKind::ResortRooftop => {
+                if room.resort_rooftop_walking() {
+                    Phase::Walking
+                } else {
+                    Phase::CueWait(12)
                 }
             }
             Phase::Walking if self.kind == DialogueKind::Campfire || !room.story_walking() => {
@@ -720,9 +857,42 @@ impl<'a> DialogueScene<'a> {
                     self.index += 1;
                     return Ok(Phase::Walking);
                 }
+                Some(Step::Cue { id, .. }) if self.kind == DialogueKind::Lobby => {
+                    let wait = room
+                        .resort_lobby_cue(*id)
+                        .ok_or("lobby dialogue cue out of order")?;
+                    self.index += 1;
+                    return Ok(Phase::CueWait(wait));
+                }
+                Some(Step::Cue { id, .. }) if self.kind == DialogueKind::DreamPhone => {
+                    let wait = room
+                        .old_site_phone_cue(*id)
+                        .ok_or("dream phonecall cue out of order")?;
+                    self.index += 1;
+                    return Ok(Phase::CueWait(wait));
+                }
+                Some(Step::Cue { id, .. }) if self.kind == DialogueKind::ResortRooftop => {
+                    if !room.resort_rooftop_cue(*id) {
+                        return Err("rooftop dialogue cue out of order".into());
+                    }
+                    self.index += 1;
+                    return Ok(match id {
+                        0 => Phase::Walking,
+                        1 => Phase::CueWait(22),
+                        2 => Phase::CueWait(36),
+                        _ => Phase::CueWait(54),
+                    });
+                }
+                Some(Step::Cue { id, .. }) if self.kind == DialogueKind::Badeline => {
+                    let wait = room
+                        .badeline_intro_cue(*id)
+                        .ok_or("Old Site dialogue cue out of order")?;
+                    self.index += 1;
+                    return Ok(Phase::CueWait(wait));
+                }
                 Some(Step::Cue {
                     id: id @ (0 | 1), ..
-                }) => {
+                }) if self.kind == DialogueKind::Prologue => {
                     if !room.story_walk_cue(*id as u8) {
                         return Err("prologue dialogue could not start movement cue".into());
                     }
@@ -732,10 +902,17 @@ impl<'a> DialogueScene<'a> {
                 // Effects and zoom/pan cues are not reproduced in this viewport.
                 Some(Step::Cue { .. }) => self.index += 1,
                 None => {
-                    let finished = if self.kind == DialogueKind::Campfire {
-                        room.city_campfire_finish()
-                    } else {
-                        room.story_finish()
+                    let finished = match self.kind {
+                        DialogueKind::Campfire => room.city_campfire_finish(),
+                        DialogueKind::Prologue => room.story_finish(),
+                        DialogueKind::Badeline => room.badeline_intro_finish(),
+                        DialogueKind::Lobby => room.resort_lobby_finish(),
+                        DialogueKind::ResortHallway(_) => room.resort_hallway_finish(),
+                        DialogueKind::HugeMess(_) => room.resort_clutter_finish(),
+                        DialogueKind::ResortRooftop => room.resort_rooftop_finish(),
+                        DialogueKind::DreamPhone | DialogueKind::AwakePhone => {
+                            room.finish_old_site_phone()
+                        }
                     };
                     if !finished {
                         return Err("could not finish the dialogue scene".into());
@@ -756,7 +933,11 @@ mod tests {
     fn portrait_tags_reject_paths_and_unknown_layouts() {
         assert!(matches!(
             portrait_tag("GRANNY right calm"),
-            Ok((Speaker::Granny, Side::Right, "calm"))
+            Ok((Speaker::Granny, Side::Right, "calm", false))
+        ));
+        assert!(matches!(
+            portrait_tag("OSHIRO left worried flip"),
+            Ok((Speaker::Oshiro, Side::Left, "worried", true))
         ));
         for tag in [
             "GRANNY right ../face",

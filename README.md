@@ -3,9 +3,8 @@
 Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
-The current build includes a playable Linux room preview. It is not a
-complete or visually faithful port. See the [viewport](docs/debug-viewport.md)
-and [room replays](docs/room-replay.md) for what works and what is missing.
+The Linux preview plays from Prologue through Old Site and into the Celestial
+Resort’s Huge Mess finale. This is not full-game parity. See the [preview notes](docs/debug-viewport.md).
 
 ## Port progress
 
@@ -48,7 +47,7 @@ publisher authenticity, or the version claimed in the filename.
 
 See [parity plan](docs/parity.md) and [trace contract](docs/trace-v1.md).
 Do not commit the game archive, binaries, assets, decompiled source, private
-recordings, local configuration, or transfer URLs, even to this private repo.
+recordings, local configuration, or transfer URLs.
 
 The [horizontal movement source oracle](docs/horizontal-oracle.md) checks
 one Rust routine against an isolated build of publicly released C#. It is

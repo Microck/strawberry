@@ -1,0 +1,379 @@
+//! Optional playback from the user's local game installation. No banks or
+//! proprietary runtime files are bundled with the preview.
+
+use std::{
+    ffi::{c_char, c_int, c_uint, c_void, CStr, CString},
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    ptr::{self, NonNull},
+};
+
+#[link(name = "dl")]
+extern "C" {
+    fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn dlerror() -> *const c_char;
+    fn dlclose(library: *mut c_void) -> c_int;
+}
+
+type Handle = *mut c_void;
+
+struct Library(NonNull<c_void>);
+
+fn path_cstr(path: &Path) -> Result<CString, String> {
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| "invalid audio path".to_owned())
+}
+
+fn loader_error() -> String {
+    let detail = unsafe { dlerror() };
+    if detail.is_null() {
+        "audio library not available".to_owned()
+    } else {
+        unsafe { CStr::from_ptr(detail) }
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+impl Library {
+    fn open(path: &Path, global: bool) -> Result<Self, String> {
+        let path = path_cstr(path)?;
+        let flags = 2 | if global { 0x100 } else { 0 };
+        NonNull::new(unsafe { dlopen(path.as_ptr(), flags) })
+            .map(Self)
+            .ok_or_else(loader_error)
+    }
+
+    fn symbol(&self, name: &CStr) -> Result<NonNull<c_void>, String> {
+        NonNull::new(unsafe { dlsym(self.0.as_ptr(), name.as_ptr()) }).ok_or_else(loader_error)
+    }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        unsafe {
+            dlclose(self.0.as_ptr());
+        }
+    }
+}
+
+macro_rules! api {
+    ($lib:expr, $name:literal, $signature:ty) => {{
+        let addr =
+            $lib.symbol(CStr::from_bytes_with_nul(concat!($name, "\0").as_bytes()).unwrap())?;
+        // Each declared signature below matches the local FMOD 1.10 ABI.
+        unsafe { std::mem::transmute::<*mut c_void, $signature>(addr.as_ptr()) }
+    }};
+}
+
+fn check(result: c_int, method: &str) -> Result<(), String> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(format!("{method} (audio status {result})"))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Cue {
+    Jump,
+    MirrorStart,
+    KeyCollected,
+    ResortUnlock,
+}
+
+impl Cue {
+    const EVENTS: [&'static CStr; 4] = [
+        c"event:/char/madeline/jump",
+        c"event:/music/lvl2/dreamblock_sting_pt1",
+        c"event:/game/general/key_get",
+        c"event:/game/03_resort/key_unlock",
+    ];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Track {
+    Prologue,
+    City,
+    ResortIntro,
+    ResortExplore,
+    ResortOshiro,
+    OldSiteBeginning,
+    OldSiteMirror,
+    OldSiteIntroduction,
+    OldSitePursuit,
+    OldSiteDreamPhone,
+    OldSiteDreamPhoneEnd,
+    OldSiteAwake,
+}
+
+impl Track {
+    fn event(self) -> &'static CStr {
+        match self {
+            Self::Prologue => c"event:/music/lvl0/intro",
+            Self::City => c"event:/music/lvl1/main",
+            Self::ResortIntro => c"event:/music/lvl3/intro",
+            Self::ResortExplore => c"event:/music/lvl3/explore",
+            Self::ResortOshiro => c"event:/music/lvl3/oshiro_theme",
+            Self::OldSiteBeginning => c"event:/music/lvl2/beginning",
+            Self::OldSiteMirror => c"event:/music/lvl2/mirror",
+            Self::OldSiteIntroduction => c"event:/music/lvl2/evil_madeline",
+            Self::OldSitePursuit => c"event:/music/lvl2/chase",
+            Self::OldSiteDreamPhone => c"event:/music/lvl2/phone_loop",
+            Self::OldSiteDreamPhoneEnd => c"event:/music/lvl2/phone_end",
+            Self::OldSiteAwake => c"event:/music/lvl2/awake",
+        }
+    }
+}
+
+pub(super) struct GameAudio {
+    studio: NonNull<c_void>,
+    update: unsafe extern "C" fn(Handle) -> c_int,
+    release: unsafe extern "C" fn(Handle) -> c_int,
+    descriptions: [Handle; Cue::EVENTS.len()],
+    get_event: unsafe extern "C" fn(Handle, *const c_char, *mut Handle) -> c_int,
+    stop: unsafe extern "C" fn(Handle, c_int) -> c_int,
+    playing: Option<(Track, NonNull<c_void>)>,
+    create: unsafe extern "C" fn(Handle, *mut Handle) -> c_int,
+    start: unsafe extern "C" fn(Handle) -> c_int,
+    release_event: unsafe extern "C" fn(Handle) -> c_int,
+    // Studio depends on Core. Keep both resident until the system is released.
+    _wav_name: Option<CString>,
+    _studio_library: Library,
+    _core_library: Library,
+}
+
+impl GameAudio {
+    pub(super) fn from_environment() -> Result<Option<Self>, String> {
+        let Some(root) = std::env::var_os("STRAWBERRY_AUDIO_GAME") else {
+            return Ok(None);
+        };
+        let core = std::env::var_os("STRAWBERRY_AUDIO_CORE").map(PathBuf::from);
+        let wav = std::env::var_os("STRAWBERRY_AUDIO_WAV").map(PathBuf::from);
+        Self::open(Path::new(&root), core.as_deref(), wav.as_deref()).map(Some)
+    }
+
+    fn open(root: &Path, core_path: Option<&Path>, wav: Option<&Path>) -> Result<Self, String> {
+        let native = root.join("lib64");
+        let default_core = native.join("libfmod.so.10");
+        let core_library = Library::open(core_path.unwrap_or(&default_core), true)?;
+        let studio_library = Library::open(&native.join("libfmodstudio.so.10"), false)?;
+        let release = api!(
+            studio_library,
+            "FMOD_Studio_System_Release",
+            unsafe extern "C" fn(Handle) -> c_int
+        );
+        let update = api!(
+            studio_library,
+            "FMOD_Studio_System_Update",
+            unsafe extern "C" fn(Handle) -> c_int
+        );
+        let get_event = api!(
+            studio_library,
+            "FMOD_Studio_System_GetEvent",
+            unsafe extern "C" fn(Handle, *const c_char, *mut Handle) -> c_int
+        );
+        let create = api!(
+            studio_library,
+            "FMOD_Studio_EventDescription_CreateInstance",
+            unsafe extern "C" fn(Handle, *mut Handle) -> c_int
+        );
+        let start = api!(
+            studio_library,
+            "FMOD_Studio_EventInstance_Start",
+            unsafe extern "C" fn(Handle) -> c_int
+        );
+        let release_event = api!(
+            studio_library,
+            "FMOD_Studio_EventInstance_Release",
+            unsafe extern "C" fn(Handle) -> c_int
+        );
+        let stop = api!(
+            studio_library,
+            "FMOD_Studio_EventInstance_Stop",
+            unsafe extern "C" fn(Handle, c_int) -> c_int
+        );
+        let init = api!(
+            studio_library,
+            "FMOD_Studio_System_Initialize",
+            unsafe extern "C" fn(Handle, c_int, c_uint, c_uint, Handle) -> c_int
+        );
+        let studio_create = api!(
+            studio_library,
+            "FMOD_Studio_System_Create",
+            unsafe extern "C" fn(*mut Handle, c_uint) -> c_int
+        );
+        let get_core = api!(
+            studio_library,
+            "FMOD_Studio_System_GetLowLevelSystem",
+            unsafe extern "C" fn(Handle, *mut Handle) -> c_int
+        );
+        let load = api!(
+            studio_library,
+            "FMOD_Studio_System_LoadBankFile",
+            unsafe extern "C" fn(Handle, *const c_char, c_uint, *mut Handle) -> c_int
+        );
+        let load_samples = api!(
+            studio_library,
+            "FMOD_Studio_EventDescription_LoadSampleData",
+            unsafe extern "C" fn(Handle) -> c_int
+        );
+        let flush_samples = api!(
+            studio_library,
+            "FMOD_Studio_System_FlushSampleLoading",
+            unsafe extern "C" fn(Handle) -> c_int
+        );
+        let set_output = api!(
+            core_library,
+            "FMOD_System_SetOutput",
+            unsafe extern "C" fn(Handle, c_int) -> c_int
+        );
+        let wav_name = wav.map(path_cstr).transpose()?;
+        let mut raw = ptr::null_mut();
+        check(
+            unsafe { studio_create(&mut raw, 0x0001_1014) },
+            "create audio system",
+        )?;
+        let studio = NonNull::new(raw).ok_or("missing audio system")?;
+        let mut this = Self {
+            studio,
+            update,
+            release,
+            descriptions: [ptr::null_mut(); Cue::EVENTS.len()],
+            get_event,
+            stop,
+            playing: None,
+            create,
+            start,
+            release_event,
+            _wav_name: wav_name,
+            _studio_library: studio_library,
+            _core_library: core_library,
+        };
+        let studio = this.studio.as_ptr();
+        let wav_name = this._wav_name.as_ref();
+        if wav_name.is_some() {
+            let mut core = ptr::null_mut();
+            check(unsafe { get_core(studio, &mut core) }, "open audio output")?;
+            check(
+                unsafe { set_output(core, 5) },
+                "select diagnostic WAV output",
+            )?;
+        }
+        let output = wav_name
+            .as_ref()
+            .map_or_else(ptr::null_mut, |p| p.as_ptr().cast_mut().cast());
+        check(
+            unsafe { init(studio, 64, 4, 0, output) },
+            "initialize audio output",
+        )?;
+        let banks = root.join("Content/FMOD/Desktop");
+        for name in ["Master Bank", "Master Bank.strings", "sfx", "music"] {
+            let path = path_cstr(&banks.join(format!("{name}.bank")))?;
+            let mut bank = ptr::null_mut();
+            check(unsafe { load(studio, path.as_ptr(), 0, &mut bank) }, name)?;
+        }
+        for (slot, cue) in this.descriptions.iter_mut().zip(Cue::EVENTS) {
+            check(
+                unsafe { get_event(studio, cue.as_ptr(), slot) },
+                "look up audio cue",
+            )?;
+            if slot.is_null() {
+                return Err("missing local audio cue".to_owned());
+            }
+            check(
+                unsafe { load_samples(*slot) },
+                "load local audio cue samples",
+            )?;
+        }
+        check(
+            unsafe { flush_samples(studio) },
+            "finish local sample loading",
+        )?;
+        Ok(this)
+    }
+
+    pub(super) fn cue(&self, cue: Cue) -> Result<(), String> {
+        let event = self.descriptions[cue as usize];
+        let mut instance = ptr::null_mut();
+        check(
+            unsafe { (self.create)(event, &mut instance) },
+            "create audio cue",
+        )?;
+        if instance.is_null() {
+            return Err("missing audio cue instance".to_owned());
+        }
+        let started = check(unsafe { (self.start)(instance) }, "start audio cue");
+        let released = check(
+            unsafe { (self.release_event)(instance) },
+            "release audio cue",
+        );
+        started.and(released)
+    }
+
+    pub(super) fn set_track(&mut self, track: Option<Track>) -> Result<(), String> {
+        if self.playing.map(|(current, _)| current) == track {
+            return Ok(());
+        }
+        let next = if let Some(track) = track {
+            let mut description = ptr::null_mut();
+            check(
+                unsafe {
+                    (self.get_event)(
+                        self.studio.as_ptr(),
+                        track.event().as_ptr(),
+                        &mut description,
+                    )
+                },
+                "look up local music",
+            )?;
+            if description.is_null() {
+                return Err("missing local music description".to_owned());
+            }
+            let mut raw = ptr::null_mut();
+            check(
+                unsafe { (self.create)(description, &mut raw) },
+                "create local music",
+            )?;
+            let next = NonNull::new(raw).ok_or("missing local music instance")?;
+            if let Err(error) = check(unsafe { (self.start)(raw) }, "start local music") {
+                unsafe {
+                    (self.release_event)(raw);
+                }
+                return Err(error);
+            }
+            Some((track, next))
+        } else {
+            None
+        };
+        let old = std::mem::replace(&mut self.playing, next);
+        if let Some((_, instance)) = old {
+            let stopped = check(
+                unsafe { (self.stop)(instance.as_ptr(), 0) },
+                "stop previous music",
+            );
+            let released = check(
+                unsafe { (self.release_event)(instance.as_ptr()) },
+                "release previous music",
+            );
+            stopped.and(released)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn update(&self) -> Result<(), String> {
+        check(
+            unsafe { (self.update)(self.studio.as_ptr()) },
+            "refresh audio output",
+        )
+    }
+}
+
+impl Drop for GameAudio {
+    fn drop(&mut self) {
+        unsafe {
+            (self.release)(self.studio.as_ptr());
+        }
+    }
+}

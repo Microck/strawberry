@@ -27,6 +27,21 @@ ALLOWED = {
     "src/dash.rs", "tests/dash.rs", "docs/ordinary-dash.md",
     "src/spikes.rs", "tests/spikes.rs", "src/spring.rs", "src/zip_mover.rs", "tests/zip_mover.rs", "src/crumble.rs", "src/refill.rs",
     "src/falling.rs", "docs/falling-blocks.md",
+    "src/campaign.rs", "src/dream_path.rs", "src/pursuit.rs",
+    "src/sdl_audio.rs", "src/sdl_menu.rs", "src/switch_gate.rs",
+    "src/phone_scene.rs",
+    "src/room_lock.rs",
+    "src/dust_spinner.rs",
+    "src/resort_lobby.rs",
+    "src/resort_clutter.rs",
+    "src/resort_roof.rs",
+    "src/resort_pursuit.rs",
+    "src/cloud.rs",
+    "docs/cloud-motion.md",
+    "src/travel_platform.rs",
+    "docs/travel-platform.md",
+    "src/wind.rs",
+    "docs/wind-motion.md",
 }
 
 def main():

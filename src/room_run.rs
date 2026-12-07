@@ -8,20 +8,40 @@ use std::{
 use crate::{
     bridge::BridgeEvent,
     climb::{AttachedClimb, ClimbContact, ClimbMotion},
+    cloud::Cloud,
     crumble::CrumbleBlock,
     dash::{DashAim, DashTick, OrdinaryDash, VerticalAim},
+    dream_path::DreamPath,
+    dust_spinner::DustSpinner,
     falling::FallingBlock,
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion, NormalPosture},
     map::{Map, Node, Value},
     movement::{linux_140_horizontal_speed, Direction, PixelAxis, RunContext},
+    phone_scene::PhoneScene,
+    pursuit::{Pursuit, TrailPose},
     refill::DashRefill,
+    resort_clutter::{
+        ClutterBlock, ClutterButton, ClutterGate, ClutterMeeting, ClutterPress, SinkingShelf,
+    },
+    resort_lobby::{Hallway, Lobby},
+    resort_pursuit::{self, Contact as RooftopContact, RooftopPursuit},
+    resort_roof::{RooftopEndingRun, RooftopIntro},
     room_collision::{coord, BridgeSimulation, DashBlock, DreamRect, RoomCollision, SolidRect},
-    spikes::SpikeField,
+    room_lock::{self, KeyInventory, RoomKey, RoomLock},
+    spikes::{SpikeField, TriggerStrip},
     spring::FloorSpring,
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
-    terrain::TerrainError,
+    switch_gate::SwitchGate,
+    terrain::{RoomTerrain, TerrainError},
+    travel_platform::TravelPlatform,
     vertical::{JumpInput, NormalVertical},
+    wind::Wind,
     zip_mover::{ZipLift, ZipMotor, ZipTrack},
+};
+pub use crate::{
+    phone_scene::PhoneKind,
+    resort_clutter::ClutterColor,
+    resort_lobby::{LobbyPhase, LobbyVisual},
 };
 
 pub const REFERENCE_DT: f32 = 0.0166667;
@@ -30,6 +50,8 @@ const SPIKE_RELOAD_TICKS: u8 = 95;
 const RESPAWN_CONFIRM_TICKS: u8 = 33;
 const RESPAWN_LOCK_TICKS: u8 = 35;
 const OLD_SITE_WAKE_TICKS: u8 = 190;
+const MIRROR_WALK_CUE: u16 = 87;
+const MIRROR_RELEASE_AFTER_SETTLING: u16 = 835;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -223,6 +245,56 @@ struct CityEnding {
 }
 
 #[derive(Clone, Copy)]
+enum MirrorBeat {
+    Waiting,
+    Approached,
+    Cue(u8),
+    Scene {
+        age: u16,
+        side: i32,
+        settling: bool,
+        end: Option<u16>,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct DreamMirror {
+    feet: [i32; 2],
+    beat: MirrorBeat,
+}
+
+impl DreamMirror {
+    fn observe(&mut self, x: i32, y: i32, height: i32) {
+        let [mx, my] = self.feet.map(i64::from);
+        let (x, y) = (i64::from(x), i64::from(y));
+        let overlaps = |half| {
+            x + 4 > mx - half && x - 4 < mx + half && y > my - 71 && y - i64::from(height) < my
+        };
+        self.beat = match self.beat {
+            MirrorBeat::Waiting if overlaps(24) => MirrorBeat::Approached,
+            MirrorBeat::Approached if !overlaps(40) => MirrorBeat::Cue(2),
+            MirrorBeat::Cue(1) => MirrorBeat::Scene {
+                age: 0,
+                side: if x < mx { -1 } else { 1 },
+                settling: false,
+                end: None,
+            },
+            MirrorBeat::Cue(remaining) => MirrorBeat::Cue(remaining - 1),
+            state => state,
+        };
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BadelineIntro {
+    anchor: [i32; 2],
+    age: Option<u16>,
+    cues: u16,
+    reveal_age: Option<u16>,
+    laughing: bool,
+}
+
+#[derive(Clone, Copy)]
 enum Recovery {
     Active,
     Absent {
@@ -257,6 +329,7 @@ struct DashControl {
     refill_delay: f32,
     floor_snap_updates: u8,
     button_buffer: f32,
+    resort_down_attack: f32,
 }
 
 impl DashControl {
@@ -278,6 +351,7 @@ impl Default for DashControl {
             refill_delay: 0.0,
             floor_snap_updates: 0,
             button_buffer: 0.0,
+            resort_down_attack: 0.0,
         }
     }
 }
@@ -335,6 +409,42 @@ pub struct RoomRun {
     up_handoff: Option<UpHandoff>,
     down_handoff: Option<DownHandoff>,
     down_transition_disabled: bool,
+    dream_mirror: Option<DreamMirror>,
+    old_site_story: bool,
+    phone_scene: Option<PhoneScene>,
+    resort_locks: Option<(KeyInventory, Vec<RoomKey>, Vec<RoomLock>)>,
+    dead_end_down_portals: Vec<SolidRect>,
+    dust_spinners: Vec<DustSpinner>,
+    dust_death: bool,
+    rooftop_death: bool,
+    lobby: Option<Lobby>,
+    lobby_completed: bool,
+    resort_hallway: Option<Hallway>,
+    resort_hallway_completed: u8,
+    resort_clutter: Vec<ClutterBlock>,
+    resort_shelves: Vec<SinkingShelf>,
+    resort_triggers: Vec<TriggerStrip>,
+    clouds: Vec<Cloud>,
+    travel_platforms: Vec<TravelPlatform>,
+    wind: Wind,
+    resort_buttons: Vec<ClutterButton>,
+    clutter_press: Option<ClutterPress>,
+    resort_clutter_gates: Vec<ClutterGate>,
+    resort_clutter_meeting: Option<ClutterMeeting>,
+    resort_rooftop: Option<RooftopIntro>,
+    resort_rooftop_done: bool,
+    rooftop_ending_run: Option<RooftopEndingRun>,
+    rooftop_pursuit: Option<RooftopPursuit>,
+    resort_clutter_open: bool,
+    resort_clutter_talks: u8,
+    clutter_cleared: u8,
+    switch_gate: Option<SwitchGate>,
+    badeline_intro: Option<BadelineIntro>,
+    badeline_intro_seen: bool,
+    badeline_pursuit: Option<Pursuit>,
+    badeline_death: bool,
+    dream_paths: Vec<Option<DreamPath>>,
+    dream_paths_started: bool,
     timed_side_handoffs: bool,
     horizontal_handoff: Option<HorizontalHandoff>,
     automatic_jump: bool,
@@ -354,7 +464,7 @@ pub struct RoomRun {
     ended: bool,
 }
 
-fn move_zip_rider(
+fn carry_solid_rider(
     axis: &mut PixelAxis,
     mut local: i32,
     delta: i32,
@@ -485,7 +595,10 @@ impl RoomRun {
         if !bounds.contains(actor.horizontal.position(), actor.vertical.axis.position()) {
             return Err(TerrainError("checkpoint is outside room"));
         }
-        let collision = RoomCollision::from_room(room)?;
+        let mut collision = RoomCollision::from_room(room)?;
+        let clouds = collision.load_clouds(room)?;
+        let travel_platforms = collision.load_travel_platforms(room)?;
+        let wind = Wind::from_room(room)?;
         Ok(Self {
             name: name.to_owned(),
             bounds,
@@ -510,6 +623,42 @@ impl RoomRun {
             broken_dash_blocks: BTreeMap::new(),
             up_handoff: None,
             down_handoff: None,
+            dream_mirror: None,
+            old_site_story: false,
+            phone_scene: None,
+            resort_locks: None,
+            dead_end_down_portals: Vec::new(),
+            dust_spinners: Vec::new(),
+            dust_death: false,
+            rooftop_death: false,
+            lobby: None,
+            lobby_completed: false,
+            resort_hallway: None,
+            resort_hallway_completed: 0,
+            resort_clutter: Vec::new(),
+            resort_shelves: Vec::new(),
+            resort_triggers: Vec::new(),
+            clouds,
+            travel_platforms,
+            wind,
+            resort_buttons: Vec::new(),
+            clutter_press: None,
+            resort_clutter_gates: Vec::new(),
+            resort_clutter_meeting: None,
+            resort_rooftop: None,
+            resort_rooftop_done: false,
+            rooftop_ending_run: None,
+            rooftop_pursuit: None,
+            resort_clutter_open: false,
+            resort_clutter_talks: 0,
+            clutter_cleared: 0,
+            switch_gate: None,
+            badeline_intro: None,
+            badeline_intro_seen: false,
+            badeline_pursuit: None,
+            badeline_death: false,
+            dream_paths: Vec::new(),
+            dream_paths_started: false,
             down_transition_disabled: room.attributes.iter().any(|(key, value)| {
                 *key == "disableDownTransition" && matches!(value, Value::Bool(true))
             }),
@@ -857,6 +1006,602 @@ impl RoomRun {
         self.spike_checkpoint.as_ref().map(|p| p.spawn)
     }
 
+    pub fn enable_resort_locks(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        self.load_resort_locks(map, KeyInventory::default())
+    }
+
+    fn load_resort_locks(
+        &mut self,
+        map: &Map<'_>,
+        inventory: KeyInventory,
+    ) -> Result<(), TerrainError> {
+        let room = Self::find_room(map, &self.name)?;
+        let (keys, locks) = room_lock::load_locks(room, &self.name, &inventory)?;
+        self.dust_spinners = DustSpinner::from_room(room, [self.bounds.left, self.bounds.top])?;
+        if matches!(self.name.as_str(), "lvl_08-d" | "lvl_04-d") {
+            self.load_lower_seams(map)?;
+        }
+        if matches!(self.name.as_str(), "lvl_11-x" | "lvl_08-d" | "lvl_roof03") {
+            self.switch_gate = SwitchGate::load(room)?;
+            self.collision.switch_solid = self.switch_gate.as_ref().map(SwitchGate::solid);
+        }
+        self.resort_clutter = ClutterBlock::from_room(room)?;
+        self.resort_buttons = ClutterButton::from_room(room)?;
+        self.resort_clutter_gates = ClutterGate::from_room(room)?;
+        if self.name == "lvl_roof00" && !self.resort_rooftop_done {
+            self.resort_rooftop =
+                RooftopIntro::from_room(room, [self.bounds.left, self.bounds.top])?;
+        }
+        if self.name == "lvl_roof07" {
+            self.rooftop_ending_run = RooftopEndingRun::from_room(room, self.bounds.left)?;
+        }
+        self.resort_clutter_meeting = ClutterMeeting::from_room(
+            room,
+            [self.bounds.left, self.bounds.top],
+            self.clutter_cleared,
+        )?;
+        self.resort_shelves = self
+            .collision
+            .load_sinking_shelves(room, self.resort_shelves.first().map(|s| s.slot))?;
+        self.resort_triggers = TriggerStrip::from_room(room)?;
+        self.resort_hallway = Hallway::from_room(
+            room,
+            [self.bounds.left, self.bounds.top],
+            self.resort_hallway_completed,
+        )?;
+        self.update_clutter_solids();
+        if self.name == "lvl_0x-a" {
+            self.lobby = Lobby::from_room(
+                room,
+                [self.bounds.left, self.bounds.top],
+                self.lobby_completed,
+            )?;
+            self.collision.lobby_solid = self.lobby.and_then(Lobby::solid);
+        }
+
+        self.collision.lock_solids = locks
+            .iter()
+            .map(|lock| (!lock.open).then_some(lock.solid))
+            .collect();
+        self.resort_locks = Some((inventory, keys, locks));
+        Ok(())
+    }
+
+    fn load_lower_seams(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid adjoining room floor");
+        let mut solids = Vec::new();
+        for (name, bounds) in self
+            .neighbors
+            .iter()
+            .filter(|(_, b)| b.top == self.bounds.bottom)
+        {
+            let terrain = RoomTerrain::from_room(Self::find_room(map, name)?)?;
+            let limit_left = self.bounds.left.max(bounds.left);
+            let limit_right = self.bounds.right.min(bounds.right);
+            let top = bounds.top.checked_sub(self.bounds.top).ok_or(BAD)?;
+            let bottom = top.checked_add(8).ok_or(BAD)?;
+            for col in 0..terrain.dimensions().0 {
+                if !terrain.tile_is_solid(col, 0) {
+                    continue;
+                }
+                let tile_left = col
+                    .checked_mul(8)
+                    .and_then(|x| bounds.left.checked_add(x))
+                    .ok_or(BAD)?;
+                let left = tile_left.max(limit_left);
+                let right = tile_left.checked_add(8).ok_or(BAD)?.min(limit_right);
+                if left < right {
+                    solids.push(SolidRect {
+                        left: left.checked_sub(self.bounds.left).ok_or(BAD)?,
+                        right: right.checked_sub(self.bounds.left).ok_or(BAD)?,
+                        top,
+                        bottom,
+                    });
+                }
+            }
+        }
+        self.dead_end_down_portals = solids;
+        Ok(())
+    }
+
+    fn down_portal_blocked(&self) -> bool {
+        let x = self
+            .actor
+            .horizontal
+            .position()
+            .saturating_sub(self.bounds.left);
+        self.dead_end_down_portals
+            .iter()
+            .any(|r| x.saturating_sub(4) < r.right && x.saturating_add(4) > r.left)
+    }
+
+    fn inherit_resort_locks(&self, next: &mut Self, map: &Map<'_>) -> Result<(), TerrainError> {
+        if let Some((inventory, _, _)) = &self.resort_locks {
+            next.lobby_completed = self.lobby_completed;
+            next.resort_hallway_completed = self.resort_hallway_completed;
+            next.clutter_cleared = self.clutter_cleared;
+            next.resort_clutter_open = self.resort_clutter_open;
+            next.resort_clutter_talks = self.resort_clutter_talks;
+            next.resort_rooftop_done = self.resort_rooftop_done;
+            if next.name.starts_with("lvl_roof") && next.name != "lvl_roof07" {
+                next.rooftop_pursuit = self.rooftop_pursuit.map(|mut boss| {
+                    let camera = resort_pursuit::camera_left(
+                        next.actor.horizontal.position(),
+                        next.bounds.left,
+                        next.bounds.right,
+                    );
+                    boss.enter_camera(camera);
+                    boss
+                });
+            }
+            next.load_resort_locks(map, inventory.clone())?;
+        }
+        Ok(())
+    }
+
+    pub fn resort_lobby_phase(&self) -> Option<LobbyPhase> {
+        self.lobby.map(|lobby| lobby.phase)
+    }
+
+    pub fn resort_lobby_positions(&self) -> Option<LobbyVisual> {
+        if let Some(lobby) = self.lobby {
+            return Some(LobbyVisual {
+                npc: lobby.npc_position(),
+                door: lobby.solid().map(|_| lobby.door_center()),
+            });
+        }
+        if let Some(hall) = self.resort_hallway {
+            return Some(LobbyVisual {
+                npc: hall.npc_position(),
+                door: None,
+            });
+        }
+        if let Some(roof) = self.resort_rooftop {
+            return Some(LobbyVisual {
+                npc: roof.oshiro(),
+                door: None,
+            });
+        }
+        self.resort_clutter_meeting.map(|scene| LobbyVisual {
+            npc: (self.resort_clutter_talks & 8 == 0).then(|| scene.position()),
+            door: None,
+        })
+    }
+
+    pub fn resort_hallway_phase(&self) -> Option<LobbyPhase> {
+        self.resort_hallway.map(|hall| hall.phase)
+    }
+
+    pub fn resort_hallway_dialogue(&self) -> Option<u8> {
+        self.resort_hallway
+            .filter(|hall| hall.phase == LobbyPhase::Dialogue)
+            .map(|hall| hall.index)
+    }
+
+    pub fn resort_hallway_finish(&mut self) -> bool {
+        self.resort_hallway.as_mut().is_some_and(Hallway::finish)
+    }
+
+    pub fn rooftop_camera_left(&self) -> Option<i32> {
+        self.rooftop_pursuit.map(|_| {
+            resort_pursuit::camera_left(
+                self.actor.horizontal.position(),
+                self.bounds.left,
+                self.bounds.right,
+            )
+        })
+    }
+
+    pub fn is_rooftop_respawn(&self) -> bool {
+        self.rooftop_death && matches!(self.recovery, Recovery::Absent { .. })
+    }
+
+    pub fn rooftop_pursuer(&self) -> Option<([f32; 2], bool)> {
+        self.rooftop_pursuit.and_then(RooftopPursuit::position)
+    }
+
+    fn advance_rooftop_pursuit(&mut self, previous_y: f32) -> Option<RooftopContact> {
+        let camera = self.rooftop_camera_left()?;
+        let height = self.collider_height();
+        let x = self.actor.horizontal.position() as f32 + self.actor.horizontal.remainder();
+        let axis = self.actor.vertical.axis;
+        let y = axis.position() as f32 + axis.remainder();
+        let top = self.bounds.top as f32 + 8.0;
+        let bottom = (self.bounds.bottom as f32 - 8.0).max(top);
+        let center = (axis.position() as f32 - height as f32 / 2.0).clamp(top, bottom);
+        let boss = self.rooftop_pursuit.as_mut()?;
+        boss.step(camera, center);
+        let contact = boss.contact(x, y, previous_y, height);
+        if contact == RooftopContact::Bounce {
+            if let Some(([_, boss_y], _)) = boss.position() {
+                self.actor.vertical.axis = PixelAxis::new((boss_y - 11.0).floor() as i32);
+            }
+            self.actor.vertical.start_held_rise(-140.0);
+            self.grip.stamina = 110.0;
+            self.ordinary_dash = self.ordinary_dash.map(|old| DashControl {
+                dream_unlocked: old.dream_unlocked,
+                ..DashControl::default()
+            });
+            boss.retreat(camera);
+        }
+        Some(contact)
+    }
+
+    pub fn resort_rooftop_locked(&self) -> bool {
+        self.resort_rooftop.is_some()
+            && self.up_handoff.is_none()
+            && self.horizontal_handoff.is_none()
+    }
+
+    /// The first movement beat runs before the unimplemented ending scene.
+    pub fn resort_ending_approach_active(&self) -> bool {
+        self.rooftop_ending_run.is_some()
+    }
+
+    pub fn resort_rooftop_dialogue(&self) -> bool {
+        self.resort_rooftop_locked() && self.resort_rooftop.is_some_and(RooftopIntro::dialogue)
+    }
+
+    pub fn resort_rooftop_walking(&self) -> bool {
+        self.resort_rooftop
+            .is_some_and(|scene| scene.walk().is_some())
+    }
+
+    pub fn resort_rooftop_cue(&mut self, id: u16) -> bool {
+        let Some(scene) = &mut self.resort_rooftop else {
+            return false;
+        };
+        if scene
+            .cue(id, self.bounds.left, self.actor.horizontal.position())
+            .is_none()
+        {
+            return false;
+        }
+        if id == 1 {
+            self.grip.facing = -1;
+        }
+        true
+    }
+
+    pub fn resort_rooftop_finish(&mut self) -> bool {
+        self.resort_rooftop
+            .as_mut()
+            .is_some_and(RooftopIntro::finish)
+    }
+
+    pub fn resort_clutter_controls_locked(&self) -> bool {
+        self.resort_clutter_meeting
+            .is_some_and(ClutterMeeting::locked)
+    }
+
+    pub fn resort_clutter_dialogue(&self) -> Option<u8> {
+        self.resort_clutter_meeting
+            .filter(|scene| scene.dialogue())
+            .map(|scene| scene.index)
+    }
+
+    pub fn resort_clutter_finish(&mut self) -> bool {
+        self.resort_clutter_meeting
+            .as_mut()
+            .is_some_and(ClutterMeeting::finish)
+    }
+
+    pub fn resort_clutter_talk(&mut self, auto: bool) -> bool {
+        if !matches!(self.recovery, Recovery::Active) || self.horizontal_handoff.is_some() {
+            return false;
+        }
+        let Some(scene) = self.resort_clutter_meeting.as_mut() else {
+            return false;
+        };
+        let player = [
+            self.actor.horizontal.position(),
+            self.actor.vertical.axis.position(),
+        ];
+        if (scene.index == 3) != auto
+            || self.resort_clutter_talks & (1 << scene.index) != 0
+            || scene.locked()
+            || !scene.near(player)
+        {
+            return false;
+        }
+        scene.start(player[0]);
+        true
+    }
+
+    pub fn resort_lobby_completed(&self) -> bool {
+        self.lobby_completed
+    }
+
+    pub fn resort_lobby_talk(&mut self) -> bool {
+        if !matches!(self.recovery, Recovery::Active) || self.horizontal_handoff.is_some() {
+            return false;
+        }
+        let x = self.actor.horizontal.position();
+        let y = self.actor.vertical.axis.position();
+        let bounds = SolidRect {
+            left: x.saturating_sub(4),
+            right: x.saturating_add(4),
+            top: y.saturating_sub(self.collider_height()),
+            bottom: y,
+        };
+        self.lobby
+            .as_mut()
+            .is_some_and(|lobby| lobby.talk(bounds, x))
+    }
+
+    pub fn resort_lobby_cue(&mut self, id: u16) -> Option<u16> {
+        self.lobby.as_mut()?.cue(id)
+    }
+
+    pub fn resort_lobby_finish(&mut self) -> bool {
+        self.lobby.as_mut().is_some_and(Lobby::finish)
+    }
+
+    fn update_clutter_solids(&mut self) {
+        self.collision.clutter_solids = self
+            .resort_clutter
+            .iter()
+            .filter_map(|b| b.solid(self.clutter_cleared))
+            .chain(
+                self.resort_buttons
+                    .iter()
+                    .map(|b| b.solid(self.clutter_cleared)),
+            )
+            .chain(self.resort_clutter_gates.iter().filter_map(|gate| {
+                gate.blocked(self.resort_clutter_open, self.clutter_cleared)
+                    .map(|(r, _)| r)
+            }))
+            .collect();
+    }
+
+    fn bash_clutter_button(&mut self, x: i32, y: i32) -> bool {
+        let pressed = self
+            .resort_buttons
+            .iter()
+            .find(|button| {
+                let r = button.solid(self.clutter_cleared);
+                !button.pressed(self.clutter_cleared)
+                    && y == r.top
+                    && x.saturating_sub(4) < r.right
+                    && x.saturating_add(4) > r.left
+            })
+            .and_then(|b| b.color);
+        let Some(color) = pressed else {
+            return false;
+        };
+        self.clutter_cleared |= color.bit();
+        self.clutter_press = Some(ClutterPress::new());
+        self.resort_clutter_open = false;
+        self.update_clutter_solids();
+        true
+    }
+
+    pub fn resort_clutter_press_locked(&self) -> bool {
+        self.clutter_press.is_some()
+    }
+
+    fn advance_clutter_buttons(&mut self) -> Option<()> {
+        let x = self
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(self.bounds.left)?;
+        let y = self
+            .actor
+            .vertical
+            .axis
+            .position()
+            .checked_sub(self.bounds.top)?;
+        let mut moved = false;
+        for button in &mut self.resort_buttons {
+            let rider = self.actor.vertical.speed >= 0.0
+                && button.solid(self.clutter_cleared).supports(x, y);
+            let shift = button.step(rider, button.pressed(self.clutter_cleared), REFERENCE_DT)?;
+            moved |= shift != 0;
+            if rider && shift != 0 {
+                self.actor.vertical.axis.advance(shift as f32)?;
+            }
+        }
+        if moved {
+            self.update_clutter_solids();
+        }
+        Some(())
+    }
+
+    fn step_clutter_press(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let mut press = self.clutter_press?;
+        let mut motion = LocomotionTick {
+            before_move_grounded: false,
+            jumped: false,
+            blocked_x: false,
+            blocked_y: false,
+        };
+        if press.frozen != 0 {
+            press.frozen -= 1;
+        } else {
+            let mut actor = self.actor;
+            let block = |probe, x: i32, y: i32| {
+                x.checked_sub(self.bounds.left)
+                    .zip(y.checked_sub(self.bounds.top))
+                    .is_none_or(|(x, y)| self.collision.blocks_standing(probe, x, y))
+            };
+            motion.before_move_grounded = actor
+                .vertical
+                .is_grounded(|y| block(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+            story::settle(&mut actor, motion.before_move_grounded, false, REFERENCE_DT);
+            (motion.blocked_x, motion.blocked_y) = actor.integrate_velocity(REFERENCE_DT, block)?;
+            self.actor = actor;
+            self.advance_clutter_buttons()?;
+            press.settling -= 1;
+        }
+        if press.settling == 0 {
+            self.clutter_press = None;
+            if let Some(control) = &mut self.ordinary_dash {
+                let dream_unlocked = control.dream_unlocked;
+                *control = DashControl {
+                    dream_unlocked,
+                    ..DashControl::default()
+                };
+            }
+            self.grip.stamina = 110.0;
+        } else {
+            self.clutter_press = Some(press);
+        }
+        self.previous_jump_held = input.jump_held;
+        Some(RoomTick {
+            motion,
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
+    pub fn resort_clutter_markers(&self) -> impl Iterator<Item = ([i64; 4], ClutterColor)> + '_ {
+        let offset = [i64::from(self.bounds.left), i64::from(self.bounds.top)];
+        self.resort_clutter
+            .iter()
+            .filter_map(|b| b.solid(self.clutter_cleared).map(|r| (r, b.color)))
+            .chain(self.resort_buttons.iter().map(|b| {
+                (
+                    b.solid(self.clutter_cleared),
+                    b.color.unwrap_or(ClutterColor::Yellow),
+                )
+            }))
+            .chain(
+                self.resort_clutter_gates.iter().filter_map(|gate| {
+                    gate.blocked(self.resort_clutter_open, self.clutter_cleared)
+                }),
+            )
+            .map(move |(r, color)| {
+                (
+                    [
+                        i64::from(r.left) + offset[0],
+                        i64::from(r.top) + offset[1],
+                        i64::from(r.right) + offset[0],
+                        i64::from(r.bottom) + offset[1],
+                    ],
+                    color,
+                )
+            })
+    }
+
+    pub fn resort_dust_centers(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
+        self.dust_spinners.iter().map(|spinner| spinner.center)
+    }
+
+    pub fn resort_tendril_markers(&self) -> impl Iterator<Item = ([i64; 4], u8)> + '_ {
+        self.resort_triggers.iter().flat_map(TriggerStrip::markers)
+    }
+
+    pub fn is_dust_respawn(&self) -> bool {
+        self.dust_death && matches!(self.recovery, Recovery::Absent { .. })
+    }
+
+    fn advance_resort_dust(&mut self) -> bool {
+        let x = self.actor.horizontal.position();
+        let y = self.actor.vertical.axis.position();
+        let r = SolidRect {
+            left: x.saturating_sub(4),
+            top: y.saturating_sub(self.collider_height()),
+            right: x.saturating_add(4),
+            // The original checks player-collider components with the
+            // hurtbox, two pixels shorter at the feet in both postures.
+            bottom: y.saturating_sub(2),
+        };
+        let mut touched = false;
+        for dust in &mut self.dust_spinners {
+            touched |= dust.touches(r);
+            dust.step();
+        }
+        touched
+    }
+
+    pub fn resort_lock_opening(&self) -> bool {
+        self.resort_locks
+            .as_ref()
+            .is_some_and(|(_, _, locks)| locks.iter().any(RoomLock::is_opening))
+    }
+
+    pub fn resort_key_count(&self) -> usize {
+        self.resort_locks
+            .as_ref()
+            .map_or(0, |(inventory, _, _)| inventory.count())
+    }
+
+    pub fn resort_lock_markers(&self) -> impl Iterator<Item = ([i64; 4], bool)> + '_ {
+        let offset = [i64::from(self.bounds.left), i64::from(self.bounds.top)];
+        self.resort_locks.iter().flat_map(move |(_, keys, locks)| {
+            keys.iter()
+                .filter(|key| !key.taken)
+                .map(|key| (key.hitbox, true))
+                .chain(
+                    locks
+                        .iter()
+                        .filter(|lock| !lock.open)
+                        .map(|lock| (lock.solid, false)),
+                )
+                .map(move |(r, key)| {
+                    (
+                        [
+                            i64::from(r.left) + offset[0],
+                            i64::from(r.top) + offset[1],
+                            i64::from(r.right) + offset[0],
+                            i64::from(r.bottom) + offset[1],
+                        ],
+                        key,
+                    )
+                })
+        })
+    }
+
+    fn advance_resort_locks(&mut self) {
+        let height = self.collider_height();
+        let Some((inventory, keys, locks)) = &mut self.resort_locks else {
+            return;
+        };
+        let x = self
+            .actor
+            .horizontal
+            .position()
+            .saturating_sub(self.bounds.left);
+        let y = self
+            .actor
+            .vertical
+            .axis
+            .position()
+            .saturating_sub(self.bounds.top);
+        let mut opening = locks.iter().any(RoomLock::is_opening);
+        let player = SolidRect {
+            left: x.saturating_sub(4),
+            right: x.saturating_add(4),
+            top: y.saturating_sub(height),
+            bottom: y,
+        };
+        for key in keys {
+            key.observe(inventory, &self.name, player);
+        }
+        for (i, lock) in locks.iter_mut().enumerate() {
+            if lock.is_opening() {
+                lock.step(inventory, &self.name);
+            } else if !opening && lock.begin(inventory, player) {
+                self.collision.lock_solids[i] = None;
+                let [tx, ty] = lock.center();
+                let dx = tx - x;
+                let from_y = y.saturating_sub(height / 2);
+                let dy = ty - from_y;
+                let steps = dx.abs().max(dy.abs()).max(1);
+                if (1..=steps).any(|s| {
+                    self.collision
+                        .point_solid(x + dx * s / steps, from_y + dy * s / steps)
+                }) {
+                    lock.interrupt();
+                } else {
+                    opening = true;
+                }
+            }
+            self.collision.lock_solids[i] = (!lock.open).then_some(lock.solid);
+        }
+    }
+
     pub fn enable_dash_refills(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
         let level = map
             .root
@@ -936,7 +1681,14 @@ impl RoomRun {
             return Ok(());
         }
         let room = Self::find_room(map, &self.name)?;
-        let blocks = room
+        let origin = [self.bounds.left, self.bounds.top];
+        let to_world = |left: i32, top: i32| {
+            origin[0]
+                .checked_add(left)
+                .zip(origin[1].checked_add(top))
+                .map(|(x, y)| [x, y])
+        };
+        let (blocks, paths): (Vec<_>, Vec<_>) = room
             .children
             .iter()
             .filter(|n| n.name == "entities")
@@ -952,32 +1704,388 @@ impl RoomRun {
                 };
                 let right = left.checked_add(extent("width")?).ok_or(BAD)?;
                 let bottom = top.checked_add(extent("height")?).ok_or(BAD)?;
-                Ok(DreamRect {
-                    body: SolidRect {
-                        left,
-                        top,
-                        right,
-                        bottom,
+                let node = n.children.iter().find(|n| n.name == "node");
+                let path = if let Some(node) = node {
+                    let x = coord(node, "x").ok_or(BAD)?;
+                    let y = coord(node, "y").ok_or(BAD)?;
+                    to_world(
+                        x.checked_add(right - left).ok_or(BAD)?,
+                        y.checked_add(bottom - top).ok_or(BAD)?,
+                    )
+                    .ok_or(BAD)?;
+                    let from = to_world(left, top).ok_or(BAD)?;
+                    let to = to_world(x, y).ok_or(BAD)?;
+                    let fast = n.attributes.iter().any(|(key, value)| {
+                        *key == "fastMoving" && matches!(value, Value::Bool(true))
+                    });
+                    DreamPath::new(from, to, fast)
+                } else {
+                    None
+                };
+                Ok((
+                    DreamRect {
+                        body: SolidRect {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        },
+                        has_path: node.is_some(),
+                        collidable: true,
                     },
-                    has_path: n.children.iter().any(|n| n.name == "node"),
+                    path,
+                ))
+            })
+            .collect::<Result<Vec<_>, TerrainError>>()?
+            .into_iter()
+            .unzip();
+        let mirror = room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|n| &n.children)
+            .filter(|n| n.name == "dreammirror")
+            .map(|n| {
+                let x = self
+                    .bounds
+                    .left
+                    .checked_add(coord(n, "x")?)
+                    .filter(|x| x.checked_add(8).is_some() && x.checked_sub(8).is_some())?;
+                let y = self.bounds.top.checked_add(coord(n, "y")?)?;
+                Some(DreamMirror {
+                    feet: [x, y],
+                    beat: MirrorBeat::Waiting,
                 })
             })
-            .collect::<Result<Vec<_>, TerrainError>>()?;
+            .collect::<Option<Vec<_>>>()
+            .filter(|mirrors| mirrors.len() <= 1)
+            .ok_or(TerrainError("invalid dream mirror geometry"))?;
+        self.dream_mirror = mirror.first().copied();
+        self.dream_paths = paths;
         self.collision.dormant_dreams = Some(blocks);
         Ok(())
     }
 
-    /// Unlock travel through stationary authored dream blocks. Old Site
-    /// starts with this disabled; a direct room probe can explicitly unlock it.
+    /// Unlock dream flight and start the current room's authored block paths.
+    /// Old Site begins dormant; a direct room probe can explicitly unlock it.
     pub fn enable_dream_dash(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
         if self.ordinary_dash.is_none() {
             return Err(TerrainError("dream dash requires ordinary dash"));
         }
         self.enable_dormant_dream_blocks(map)?;
+        self.dream_paths_started = true;
         if let Some(control) = &mut self.ordinary_dash {
             control.dream_unlocked = true;
         }
         Ok(())
+    }
+
+    pub fn dream_blocks_enabled(&self) -> bool {
+        self.collision.dormant_dreams.is_some()
+    }
+
+    pub fn enable_old_site_story(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        self.old_site_story = true;
+        let phone = match self.name.as_str() {
+            "lvl_13" => Some(PhoneKind::Dream),
+            "lvl_end_6" => Some(PhoneKind::Awake),
+            _ => None,
+        };
+        if let Some(kind) = phone {
+            self.phone_scene = PhoneScene::from_room(
+                Self::find_room(map, &self.name)?,
+                [self.bounds.left, self.bounds.top],
+                kind,
+            )?;
+        }
+
+        if !matches!(
+            self.name.as_str(),
+            "lvl_3"
+                | "lvl_4"
+                | "lvl_5"
+                | "lvl_6"
+                | "lvl_7"
+                | "lvl_8"
+                | "lvl_9"
+                | "lvl_9b"
+                | "lvl_10"
+        ) {
+            return Ok(());
+        }
+        let room = Self::find_room(map, &self.name)?;
+        if matches!(self.name.as_str(), "lvl_6" | "lvl_7" | "lvl_9" | "lvl_10") {
+            self.switch_gate = SwitchGate::load(room)?;
+            self.collision.switch_solid = self.switch_gate.as_ref().map(SwitchGate::solid);
+        }
+        const BAD: TerrainError = TerrainError("invalid Old Site pursuer geometry");
+        let anchors = room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|group| &group.children)
+            .filter(|n| n.name == "darkChaser")
+            .take(9)
+            .map(|chaser| {
+                let x = coord(chaser, "x")
+                    .and_then(|x| self.bounds.left.checked_add(x))
+                    .filter(|x| x.checked_add(8).is_some())
+                    .ok_or(BAD)?;
+                let y = coord(chaser, "y")
+                    .and_then(|y| self.bounds.top.checked_add(y))
+                    .filter(|y| y.checked_sub(24).is_some())
+                    .ok_or(BAD)?;
+                Ok([x, y])
+            })
+            .collect::<Result<Vec<_>, TerrainError>>()?;
+        if anchors.len() > 8 {
+            return Err(BAD);
+        }
+        if self.badeline_intro_seen && !anchors.is_empty() {
+            self.badeline_pursuit = Some(Pursuit::new(anchors.into_iter(), self.trail_pose()));
+        } else if self.name == "lvl_3" {
+            if let [anchor] = anchors.as_slice() {
+                self.badeline_intro = Some(BadelineIntro {
+                    anchor: *anchor,
+                    age: None,
+                    cues: 0,
+                    reveal_age: None,
+                    laughing: false,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn inherit_old_site_story(&self, next: &mut Self, map: &Map<'_>) -> Result<(), TerrainError> {
+        if self.old_site_story {
+            next.badeline_intro_seen = self.badeline_intro_seen;
+            next.enable_old_site_story(map)?;
+        }
+        Ok(())
+    }
+
+    pub fn old_site_phone_view(&self) -> Option<(PhoneKind, [i32; 2], bool, bool)> {
+        self.phone_scene
+            .map(|phone| (phone.kind, phone.feet, phone.handset, phone.shadow))
+    }
+
+    pub fn old_site_phone_dialogue(&self, kind: PhoneKind) -> bool {
+        self.phone_scene
+            .is_some_and(|scene| scene.kind == kind && scene.dialogue())
+    }
+
+    pub fn old_site_phone_ending(&self) -> bool {
+        self.phone_scene.is_some_and(PhoneScene::ending)
+    }
+
+    pub fn old_site_phone_facing(&self) -> Option<Direction> {
+        self.phone_scene
+            .filter(|scene| scene.is_active())
+            .map(|scene| {
+                if scene.facing_left {
+                    Direction::Left
+                } else {
+                    Direction::Right
+                }
+            })
+    }
+
+    pub fn old_site_phone_state(&self) -> Option<(PhoneKind, bool, bool)> {
+        self.phone_scene
+            .map(|scene| (scene.kind, scene.is_active(), scene.done()))
+    }
+
+    pub fn old_site_phone_cue(&mut self, id: u16) -> Option<u16> {
+        (id == 0).then_some(())?;
+        self.phone_scene.as_mut()?.reveal_shadow()
+    }
+
+    pub fn finish_old_site_phone(&mut self) -> bool {
+        self.phone_scene
+            .as_mut()
+            .is_some_and(PhoneScene::confirm_dialogue)
+    }
+
+    pub fn old_site_awake_room(&self, map: &Map<'_>) -> Result<Self, TerrainError> {
+        match self.old_site_phone_state() {
+            Some((PhoneKind::Dream, true, true)) => (),
+            _ => return Err(TerrainError("Old Site dream phonecall has not ended")),
+        }
+        let name = "lvl_end_0";
+        let [x, y] = Self::spawn_at(map, name, 0)?;
+        let mut next = Self::load(
+            map,
+            name,
+            NormalLocomotion {
+                horizontal: PixelAxis::new(x),
+                horizontal_speed: 0.0,
+                vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+            },
+        )?;
+        next.enable_ordinary_dash();
+        next.enable_buffered_jump();
+        next.enable_timed_side_handoffs();
+        next.enable_old_site_story(map)?;
+        next.enable_old_site_wake();
+        next.enable_spike_respawn(map)?;
+        next.enable_floor_springs(map)?;
+        next.enable_zip_movers(map)?;
+        next.enable_crumble_blocks(map)?;
+        next.enable_falling_blocks(map)?;
+        next.enable_dash_blocks(map)?;
+        next.enable_dash_refills(map)?;
+        Ok(next)
+    }
+
+    pub fn old_site_switch_markers(&self) -> impl Iterator<Item = ([i64; 4], Option<bool>)> + '_ {
+        let project = |r: SolidRect| {
+            let [x, y] = [i64::from(self.bounds.left), i64::from(self.bounds.top)];
+            [
+                x + i64::from(r.left),
+                y + i64::from(r.top),
+                x + i64::from(r.right),
+                y + i64::from(r.bottom),
+            ]
+        };
+        self.switch_gate.iter().flat_map(move |gate| {
+            std::iter::once((project(gate.solid()), None)).chain(
+                gate.controls()
+                    .map(move |(switch, active)| (project(switch), Some(active))),
+            )
+        })
+    }
+
+    pub fn badeline_intro_active(&self) -> bool {
+        !self.badeline_intro_seen && self.badeline_intro.is_some_and(|intro| intro.age.is_some())
+    }
+
+    pub fn badeline_intro_seen(&self) -> bool {
+        self.badeline_intro_seen
+    }
+
+    pub fn badeline_dialogue_ready(&self) -> bool {
+        !self.badeline_intro_seen
+            && self
+                .badeline_intro
+                .and_then(|intro| intro.age)
+                .is_some_and(|age| age >= 60)
+    }
+
+    pub fn badeline_intro_cue(&mut self, id: u16) -> Option<u16> {
+        if !self.badeline_dialogue_ready() {
+            return None;
+        }
+        let intro = self.badeline_intro.as_mut()?;
+        if id != intro.cues {
+            return None;
+        }
+        let wait = match id {
+            0 => {
+                self.grip.facing = -1;
+                72
+            }
+            1 => {
+                intro.reveal_age = Some(0);
+                132
+            }
+            2 => {
+                intro.laughing = true;
+                12
+            }
+            3 => {
+                intro.laughing = false;
+                0
+            }
+            _ => return None,
+        };
+        intro.cues += 1;
+        Some(wait)
+    }
+
+    pub fn badeline_intro_finish(&mut self) -> bool {
+        if !self.badeline_dialogue_ready()
+            || self.badeline_intro.is_none_or(|intro| intro.cues != 4)
+        {
+            return false;
+        }
+        let Some((origin, _)) = self.badeline_intro_visual() else {
+            return false;
+        };
+        self.badeline_intro_seen = true;
+        self.grip.facing = 1;
+        self.badeline_pursuit = Some(Pursuit::new([origin].into_iter(), self.trail_pose()));
+        true
+    }
+
+    fn trail_pose(&self) -> TrailPose {
+        TrailPose {
+            feet: [
+                self.actor.horizontal.position(),
+                self.actor.vertical.axis.position(),
+            ],
+            left: self.grip.facing < 0,
+        }
+    }
+
+    pub fn badeline_ghosts(&self) -> impl Iterator<Item = ([f32; 2], bool)> + '_ {
+        self.badeline_pursuit.iter().flat_map(Pursuit::visual)
+    }
+
+    pub fn is_badeline_respawn(&self) -> bool {
+        self.badeline_death && matches!(self.recovery, Recovery::Absent { .. })
+    }
+
+    pub fn badeline_intro_visual(&self) -> Option<([i32; 2], bool)> {
+        let intro = self.badeline_intro?;
+        if self.badeline_intro_seen {
+            return None;
+        }
+        // Camera motion and the reveal's particles are not part of this preview.
+        let age = intro.reveal_age?;
+        if age < 12 {
+            return None;
+        }
+        let t = (f32::from(age - 12) / 60.0).min(1.0);
+        let ease = if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            let q = 1.0 - t;
+            1.0 - 4.0 * q * q * q
+        };
+        let [x, y] = intro.anchor;
+        Some((
+            [
+                x + (ease * 8.0).round() as i32,
+                y - (ease * 24.0).round() as i32,
+            ],
+            intro.laughing,
+        ))
+    }
+
+    pub fn badeline_intro_facing(&self) -> Option<Direction> {
+        self.badeline_intro_active()
+            .then_some(if self.grip.facing < 0 {
+                Direction::Left
+            } else {
+                Direction::Right
+            })
+    }
+
+    pub fn dream_dash_unlocked(&self) -> bool {
+        self.ordinary_dash.is_some_and(|c| c.dream_unlocked)
+    }
+
+    pub fn dream_mirror_visual(&self) -> Option<([i32; 2], bool)> {
+        self.dream_mirror
+            .map(|mirror| (mirror.feet, self.dream_dash_unlocked()))
+    }
+
+    pub fn dream_mirror_cinematic(&self) -> bool {
+        !self.dream_dash_unlocked()
+            && self
+                .dream_mirror
+                .is_some_and(|mirror| matches!(mirror.beat, MirrorBeat::Scene { .. }))
     }
 
     pub fn is_dream_dashing(&self) -> bool {
@@ -1183,7 +2291,7 @@ impl RoomRun {
     }
 
     pub fn enable_old_site_wake(&mut self) {
-        if self.name == "lvl_start" {
+        if matches!(self.name.as_str(), "lvl_start" | "lvl_end_0") {
             self.old_site_wake = Some(0);
         }
     }
@@ -1636,6 +2744,280 @@ impl RoomRun {
         )
     }
 
+    fn step_dream_mirror(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let mut mirror = self.dream_mirror?;
+        let MirrorBeat::Scene {
+            age,
+            side,
+            mut settling,
+            mut end,
+        } = mirror.beat
+        else {
+            return None;
+        };
+        let age = age.checked_add(1)?;
+        let goal = mirror.feet[0].checked_add(side * 8)?;
+        let mut actor = self.actor;
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(self.bounds.left)
+                .zip(y.checked_sub(self.bounds.top))
+                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+        };
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+        let mut pending_speed = None;
+        if age >= MIRROR_WALK_CUE && !settling {
+            let at_goal = i64::from(actor.horizontal.position()).abs_diff(i64::from(goal)) <= 4;
+            if at_goal {
+                settling = true;
+            } else {
+                // Script input changes speed after the player has consumed
+                // the previous update's velocity for this part of the walk.
+                pending_speed = Some(
+                    (actor.horizontal_speed - side as f32 * (1000.0 * REFERENCE_DT))
+                        .clamp(-90.0, 90.0),
+                );
+            }
+        }
+        story::settle(&mut actor, grounded, pending_speed.is_some(), REFERENCE_DT);
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
+        if blocked_x && pending_speed.is_some() {
+            settling = true;
+        } else if let Some(speed) = pending_speed {
+            actor.horizontal_speed = speed;
+        }
+        if settling && end.is_none() && actor.horizontal_speed == 0.0 {
+            // The authored reflection sequence takes two additional
+            // updates when it starts from the right-hand approach.
+            let delay = MIRROR_RELEASE_AFTER_SETTLING + if side > 0 { 2 } else { 0 };
+            end = Some(age.checked_add(delay)?);
+        }
+        if end == Some(age) {
+            if !blocks(
+                CollisionProbe::Horizontal,
+                goal,
+                actor.vertical.axis.position(),
+            ) {
+                actor.horizontal = PixelAxis::from_snapshot(goal, actor.horizontal.remainder())?;
+            }
+            actor.horizontal_speed = 0.0;
+            actor.vertical.speed = 0.0;
+            if let Some(control) = &mut self.ordinary_dash {
+                *control = DashControl {
+                    dream_unlocked: true,
+                    ..DashControl::default()
+                };
+            }
+        }
+        mirror.beat = MirrorBeat::Scene {
+            age,
+            side,
+            settling,
+            end,
+        };
+        self.dream_mirror = Some(mirror);
+        self.actor = actor;
+        self.previous_jump_held = input.jump_held;
+        self.grip.facing = -side;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
+    fn step_badeline_intro(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let intro = self.badeline_intro.as_mut()?;
+        intro.age = Some(intro.age?.saturating_add(1));
+        intro.reveal_age = intro.reveal_age.map(|age| age.saturating_add(1));
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(self.bounds.left)
+                .zip(y.checked_sub(self.bounds.top))
+                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+        };
+        let mut actor = self.actor;
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+        story::settle(&mut actor, grounded, false, REFERENCE_DT);
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
+        self.actor = actor;
+        self.previous_jump_held = input.jump_held;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
+    fn step_old_site_phone(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let scene = self.phone_scene.as_mut()?;
+        let mut actor = self.actor;
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(self.bounds.left)
+                .zip(y.checked_sub(self.bounds.top))
+                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+        };
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+        let mut moving = false;
+        if let Some(walk) = scene.next_walk(actor.horizontal.position()) {
+            let y = actor.vertical.axis.position();
+            moving = walk.drive(&mut actor, REFERENCE_DT, |x| {
+                blocks(CollisionProbe::Horizontal, x, y)
+            });
+            if !moving {
+                scene.walked();
+            }
+        }
+        story::settle(&mut actor, grounded, moving, REFERENCE_DT);
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
+        self.actor = actor;
+        self.grip.facing = if scene.facing_left { -1 } else { 1 };
+        self.previous_jump_held = input.jump_held;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
+    fn step_resort_dialogue(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let mut refresh_gates = false;
+        let mut actor = self.actor;
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(self.bounds.left)
+                .zip(y.checked_sub(self.bounds.top))
+                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+        };
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+        let mut moving = false;
+        let roof_holds_height = self.resort_rooftop.is_some() || self.rooftop_ending_run.is_some();
+        if let Some(scene) = self.lobby.as_mut() {
+            if let Some(walk) = scene.step(actor.horizontal.position()) {
+                let y = actor.vertical.axis.position();
+                moving = walk.drive(&mut actor, REFERENCE_DT, |x| {
+                    blocks(CollisionProbe::Horizontal, x, y)
+                });
+                if !moving {
+                    scene.stop_walk();
+                }
+            }
+        } else if let Some(scene) = self.resort_hallway.as_mut() {
+            scene.advance();
+            if scene.phase == LobbyPhase::Open {
+                self.resort_hallway_completed |= 1 << scene.index;
+            }
+        } else if let Some(scene) = self.resort_rooftop.as_mut() {
+            if let Some(walk) = scene.walk() {
+                let y = actor.vertical.axis.position();
+                moving = walk.drive(&mut actor, REFERENCE_DT, |x| {
+                    blocks(CollisionProbe::Horizontal, x, y)
+                });
+                if !moving {
+                    scene.stop_walking();
+                }
+            }
+            if scene.advance() {
+                let origin = scene.pursuit_origin();
+                self.resort_rooftop = None;
+                self.resort_rooftop_done = true;
+                self.grip.facing = 1;
+                let x = actor
+                    .horizontal
+                    .position()
+                    .max(self.bounds.left.checked_add(170)?);
+                if !blocks(
+                    CollisionProbe::Horizontal,
+                    x,
+                    actor.vertical.axis.position(),
+                ) {
+                    actor.horizontal = PixelAxis::from_snapshot(x, actor.horizontal.remainder())?;
+                }
+                let camera = resort_pursuit::camera_left(
+                    actor.horizontal.position(),
+                    self.bounds.left,
+                    self.bounds.right,
+                );
+                self.rooftop_pursuit = Some(RooftopPursuit::new(origin, camera));
+            }
+        } else if let Some(run) = &mut self.rooftop_ending_run {
+            moving = run.drive(&mut actor, REFERENCE_DT);
+            if moving {
+                self.grip.facing = actor.horizontal_speed.signum() as i32;
+            }
+        } else if let Some(scene) = self.resort_clutter_meeting.as_mut() {
+            if let Some(walk) = scene.walk() {
+                let y = actor.vertical.axis.position();
+                moving = walk.drive(&mut actor, REFERENCE_DT, |x| {
+                    blocks(CollisionProbe::Horizontal, x, y)
+                });
+                if !moving {
+                    scene.walked();
+                }
+            }
+            if scene.advance() {
+                self.resort_clutter_talks |= 1 << scene.index;
+                self.resort_clutter_open = scene.index < 3;
+                refresh_gates = true;
+            }
+        }
+        if roof_holds_height {
+            // The authored rooftop walk holds the scene's starting elevation.
+            actor.vertical.speed = 0.0;
+        }
+        story::settle(
+            &mut actor,
+            grounded || roof_holds_height,
+            moving,
+            REFERENCE_DT,
+        );
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
+        if self.rooftop_ending_run.is_some()
+            && (blocked_x || !moving && actor.horizontal_speed == 0.0)
+        {
+            self.rooftop_ending_run = None;
+        }
+        if refresh_gates {
+            self.update_clutter_solids();
+        }
+        if self.resort_lobby_phase() == Some(LobbyPhase::Open) {
+            self.collision.lobby_solid = None;
+            self.lobby_completed = true;
+        }
+        self.actor = actor;
+        self.previous_jump_held = input.jump_held;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded || roof_holds_height,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
     fn advance_lifecycle(
         &mut self,
         map: &Map<'_>,
@@ -1668,6 +3050,41 @@ impl RoomRun {
                 ));
             }
             Recovery::Active => {
+                if self.clutter_press.is_some() {
+                    let row = self
+                        .step_clutter_press(input)
+                        .ok_or(TerrainError("invalid resort switch motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
+                if self.lobby.is_some_and(Lobby::controls_locked)
+                    || self.resort_hallway.is_some_and(Hallway::controls_locked)
+                    || self.resort_clutter_controls_locked()
+                    || self.resort_rooftop_locked()
+                    || self.resort_ending_approach_active()
+                {
+                    let row = self
+                        .step_resort_dialogue(input)
+                        .ok_or(TerrainError("invalid resort scene motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
+                if self.phone_scene.is_some_and(PhoneScene::is_active) {
+                    let row = self
+                        .step_old_site_phone(input)
+                        .ok_or(TerrainError("invalid phone scene motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
+                if self.badeline_intro_active() {
+                    let row = self
+                        .step_badeline_intro(input)
+                        .ok_or(TerrainError("invalid Old Site introduction motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
+                if self.dream_mirror_cinematic() {
+                    let row = self
+                        .step_dream_mirror(input)
+                        .ok_or(TerrainError("invalid dream mirror motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
                 if self.city_campfire_phase() != CityCampfirePhase::Exploring {
                     let row = self
                         .step_city_ending(input)
@@ -1677,16 +3094,70 @@ impl RoomRun {
                 let handing_off = self.up_handoff.is_some()
                     || self.down_handoff.is_some()
                     || self.horizontal_handoff.is_some();
+                if !handing_off {
+                    if let Some(boss) = &mut self.rooftop_pursuit {
+                        if boss.freeze_world_next() {
+                            boss.advance_hitstop();
+                            return Ok((
+                                RoomTick {
+                                    motion: LocomotionTick {
+                                        before_move_grounded: false,
+                                        jumped: false,
+                                        blocked_x: false,
+                                        blocked_y: false,
+                                    },
+                                    left_bounds: false,
+                                    side_exit: None,
+                                },
+                                LifecycleEvent::Active,
+                            ));
+                        }
+                    }
+                }
                 let dash_frozen = self
                     .ordinary_dash
                     .is_some_and(DashControl::freezes_world_next);
                 self.zip_lift.age();
+                if !handing_off && !dash_frozen {
+                    // This shelf samples the prior rider posture before the
+                    // player's update, including on the tick they leave.
+                    self.advance_resort_shelves()?;
+                    self.advance_travel_platforms()?;
+                    self.advance_wind()?;
+                    let height = self.collider_height();
+                    for strip in &mut self.resort_triggers {
+                        strip.advance(self.actor, height, REFERENCE_DT);
+                    }
+                }
+                let before_clouds = self.actor;
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
+                if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
+                    if self.clutter_press.is_none() && !self.resort_buttons.is_empty() {
+                        self.advance_clutter_buttons()
+                            .ok_or(TerrainError("invalid resort button support"))?;
+                    }
+                    self.advance_clouds(before_clouds, row.motion.jumped)?;
+                    if self.wind.active() {
+                        let x = self
+                            .actor
+                            .horizontal
+                            .position()
+                            .saturating_sub(self.bounds.left);
+                        let y = self
+                            .actor
+                            .vertical
+                            .axis
+                            .position()
+                            .saturating_sub(self.bounds.top);
+                        self.wind.observe(x, y, self.collider_height());
+                    }
+                }
                 if !handing_off
                     && !row.left_bounds
                     && row.side_exit.is_none()
-                    && self.advance_zip_movers()?
+                    && (self.advance_zip_movers()?
+                        | (!dash_frozen && self.advance_dream_paths()?))
                 {
                     row.left_bounds = !self.in_bounds();
                     row.side_exit = self.side_exit();
@@ -1705,8 +3176,65 @@ impl RoomRun {
                     self.advance_falling_blocks()?;
                 }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
+                    self.advance_switch_gate()?;
                     self.update_spike_checkpoint();
+                    if row.motion.before_move_grounded
+                        && !row.motion.jumped
+                        && !self.badeline_intro_seen
+                    {
+                        if let Some(intro) = &mut self.badeline_intro {
+                            intro.age = Some(0);
+                        }
+                    }
+                    if self.ordinary_dash.is_some() && !self.dream_dash_unlocked() {
+                        let height = self.collider_height();
+                        if let Some(mirror) = &mut self.dream_mirror {
+                            mirror.observe(
+                                self.actor.horizontal.position(),
+                                self.actor.vertical.axis.position(),
+                                height,
+                            );
+                        }
+                    }
                 }
+                let chaser_death = if !handing_off
+                    && !dash_frozen
+                    && row.side_exit.is_none()
+                    && !row.left_bounds
+                {
+                    let pose = self.trail_pose();
+                    let height = self.collider_height();
+                    self.badeline_pursuit.as_mut().is_some_and(|pursuit| {
+                        pursuit.step(pose);
+                        pursuit.touched(pose, height)
+                    })
+                } else {
+                    false
+                };
+                let rooftop_death = !handing_off
+                    && !dash_frozen
+                    && row.side_exit.is_none()
+                    && !row.left_bounds
+                    && self.advance_rooftop_pursuit(
+                        before_clouds.vertical.axis.position() as f32
+                            + before_clouds.vertical.axis.remainder(),
+                    ) == Some(RooftopContact::Hit);
+                let dead_end_descent =
+                    row.side_exit == Some(SideExit::Down) && self.down_portal_blocked();
+                let dust_death = !handing_off
+                    && !dash_frozen
+                    && row.side_exit.is_none()
+                    && !row.left_bounds
+                    && self.advance_resort_dust();
+                let player_height = self.collider_height();
+                let tendril_death = !handing_off
+                    && !dash_frozen
+                    && row.side_exit.is_none()
+                    && !row.left_bounds
+                    && self
+                        .resort_triggers
+                        .iter_mut()
+                        .any(|strip| strip.touch(self.actor, player_height));
                 let spike_death = self
                     .spike_checkpoint
                     .as_ref()
@@ -1717,10 +3245,23 @@ impl RoomRun {
                         && row.left_bounds
                         && p.passed(self.actor.vertical.axis.position(), self.collider_height())
                 });
-                let death = if self.ordinary_dash.is_some_and(|c| c.dream_crash) {
+                let death = if chaser_death
+                    || dust_death
+                    || rooftop_death
+                    || tendril_death
+                    || dead_end_descent
+                    || self.ordinary_dash.is_some_and(|c| c.dream_crash)
+                {
                     let level = Self::find_room(map, &self.name)?;
-                    let spawn = nearest_spawn(level, self.bounds, self.entry)
-                        .ok_or(TerrainError("missing dream dash respawn"))?;
+                    let spawn = if rooftop_death && self.name == "lvl_roof00" {
+                        [
+                            self.bounds.left.saturating_add(170),
+                            self.bounds.top.saturating_add(160),
+                        ]
+                    } else {
+                        nearest_spawn(level, self.bounds, self.entry)
+                            .ok_or(TerrainError("missing hazard respawn point"))?
+                    };
                     Some((SPIKE_RELOAD_TICKS, spawn))
                 } else {
                     None
@@ -1728,12 +3269,19 @@ impl RoomRun {
                 .or_else(|| spike_death.map(|p| (SPIKE_RELOAD_TICKS, p.spawn)))
                 .or_else(|| fall_death.map(|p| (DEATH_RELOAD_TICKS, p.spawn)));
                 if let Some((ticks, spawn)) = death {
+                    self.badeline_death = chaser_death;
+                    self.dust_death = dust_death;
+                    self.rooftop_death = rooftop_death;
                     self.actor.horizontal_speed = 0.0;
                     self.actor.vertical.speed = 0.0;
                     self.recovery = Recovery::Absent {
                         ticks,
                         spawn,
-                        fell: spike_death.is_none(),
+                        fell: !chaser_death
+                            && !dust_death
+                            && !rooftop_death
+                            && !tendril_death
+                            && spike_death.is_none(),
                     };
                     row.left_bounds = false;
                     row.side_exit = None;
@@ -1743,10 +3291,28 @@ impl RoomRun {
                     self.bounce_from_floor_spring()?;
                     if !dash_frozen {
                         self.advance_dash_refills();
+                        self.advance_resort_locks();
                     }
                 }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
                     self.sample_city_ending();
+                    if let Some(hall) = &mut self.resort_hallway {
+                        hall.observe(self.actor.horizontal.position());
+                    }
+                    self.resort_clutter_talk(true);
+                    if self.phone_scene.is_some() {
+                        let x = self.actor.horizontal.position();
+                        let y = self.actor.vertical.axis.position();
+                        let player = SolidRect {
+                            left: x.saturating_sub(4),
+                            right: x.saturating_add(4),
+                            top: y.saturating_sub(self.collider_height()),
+                            bottom: y,
+                        };
+                        if let Some(scene) = self.phone_scene.as_mut() {
+                            scene.observe(player);
+                        }
+                    }
                 }
                 return Ok((row, LifecycleEvent::Active));
             }
@@ -1764,6 +3330,16 @@ impl RoomRun {
                         vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
                     },
                 )?;
+                self.inherit_old_site_story(&mut fresh, map)?;
+                self.inherit_resort_locks(&mut fresh, map)?;
+                if let Some(camera) = fresh.rooftop_camera_left() {
+                    let mut boss = RooftopPursuit::new(
+                        [camera.saturating_sub(48), y.saturating_sub(32)],
+                        camera,
+                    );
+                    boss.retreat(camera);
+                    fresh.rooftop_pursuit = Some(boss);
+                }
                 if self.ordinary_dash.is_some() {
                     fresh.enable_ordinary_dash();
                 }
@@ -1939,6 +3515,169 @@ impl RoomRun {
         Ok(())
     }
 
+    fn advance_resort_shelves(&mut self) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("sinking shelf coordinate overflow");
+        if self.resort_shelves.is_empty() {
+            return Ok(());
+        }
+        let crouched = self.grip.crouched;
+        let x = self
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(self.bounds.left)
+            .ok_or(BAD)?;
+        let axis = &mut self.actor.vertical.axis;
+        let mut y = axis.position().checked_sub(self.bounds.top).ok_or(BAD)?;
+        for shelf in &mut self.resort_shelves {
+            let riding = self.collision.one_way_supports(shelf.slot, x, y);
+            let top = shelf
+                .step(riding.then_some(crouched), REFERENCE_DT)
+                .ok_or(BAD)?;
+            let delta = self.collision.move_one_way(shelf.slot, top, true);
+            if riding && delta != 0 {
+                let probe = if delta < 0 {
+                    CollisionProbe::Up
+                } else {
+                    CollisionProbe::Down
+                };
+                y = carry_solid_rider(axis, y, delta, |next| {
+                    self.collision.blocks_posture(probe, x, next, crouched)
+                })
+                .ok_or(BAD)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn advance_clouds(
+        &mut self,
+        before: NormalLocomotion,
+        jumped: bool,
+    ) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("cloud coordinate overflow");
+        if self.clouds.is_empty() {
+            return Ok(());
+        }
+        let [ox, oy] = [self.bounds.left, self.bounds.top];
+        let x_before = before.horizontal.position().checked_sub(ox).ok_or(BAD)?;
+        let y_before = before.vertical.axis.position().checked_sub(oy).ok_or(BAD)?;
+        let x = self
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(ox)
+            .ok_or(BAD)?;
+        let crouched = self.grip.crouched;
+        let vertical = &mut self.actor.vertical;
+        for cloud in &mut self.clouds {
+            let y = vertical.axis.position().checked_sub(oy).ok_or(BAD)?;
+            let riding = !jumped
+                && y == y_before
+                && before.vertical.speed >= 0.0
+                && vertical.speed >= 0.0
+                && self
+                    .collision
+                    .one_way_supports(cloud.slot, x_before, y_before)
+                && self.collision.one_way_supports(cloud.slot, x, y);
+            let frame = cloud.step(riding, REFERENCE_DT).ok_or(BAD)?;
+            let delta = self
+                .collision
+                .move_one_way(cloud.slot, frame.top, frame.solid);
+            if riding && frame.solid && delta != 0 {
+                let probe = if delta < 0 {
+                    CollisionProbe::Up
+                } else {
+                    CollisionProbe::Down
+                };
+                carry_solid_rider(&mut vertical.axis, y, delta, |next| {
+                    self.collision.blocks_posture(probe, x, next, crouched)
+                })
+                .ok_or(BAD)?;
+            }
+            if frame.launch {
+                vertical.speed = -200.0;
+            }
+        }
+        Ok(())
+    }
+
+    fn advance_travel_platforms(&mut self) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("moving platform coordinate overflow");
+        if self.travel_platforms.is_empty() {
+            return Ok(());
+        }
+        let [ox, oy] = [self.bounds.left, self.bounds.top];
+        let crouched = self.grip.crouched;
+        let mut x = self
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(ox)
+            .ok_or(BAD)?;
+        let mut y = self
+            .actor
+            .vertical
+            .axis
+            .position()
+            .checked_sub(oy)
+            .ok_or(BAD)?;
+        for motor in &mut self.travel_platforms {
+            let riding = self.actor.vertical.speed >= 0.0
+                && self.collision.one_way_supports(motor.slot, x, y);
+            let [left, top] = motor.step(riding, REFERENCE_DT).ok_or(BAD)?;
+            let [dx, dy] = self.collision.move_span(motor.slot, left, top).ok_or(BAD)?;
+            if !riding {
+                continue;
+            }
+            if dx != 0 {
+                x = carry_solid_rider(&mut self.actor.horizontal, x, dx, |next| {
+                    self.collision
+                        .blocks_posture(CollisionProbe::Horizontal, next, y, crouched)
+                })
+                .ok_or(BAD)?;
+            }
+            if dy != 0 {
+                let probe = if dy < 0 {
+                    CollisionProbe::Up
+                } else {
+                    CollisionProbe::Down
+                };
+                y = carry_solid_rider(&mut self.actor.vertical.axis, y, dy, |next| {
+                    self.collision.blocks_posture(probe, x, next, crouched)
+                })
+                .ok_or(BAD)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn advance_wind(&mut self) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("wind actor coordinate overflow");
+        let dx = self.wind.step(REFERENCE_DT);
+        if dx == 0.0 || self.attached() || self.ordinary_dash.is_some_and(|c| c.active.is_some()) {
+            return Ok(());
+        }
+        let y = self
+            .actor
+            .vertical
+            .axis
+            .position()
+            .checked_sub(self.bounds.top)
+            .ok_or(BAD)?;
+        let crouched = self.grip.crouched;
+        self.actor
+            .horizontal
+            .advance_until_blocked(dx, |world| {
+                world.checked_sub(self.bounds.left).is_none_or(|x| {
+                    self.collision
+                        .blocks_posture(CollisionProbe::Horizontal, x, y, crouched)
+                })
+            })
+            .ok_or(BAD)?;
+        Ok(())
+    }
+
     /// The mover advances after the player. A supported rider receives
     /// integer displacement without spending the actor's fractional carry.
     fn advance_zip_movers(&mut self) -> Result<bool, TerrainError> {
@@ -1973,12 +3712,12 @@ impl RoomRun {
             self.collision.zip_solids[i] = None;
             if rider && from != to {
                 let mut actor = self.actor;
-                let x = move_zip_rider(&mut actor.horizontal, x, to.left - from.left, |x| {
+                let x = carry_solid_rider(&mut actor.horizontal, x, to.left - from.left, |x| {
                     self.collision
                         .blocks_posture(CollisionProbe::Horizontal, x, y, crouched)
                 })
                 .ok_or(BAD)?;
-                move_zip_rider(&mut actor.vertical.axis, y, to.top - from.top, |y| {
+                carry_solid_rider(&mut actor.vertical.axis, y, to.top - from.top, |y| {
                     self.collision.blocks_posture(
                         if to.top < from.top {
                             CollisionProbe::Up
@@ -1999,6 +3738,171 @@ impl RoomRun {
             self.collision.zip_solids[i] = Some(to);
         }
         Ok(carried)
+    }
+
+    fn advance_switch_gate(&mut self) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("switch gate player coordinate overflow");
+        if self.switch_gate.is_none() {
+            return Ok(());
+        }
+        let x = self
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(self.bounds.left)
+            .ok_or(BAD)?;
+        let y = self
+            .actor
+            .vertical
+            .axis
+            .position()
+            .checked_sub(self.bounds.top)
+            .ok_or(BAD)?;
+        let player = SolidRect {
+            left: x.checked_sub(4).ok_or(BAD)?,
+            right: x.checked_add(4).ok_or(BAD)?,
+            top: y.checked_sub(self.collider_height()).ok_or(BAD)?,
+            bottom: y,
+        };
+        let gate = self.switch_gate.as_mut().ok_or(BAD)?;
+        let from = gate.solid();
+        gate.step(player);
+        let to = gate.solid();
+        if from != to {
+            for dust in &mut self.dust_spinners {
+                dust.follow_solid(from, to, [self.bounds.left, self.bounds.top]);
+            }
+        }
+        if from != to && self.actor.vertical.speed >= 0.0 && from.supports(x, y) {
+            self.collision.switch_solid = None;
+            let crouched = self.grip.crouched;
+            let translated_x =
+                carry_solid_rider(&mut self.actor.horizontal, x, to.left - from.left, |x| {
+                    self.collision
+                        .blocks_posture(CollisionProbe::Horizontal, x, y, crouched)
+                })
+                .ok_or(BAD)?;
+            carry_solid_rider(&mut self.actor.vertical.axis, y, to.top - from.top, |y| {
+                self.collision.blocks_posture(
+                    if to.top < from.top {
+                        CollisionProbe::Up
+                    } else {
+                        CollisionProbe::Down
+                    },
+                    translated_x,
+                    y,
+                    crouched,
+                )
+            })
+            .ok_or(BAD)?;
+        }
+        self.collision.switch_solid = Some(to);
+        Ok(())
+    }
+
+    fn advance_dream_paths(&mut self) -> Result<bool, TerrainError> {
+        const BAD: TerrainError = TerrainError("dream block path coordinate overflow");
+        if !self.dream_paths_started {
+            return Ok(false);
+        }
+        let crouched = self.grip.crouched;
+        let dreaming = self.is_dream_dashing();
+        let mut carried = false;
+        for (i, path) in self.dream_paths.iter_mut().enumerate() {
+            let Some(path) = path else { continue };
+            let Some(old) = self
+                .collision
+                .dormant_dreams
+                .as_ref()
+                .and_then(|v| v.get(i))
+                .copied()
+            else {
+                return Err(BAD);
+            };
+            let before = path.position();
+            path.advance();
+            let [left, top] = path.position().map(|pos| pos.round_ties_even() as i32);
+            let left = left.checked_sub(self.bounds.left).ok_or(BAD)?;
+            let top = top.checked_sub(self.bounds.top).ok_or(BAD)?;
+            let from = old.body;
+            let to = SolidRect {
+                left,
+                top,
+                right: left.checked_add(from.right - from.left).ok_or(BAD)?,
+                bottom: top.checked_add(from.bottom - from.top).ok_or(BAD)?,
+            };
+            let x = self
+                .actor
+                .horizontal
+                .position()
+                .checked_sub(self.bounds.left)
+                .ok_or(BAD)?;
+            let y = self
+                .actor
+                .vertical
+                .axis
+                .position()
+                .checked_sub(self.bounds.top)
+                .ok_or(BAD)?;
+            let inside = dreaming
+                && from.overlaps(
+                    x.checked_sub(4).ok_or(BAD)?,
+                    y.checked_sub(11).ok_or(BAD)?,
+                    x.checked_add(4).ok_or(BAD)?,
+                    y,
+                );
+            let standing = self.actor.vertical.speed >= 0.0 && from.supports(x, y);
+            if (inside || standing) && from != to {
+                // A moving top is not an obstacle to its own rider.
+                self.collision.dormant_dreams.as_mut().ok_or(BAD)?[i].collidable = false;
+                let mut actor = self.actor;
+                let moved = (|| {
+                    let x = carry_solid_rider(
+                        &mut actor.horizontal,
+                        x,
+                        to.left.checked_sub(from.left)?,
+                        |x| {
+                            self.collision.blocks_posture(
+                                CollisionProbe::Horizontal,
+                                x,
+                                y,
+                                crouched,
+                            )
+                        },
+                    )?;
+                    carry_solid_rider(
+                        &mut actor.vertical.axis,
+                        y,
+                        to.top.checked_sub(from.top)?,
+                        |y| {
+                            let probe = if to.top < from.top {
+                                CollisionProbe::Up
+                            } else {
+                                CollisionProbe::Down
+                            };
+                            self.collision.blocks_posture(probe, x, y, crouched)
+                        },
+                    )
+                })();
+                self.collision.dormant_dreams.as_mut().ok_or(BAD)?[i].collidable = true;
+                moved.ok_or(BAD)?;
+                self.actor = actor;
+                self.zip_lift
+                    .renew(before, path.position(), to.top != from.top);
+                carried = true;
+            }
+            self.collision.dormant_dreams.as_mut().ok_or(BAD)?[i].body = to;
+        }
+        Ok(carried)
+    }
+
+    /// World-space positions of active paths, before collision rounding.
+    pub fn active_dream_path_positions(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
+        self.dream_paths_started
+            .then_some(self.dream_paths.iter().flatten())
+            .into_iter()
+            .flatten()
+            .map(|path| path.position())
     }
 
     fn bounce_from_floor_spring(&mut self) -> Result<(), TerrainError> {
@@ -2132,8 +4036,9 @@ impl RoomRun {
             };
             let x = actor.horizontal.position();
             let y = actor.vertical.axis.position();
-            let inside =
-                local(x, y).is_some_and(|(x, y)| collision.stationary_dream_posture(x, y, false));
+            let inside = local(x, y).is_some_and(|(x, y)| {
+                collision.dream_flight_posture(x, y, false, self.dream_paths_started)
+            });
             if inside {
                 control.dream_flight = Some(time);
             } else {
@@ -2267,6 +4172,9 @@ impl RoomRun {
             blocked_y: false,
         };
         let dash_frozen = control.active.is_some_and(|dash| dash.freezes_world_next());
+        if !dash_frozen {
+            control.resort_down_attack = (control.resort_down_attack - REFERENCE_DT).max(0.0);
+        }
         let grounded_jump = control
             .active
             .and_then(|d| d.horizontal_side())
@@ -2308,14 +4216,51 @@ impl RoomRun {
                 })
             })
             .flatten();
+        let upward_wall_bounce = (grounded_jump.is_none()
+            && wall_kick.is_none()
+            && control
+                .active
+                .is_some_and(|dash| dash.resolved_aim() == [0.0, -1.0])
+            && !dash_frozen
+            && input.jump_held
+            && !self.previous_jump_held
+            && !crouched
+            && self.zip_lift.boost() == [0.0; 2])
+            .then(|| {
+                let x = actor.horizontal.position();
+                let y = actor.vertical.axis.position();
+                [1_i32, -1].into_iter().find(|&side| {
+                    let shift = i64::from(x) + i64::from(side * 5);
+                    let Some(world) = x.checked_add(side * 5) else {
+                        return false;
+                    };
+                    let mut probe_actor = actor;
+                    probe_actor.horizontal = PixelAxis::new(world);
+                    shift - 4 >= i64::from(bounds.left)
+                        && shift + 4 < i64::from(bounds.right)
+                        && !self
+                            .spike_checkpoint
+                            .as_ref()
+                            .is_some_and(|p| p.field.touches(probe_actor, false))
+                        && world
+                            .checked_sub(bounds.left)
+                            .zip(y.checked_sub(bounds.top))
+                            .is_some_and(|(x, y)| collision.tile_blocks_posture(x, y, false))
+                })
+            })
+            .flatten();
         let reset_force = wall_kick.is_some()
             && if self.grip.forced_move > 0.0 {
                 self.grip.forced_direction != Direction::Neutral
             } else {
                 input.direction != Direction::Neutral
             };
-        if let Some(side) = grounded_jump.or(wall_kick) {
-            if wall_kick.is_some() {
+        if let Some(side) = grounded_jump.or(wall_kick).or(upward_wall_bounce) {
+            if upward_wall_bounce.is_some() {
+                actor.horizontal_speed = -170.0 * side as f32;
+                actor.vertical.start_super_wall_rise();
+                self.grip.facing = -side;
+            } else if wall_kick.is_some() {
                 let away = if side > 0 {
                     Direction::Left
                 } else {
@@ -2353,9 +4298,11 @@ impl RoomRun {
                 actor.vertical.advance_ground_grace(grounded, REFERENCE_DT);
             }
             let bursting = dash.next_is_burst();
+            let dream_attack = dash.can_enter_dream_on_contact();
             let tile_contact = Cell::new(false);
             let dream_contact = Cell::new(None);
             let before_move = actor;
+            let resolving = dash.resolved_aim() == [0.0, 0.0];
             let phase = dash.step_with_room_contact(
                 &mut actor,
                 DashAim {
@@ -2370,14 +4317,23 @@ impl RoomRun {
                     let hit = blocked(probe, x, y);
                     if hit
                         && control.dream_unlocked
-                        && bursting
+                        && dream_attack
                         && !crouched
                         && dream_contact.get().is_none()
                         && x.checked_sub(bounds.left)
                             .zip(y.checked_sub(bounds.top))
                             .is_some_and(|(x, y)| {
-                                collision.stationary_dream_posture(x, y, false)
-                                    && !collision.non_dream_posture(x, y, false)
+                                collision.dream_flight_posture(
+                                    x,
+                                    y,
+                                    false,
+                                    self.dream_paths_started,
+                                ) && !collision.non_dream_posture(
+                                    x,
+                                    y,
+                                    false,
+                                    self.dream_paths_started,
+                                )
                             })
                     {
                         dream_contact.set(Some(probe));
@@ -2394,6 +4350,9 @@ impl RoomRun {
                     hit
                 },
             )?;
+            if resolving && dash.resolved_aim()[1] > 0.0 && !self.resort_buttons.is_empty() {
+                control.resort_down_attack = 0.3 - REFERENCE_DT;
+            }
             if !matches!(phase, DashTick::Freeze(_)) {
                 control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
                 control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
@@ -2426,6 +4385,28 @@ impl RoomRun {
             {
                 motion.blocked_x = horizontal;
                 motion.blocked_y = vertical;
+                if vertical && dash.resolved_aim()[1] > 0.0 {
+                    let x = actor.horizontal.position().checked_sub(bounds.left)?;
+                    let y = actor.vertical.axis.position().checked_sub(bounds.top)?;
+                    if self.bash_clutter_button(x, y) {
+                        control.resort_down_attack = 0.0;
+                        self.grip.crouched = false;
+                        if dash.aims_straight_down() {
+                            // The switch drops underneath a vertical dash on its contact update.
+                            actor.vertical.axis.advance(1.0)?;
+                            actor.vertical.speed = 240.0;
+                            let left = actor.horizontal.position().checked_sub(1)?;
+                            let world_y = actor.vertical.axis.position();
+                            if !self.collision.blocks_standing(
+                                CollisionProbe::Horizontal,
+                                left.checked_sub(bounds.left)?,
+                                world_y.checked_sub(bounds.top)?,
+                            ) {
+                                actor.horizontal.advance(-1.0)?;
+                            }
+                        }
+                    }
+                }
                 if bursting && horizontal && !crouched {
                     if let Some(side) = dash.horizontal_side() {
                         let x = actor
@@ -2522,6 +4503,7 @@ impl RoomRun {
                 control.charged = false;
                 control.cooldown = 0.2;
                 control.refill_delay = 0.1;
+                control.resort_down_attack = 0.0;
                 control.floor_snap_updates = 0;
                 control.button_buffer = 0.0;
                 self.jump_buffer = self.jump_buffer.map(|_| 0.0);
@@ -2531,6 +4513,24 @@ impl RoomRun {
                 let row = self.step_with_grip_dt(input, grip, REFERENCE_DT, floor_snap)?;
                 if row.motion.jumped {
                     control.floor_snap_updates = 0;
+                    control.resort_down_attack = 0.0;
+                }
+                if control.resort_down_attack > 0.0
+                    && row.motion.blocked_y
+                    && actor.vertical.speed > 0.0
+                    && self.actor.vertical.speed == 0.0
+                {
+                    let x = self.actor.horizontal.position().checked_sub(bounds.left)?;
+                    let y = self
+                        .actor
+                        .vertical
+                        .axis
+                        .position()
+                        .checked_sub(bounds.top)?;
+                    if self.bash_clutter_button(x, y) {
+                        control.resort_down_attack = 0.0;
+                        self.grip.crouched = false;
+                    }
                 }
                 self.ordinary_dash = Some(control);
                 return Some(row);
@@ -3001,12 +5001,16 @@ impl RoomRun {
         actor.horizontal_speed = actor.horizontal_speed.round_ties_even();
         actor.vertical.finish_side_transition(y);
         let mut next = Self::load(map, name, actor)?;
+        next.wind.inherit(&self.wind);
+        self.inherit_old_site_story(&mut next, map)?;
+        self.inherit_resort_locks(&mut next, map)?;
         next.restore_dash_blocks_from(self, map)?;
         if self.falling_blocks.is_some() {
             next.enable_falling_blocks(map)?;
         }
         if self.collision.dormant_dreams.is_some() {
             next.enable_dormant_dream_blocks(map)?;
+            next.dream_paths_started = self.dream_dash_unlocked();
         }
         if self.dash_refills.is_some() {
             next.enable_dash_refills(map)?;
@@ -3094,33 +5098,47 @@ impl RoomRun {
         let mut actor = self.actor;
         let x = actor.horizontal.position();
         let launch_y = actor.vertical.axis.position();
-        let target_y = launch_y.max(bounds.top.checked_add(12).ok_or(INVALID)?);
+        let desired_y = launch_y.max(bounds.top.checked_add(12).ok_or(INVALID)?);
+        let mut target_y = desired_y;
         if target_y >= bounds.bottom || i64::from(target_y) - i64::from(launch_y) > 24 {
             return Err(INVALID);
         }
         actor.vertical.axis = PixelAxis::new(target_y);
         let mut next = Self::load(map, name, actor)?;
+        next.wind.inherit(&self.wind);
+        self.inherit_old_site_story(&mut next, map)?;
+        self.inherit_resort_locks(&mut next, map)?;
         next.restore_dash_blocks_from(self, map)?;
         if self.falling_blocks.is_some() {
             next.enable_falling_blocks(map)?;
         }
         if self.collision.dormant_dreams.is_some() {
             next.enable_dormant_dream_blocks(map)?;
+            next.dream_paths_started = self.dream_dash_unlocked();
         }
         if self.dash_refills.is_some() {
             next.enable_dash_refills(map)?;
         }
-        for y in launch_y..=target_y {
+        'descent: for y in launch_y..=desired_y {
             for room in [self, &next] {
-                let x = x.checked_sub(room.bounds.left).ok_or(INVALID)?;
-                let y = y.checked_sub(room.bounds.top).ok_or(INVALID)?;
+                let local_x = x.checked_sub(room.bounds.left).ok_or(INVALID)?;
+                let local_y = y.checked_sub(room.bounds.top).ok_or(INVALID)?;
                 if room.collision.blocks_posture(
                     CollisionProbe::Horizontal,
-                    x,
-                    y,
+                    local_x,
+                    local_y,
                     self.grip.crouched,
                 ) {
-                    return Err(INVALID);
+                    if y == launch_y {
+                        return Err(INVALID);
+                    }
+                    // A shallow floor stops the handoff within the destination,
+                    // rather than forcing the normal 12-pixel transition depth.
+                    target_y = y.checked_sub(1).ok_or(INVALID)?;
+                    if target_y <= bounds.top {
+                        return Err(INVALID);
+                    }
+                    break 'descent;
                 }
             }
         }
@@ -3172,12 +5190,16 @@ impl RoomRun {
         let mut landing = actor;
         landing.vertical.axis = PixelAxis::new(target_y);
         let mut next = Self::load(map, name, landing)?;
+        next.wind.inherit(&self.wind);
+        self.inherit_old_site_story(&mut next, map)?;
+        self.inherit_resort_locks(&mut next, map)?;
         next.restore_dash_blocks_from(self, map)?;
         if self.falling_blocks.is_some() {
             next.enable_falling_blocks(map)?;
         }
         if self.collision.dormant_dreams.is_some() {
             next.enable_dormant_dream_blocks(map)?;
+            next.dream_paths_started = self.dream_dash_unlocked();
         }
         if self.dash_refills.is_some() {
             next.enable_dash_refills(map)?;

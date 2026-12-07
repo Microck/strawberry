@@ -281,18 +281,31 @@ pub mod movement;
 pub mod atlas;
 pub mod bridge;
 pub mod climb;
+mod cloud;
 pub mod dialogue;
 pub mod font;
 pub mod locomotion;
+mod phone_scene;
+mod pursuit;
 mod refill;
+mod resort_clutter;
+mod resort_lobby;
+mod resort_pursuit;
+mod resort_roof;
 pub mod room_collision;
+mod room_lock;
 pub mod room_run;
 mod story;
+mod switch_gate;
 pub mod terrain;
 pub mod tileset;
+mod travel_platform;
 pub mod vertical;
+mod wind;
 
 pub mod dash;
+mod dream_path;
+mod dust_spinner;
 
 pub mod spikes;
 
