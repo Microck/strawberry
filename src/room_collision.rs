@@ -111,6 +111,7 @@ pub struct RoomCollision {
     pub(crate) falling_solids: Vec<Option<SolidRect>>,
     pub(crate) crumbles: Option<Vec<CrumbleBlock>>,
     pub(crate) dash_blocks: Option<Vec<DashBlock>>,
+    pub(crate) dormant_dreams: Option<Vec<SolidRect>>,
 }
 
 pub(crate) struct BridgeSimulation(Vec<PlankClock>);
@@ -240,6 +241,7 @@ impl RoomCollision {
             falling_solids: Vec::new(),
             crumbles: None,
             dash_blocks: None,
+            dormant_dreams: None,
         })
     }
 
@@ -355,10 +357,20 @@ impl RoomCollision {
             return false;
         };
         self.terrain.overlaps(left, top, right, y)
+            || self
+                .dormant_dreams
+                .iter()
+                .flatten()
+                .any(|r| r.overlaps(left, top, right, y))
     }
 
     fn other_solid_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
         self.terrain.overlaps(left, top, right, bottom)
+            || self
+                .dormant_dreams
+                .iter()
+                .flatten()
+                .any(|r| r.overlaps(left, top, right, bottom))
             || self
                 .zip_solids
                 .iter()

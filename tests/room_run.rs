@@ -2218,3 +2218,52 @@ fn old_site_wake_locks_input_before_releasing_ordinary_movement() {
     .unwrap();
     assert!((room.actor.horizontal_speed - 16.666_698).abs() < 0.000_1);
 }
+
+#[test]
+fn dormant_stationary_dream_blocks_are_solid_before_unlock() {
+    use strawberry_parity::room_run::GripInput;
+
+    let mut m = map();
+    let level = &mut m.root.children[0].children[0];
+    let block = |x, children| Node {
+        name: "dreamBlock",
+        attributes: vec![
+            ("x", Value::Byte(x)),
+            ("y", Value::Byte(4)),
+            ("width", Value::Byte(8)),
+            ("height", Value::Byte(12)),
+        ],
+        children,
+    };
+    level.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![
+            block(16, vec![]),
+            block(
+                0,
+                vec![Node {
+                    name: "node",
+                    attributes: vec![],
+                    children: vec![],
+                }],
+            ),
+        ],
+    });
+    let mut room = RoomRun::load(&m, "lvl_test", checkpoint(-24, 24)).unwrap();
+    room.enable_ordinary_dash();
+    room.enable_dormant_dream_blocks(&m).unwrap();
+    assert_eq!(
+        room.dormant_dream_rectangles().collect::<Vec<_>>(),
+        vec![[-16, 12, -8, 24]]
+    );
+    let right = RoomInput::from_code(b'2').unwrap();
+    let grip = GripInput::default();
+    assert!((0..10).any(|age| room
+        .step_with_dash(right, grip, age == 0)
+        .unwrap()
+        .motion
+        .blocked_x));
+    assert_eq!(room.actor.horizontal.position(), -20);
+    assert_eq!(room.actor.horizontal_speed, 0.0);
+}
