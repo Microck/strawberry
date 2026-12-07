@@ -2203,6 +2203,16 @@ pub fn play(
                     .get()
                     .ok_or("missing Resort results heading")?;
                 art.draw(&renderer, heading, age)?;
+                if campaign && !exit.completed {
+                    exit.completed = true;
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry preview | Celestial Resort complete, Enter to leave"
+                                .as_ptr(),
+                        );
+                    }
+                }
             } else if let Some(age) =
                 city_results_age.filter(|&age| age >= ChapterResults::WIPE_TICKS)
             {
