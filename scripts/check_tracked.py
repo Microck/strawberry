@@ -26,6 +26,7 @@ ALLOWED = {
     "src/story.rs", "docs/story-replay.md", "src/bridge.rs",
     "src/dash.rs", "tests/dash.rs", "docs/ordinary-dash.md",
     "src/spikes.rs", "tests/spikes.rs", "src/spring.rs", "src/zip_mover.rs", "tests/zip_mover.rs", "src/crumble.rs", "src/refill.rs",
+    "src/falling.rs", "docs/falling-blocks.md",
 }
 
 def main():
