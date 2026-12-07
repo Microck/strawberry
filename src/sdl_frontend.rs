@@ -827,7 +827,7 @@ pub fn play(
             } else if !ended {
                 let (row, phase) = if room.has_ordinary_dash() {
                     if confirm {
-                        room.confirm_pit_respawn();
+                        room.confirm_respawn();
                     }
                     room.step_with_buffered_dash_lifecycle(
                         map,

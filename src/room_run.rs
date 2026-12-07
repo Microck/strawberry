@@ -1014,14 +1014,20 @@ impl RoomRun {
     }
 
     /// Confirm during a pit death in the ordinary-room preview.
-    /// Call before stepping the same raw update; never delay a reload in progress.
     pub fn confirm_pit_respawn(&mut self) {
+        if self.is_fall_respawn() {
+            self.confirm_respawn();
+        }
+    }
+
+    /// Confirm before advancing the same ordinary-room update. Spike deaths
+    /// ignore the press during the four initial raw updates of the death freeze.
+    pub fn confirm_respawn(&mut self) {
         if self.ordinary_dash.is_some() {
-            if let Recovery::Absent {
-                ticks, fell: true, ..
-            } = &mut self.recovery
-            {
-                *ticks = (*ticks).min(RESPAWN_CONFIRM_TICKS);
+            if let Recovery::Absent { ticks, fell, .. } = &mut self.recovery {
+                if *fell || *ticks <= SPIKE_RELOAD_TICKS - 4 {
+                    *ticks = (*ticks).min(RESPAWN_CONFIRM_TICKS);
+                }
             }
         }
     }

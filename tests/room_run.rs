@@ -2006,3 +2006,39 @@ fn falling_block_carries_a_top_rider_and_stops_on_tile_floor() {
         Some(([-48, 104, -16, 120], false))
     );
 }
+
+#[test]
+fn spike_reload_confirm_is_ignored_before_the_death_freeze_ends() {
+    use strawberry_parity::room_run::{GripInput, LifecycleEvent};
+
+    let m = redirect_map(true);
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let grip = GripInput::default();
+    for (confirm_at, expected_spawn) in [(4, 95), (5, 37), (6, 38), (22, 54)] {
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-6, 24)).unwrap();
+        run.enable_ordinary_dash();
+        run.enable_spike_respawn(&m).unwrap();
+        assert_eq!(
+            run.step_with_dash_lifecycle(&m, idle, grip, false)
+                .unwrap()
+                .1,
+            LifecycleEvent::Died
+        );
+        let mut spawn = None;
+        for tick in 1..=95 {
+            if tick == confirm_at {
+                run.confirm_respawn();
+            }
+            if run
+                .step_with_dash_lifecycle(&m, idle, grip, false)
+                .unwrap()
+                .1
+                == LifecycleEvent::Spawned
+            {
+                spawn = Some(tick);
+                break;
+            }
+        }
+        assert_eq!(spawn, Some(expected_spawn));
+    }
+}
