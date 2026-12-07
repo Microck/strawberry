@@ -1390,6 +1390,8 @@ pub fn play(
     let clutter_assets: [OnceCell<DialogueAssets<'_>>; 4] =
         std::array::from_fn(|_| OnceCell::new());
     let mut clutter_dialogue: Option<(usize, DialogueScene<'_>)> = None;
+    let suite_assets = OnceCell::new();
+    let mut suite_dialogue: Option<DialogueScene<'_>> = None;
     let roof_assets = OnceCell::new();
     let mut roof_dialogue: Option<DialogueScene<'_>> = None;
     let ending_assets = [OnceCell::new(), OnceCell::new()];
@@ -1497,6 +1499,7 @@ pub fn play(
                             lobby_dialogue = None;
                             hallway_dialogue = None;
                             clutter_dialogue = None;
+                            suite_dialogue = None;
                             roof_dialogue = None;
                             ending_dialogue = None;
                             player_visible = true;
@@ -1621,6 +1624,7 @@ pub fn play(
                 let unlock_before = room.resort_lock_opening();
                 let clutter_press_before = room.resort_clutter_press_locked();
                 let clutter_controls_before = room.resort_clutter_controls_locked();
+                let suite_controls_before = room.resort_suite_locked();
                 let roof_controls_before = room.resort_rooftop_locked();
                 let ending_approach_before = room.resort_ending_approach_active();
                 let ending_fall_before = room.resort_ending_collapsing();
@@ -1853,6 +1857,36 @@ pub fn play(
                 }
                 if clutter_controls_before && !room.resort_clutter_controls_locked() {
                     unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
+                }
+                if room.resort_suite_dialogue() {
+                    let kind = DialogueKind::ResortSuite;
+                    if suite_assets.get().is_none() {
+                        let Some(SceneContent::Resort(content)) = story_content.as_ref() else {
+                            return Err("missing suite dialogue content".into());
+                        };
+                        let _ = suite_assets.set(DialogueAssets::load(&renderer, content, kind)?);
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Resort suite dialogue, Enter to continue"
+                                    .as_ptr(),
+                            )
+                        };
+                    }
+                    let data = suite_assets.get().ok_or("missing suite assets")?;
+                    let scene =
+                        suite_dialogue.get_or_insert_with(|| DialogueScene::new(data, kind));
+                    scene.advance(&mut room, confirm)?;
+                } else {
+                    suite_dialogue = None;
+                }
+                if suite_controls_before && !room.resort_suite_locked() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Resort suite controls restored".as_ptr(),
+                        )
+                    };
                 }
                 if room.resort_rooftop_dialogue() {
                     let kind = DialogueKind::ResortRooftop;
@@ -2224,6 +2258,9 @@ pub fn play(
                     if let Some(assets) = clutter_assets[*index].get() {
                         assets.draw(dialogue)?;
                     }
+                }
+                if let (Some(assets), Some(dialogue)) = (suite_assets.get(), &suite_dialogue) {
+                    assets.draw(dialogue)?;
                 }
                 if let (Some(assets), Some(dialogue)) = (roof_assets.get(), &roof_dialogue) {
                     assets.draw(dialogue)?;

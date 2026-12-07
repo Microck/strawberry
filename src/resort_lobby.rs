@@ -385,3 +385,78 @@ mod tests {
         assert_eq!(lobby.solid(), None);
     }
 }
+
+/// The suite's control lock, approach and ceiling release. Dialogue art and
+/// other cutscene effects are handled separately from the durable room state.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Suite {
+    pub npc: [i32; 2],
+    pub block_id: i32,
+    delay: u8,
+    walked: bool,
+    cues: usize,
+}
+
+impl Suite {
+    pub fn from_room(room: &Node<'_>, origin: [i32; 2]) -> Result<Option<Self>, TerrainError> {
+        use crate::room_collision::DashBlock;
+        let entities = room
+            .children
+            .iter()
+            .filter(|node| node.name == "entities")
+            .flat_map(|group| &group.children);
+        let Some(npc) = entities.clone().find(|node| {
+            node.name == "npc"
+                && node.attributes.iter().any(|(key, value)| {
+                    *key == "npc" && matches!(value, Value::Text(tag) if tag == "oshiro_03_suite")
+                })
+        }) else {
+            return Ok(None);
+        };
+        const BAD: TerrainError = TerrainError("invalid Resort suite setup");
+        let [Some(x), Some(y)] = ["x", "y"].map(|key| coord(npc, key)) else {
+            return Err(BAD);
+        };
+        let blocks = DashBlock::read_room_blocks(room)?;
+        let [block] = blocks.as_slice() else {
+            return Err(BAD);
+        };
+        let x = x.checked_add(origin[0]).ok_or(BAD)?;
+        x.checked_add(32).ok_or(BAD)?;
+        Ok(Some(Self {
+            npc: [x, y.checked_add(origin[1]).ok_or(BAD)?],
+            block_id: block.persistent_id.ok_or(BAD)?,
+            delay: 24,
+            walked: false,
+            cues: 0,
+        }))
+    }
+
+    pub fn approach(&mut self, player_x: i32) -> Option<ScriptedWalk> {
+        if self.delay > 0 {
+            self.delay -= 1;
+            return None;
+        }
+        (!self.walked).then(|| ScriptedWalk::new(WalkTarget::Near(self.npc[0] + 32), player_x))
+    }
+
+    pub fn finish_approach(&mut self) {
+        self.walked = true;
+    }
+
+    pub fn dialogue(self) -> bool {
+        self.walked
+    }
+
+    pub fn cue(&mut self, id: u16) -> bool {
+        if !self.dialogue() || [3, 0, 1, 6, 4, 5, 2].get(self.cues) != Some(&id) {
+            return false;
+        }
+        self.cues += 1;
+        true
+    }
+
+    pub fn can_finish(self) -> bool {
+        self.cues == 7
+    }
+}

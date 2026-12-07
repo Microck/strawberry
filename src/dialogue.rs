@@ -159,7 +159,7 @@ pub fn compile_reveal_page(
             DialogueToken::Markup("n") => parts.push(RevealPart::LineBreak),
             DialogueToken::Markup("~") => wave = true,
             DialogueToken::Markup("/~") => wave = false,
-            DialogueToken::Markup("*" | "/*" | "big" | "/big") => {}
+            DialogueToken::Markup("*" | "/*" | "!" | "/!" | "big" | "/big") => {}
             DialogueToken::Markup(tag) if tag.starts_with("s ") => {
                 let units = tag[2..]
                     .trim()
@@ -185,7 +185,8 @@ pub fn compile_reveal_page(
                 if references > 32 {
                     return Err(DialogueError("too many dialogue substitutions"));
                 }
-                let words = tokenize_section(document, tag[1..].trim())?;
+                let reference = tag[1..].trim();
+                let words = tokenize_section(document, reference)?;
                 let before = parts.len();
                 let mut ended = false;
                 let mut substitution_wave = wave;
@@ -214,7 +215,13 @@ pub fn compile_reveal_page(
                     }
                 }
                 if parts.len() == before {
-                    return Err(DialogueError("empty dialogue substitution"));
+                    if reference.eq_ignore_ascii_case("thought")
+                        || reference.eq_ignore_ascii_case("endthought")
+                    {
+                        wave = substitution_wave;
+                    } else {
+                        return Err(DialogueError("empty dialogue substitution"));
+                    }
                 }
             }
             DialogueToken::Markup(tag) => {
@@ -301,6 +308,22 @@ pub fn plan_portrait_dialogue<'a>(
     document: &'a [u8],
     key: &str,
 ) -> Result<PortraitDialogue<'a>, DialogueError> {
+    plan_portrait_dialogue_inner(document, key, false)
+}
+
+/// Plan a scene that places silent cues at the end of spoken lines.
+pub fn plan_portrait_dialogue_with_silent_cues<'a>(
+    document: &'a [u8],
+    key: &str,
+) -> Result<PortraitDialogue<'a>, DialogueError> {
+    plan_portrait_dialogue_inner(document, key, true)
+}
+
+fn plan_portrait_dialogue_inner<'a>(
+    document: &'a [u8],
+    key: &str,
+    allow_silent_tail: bool,
+) -> Result<PortraitDialogue<'a>, DialogueError> {
     let tokens = tokenize_section(document, key)?;
     let mut result = PortraitDialogue {
         opening_markup: Vec::new(),
@@ -327,7 +350,7 @@ pub fn plan_portrait_dialogue<'a>(
                 tokens_on_line = true;
             }
             DialogueToken::Cue { id, silent } => {
-                if tokens_on_line {
+                if tokens_on_line && !(allow_silent_tail && silent && page.is_some()) {
                     return Err(DialogueError("portrait dialogue cue must be standalone"));
                 }
                 finish_portrait_page(page.take(), &mut result.steps)?;

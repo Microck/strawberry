@@ -23,7 +23,7 @@ use crate::{
     resort_clutter::{
         ClutterBlock, ClutterButton, ClutterGate, ClutterMeeting, ClutterPress, SinkingShelf,
     },
-    resort_lobby::{Hallway, Lobby},
+    resort_lobby::{Hallway, Lobby, Suite},
     resort_pursuit::{self, Contact as RooftopContact, RooftopPursuit},
     resort_roof::{RooftopEndingRun, RooftopIntro},
     room_collision::{coord, BridgeSimulation, DashBlock, DreamRect, RoomCollision, SolidRect},
@@ -440,6 +440,8 @@ pub struct RoomRun {
     clutter_press: Option<ClutterPress>,
     resort_clutter_gates: Vec<ClutterGate>,
     resort_clutter_meeting: Option<ClutterMeeting>,
+    resort_suite: Option<Suite>,
+    resort_suite_completed: bool,
     resort_rooftop: Option<RooftopIntro>,
     resort_rooftop_done: bool,
     rooftop_ending_run: Option<RooftopEndingRun>,
@@ -654,6 +656,8 @@ impl RoomRun {
             clutter_press: None,
             resort_clutter_gates: Vec::new(),
             resort_clutter_meeting: None,
+            resort_suite: None,
+            resort_suite_completed: false,
             resort_rooftop: None,
             resort_rooftop_done: false,
             rooftop_ending_run: None,
@@ -1037,6 +1041,9 @@ impl RoomRun {
         self.resort_clutter = ClutterBlock::from_room(room)?;
         self.resort_buttons = ClutterButton::from_room(room)?;
         self.resort_clutter_gates = ClutterGate::from_room(room)?;
+        if self.name == "lvl_00-d" && !self.resort_suite_completed {
+            self.resort_suite = Suite::from_room(room, [self.bounds.left, self.bounds.top])?;
+        }
         if self.name == "lvl_roof00" && !self.resort_rooftop_done {
             self.resort_rooftop =
                 RooftopIntro::from_room(room, [self.bounds.left, self.bounds.top])?;
@@ -1131,6 +1138,7 @@ impl RoomRun {
             next.clutter_cleared = self.clutter_cleared;
             next.resort_clutter_open = self.resort_clutter_open;
             next.resort_clutter_talks = self.resort_clutter_talks;
+            next.resort_suite_completed = self.resort_suite_completed;
             next.resort_rooftop_done = self.resort_rooftop_done;
             if next.name.starts_with("lvl_roof") && next.name != "lvl_roof07" {
                 next.rooftop_pursuit = self.rooftop_pursuit.map(|mut boss| {
@@ -1162,6 +1170,12 @@ impl RoomRun {
         if let Some(hall) = self.resort_hallway {
             return Some(LobbyVisual {
                 npc: hall.npc_position(),
+                door: None,
+            });
+        }
+        if let Some(suite) = self.resort_suite {
+            return Some(LobbyVisual {
+                npc: Some(suite.npc),
                 door: None,
             });
         }
@@ -1234,6 +1248,52 @@ impl RoomRun {
             boss.retreat(camera);
         }
         Some(contact)
+    }
+
+    pub fn resort_suite_locked(&self) -> bool {
+        self.resort_suite.is_some() && self.horizontal_handoff.is_none()
+    }
+
+    pub fn resort_suite_dialogue(&self) -> bool {
+        self.resort_suite_locked() && self.resort_suite.is_some_and(Suite::dialogue)
+    }
+
+    pub fn resort_suite_cue(&mut self, id: u16) -> bool {
+        if !self.resort_suite_dialogue() {
+            return false;
+        }
+        let Some(scene) = self.resort_suite.as_mut() else {
+            return false;
+        };
+        if !scene.cue(id) {
+            return false;
+        }
+        if id == 2 {
+            let block_id = scene.block_id;
+            if let Some(block) = self
+                .collision
+                .dash_blocks
+                .iter_mut()
+                .flatten()
+                .find(|block| block.persistent_id == Some(block_id))
+            {
+                block.intact = false;
+            }
+            self.broken_dash_blocks
+                .entry(self.name.clone())
+                .or_default()
+                .insert(block_id);
+        }
+        true
+    }
+
+    pub fn resort_suite_finish(&mut self) -> bool {
+        if !self.resort_suite.is_some_and(Suite::can_finish) {
+            return false;
+        }
+        self.resort_suite = None;
+        self.resort_suite_completed = true;
+        true
     }
 
     pub fn resort_rooftop_locked(&self) -> bool {
@@ -3086,6 +3146,16 @@ impl RoomRun {
             if scene.phase == LobbyPhase::Open {
                 self.resort_hallway_completed |= 1 << scene.index;
             }
+        } else if let Some(scene) = self.resort_suite.as_mut() {
+            if let Some(walk) = scene.approach(actor.horizontal.position()) {
+                let y = actor.vertical.axis.position();
+                moving = walk.drive(&mut actor, REFERENCE_DT, |x| {
+                    blocks(CollisionProbe::Horizontal, x, y)
+                });
+                if !moving {
+                    scene.finish_approach();
+                }
+            }
         } else if let Some(scene) = self.resort_rooftop.as_mut() {
             if let Some(walk) = scene.walk() {
                 let y = actor.vertical.axis.position();
@@ -3238,6 +3308,7 @@ impl RoomRun {
                 if self.lobby.is_some_and(Lobby::controls_locked)
                     || self.resort_hallway.is_some_and(Hallway::controls_locked)
                     || self.resort_clutter_controls_locked()
+                    || self.resort_suite_locked()
                     || self.resort_rooftop_locked()
                     || self.rooftop_ending_run.is_some()
                 {
@@ -4492,7 +4563,7 @@ impl RoomRun {
             let dream_contact = Cell::new(None);
             let before_move = actor;
             let resolving = dash.resolved_aim() == [0.0, 0.0];
-            let phase = dash.step_with_room_contact(
+            let mut phase = dash.step_with_room_contact(
                 &mut actor,
                 DashAim {
                     horizontal: input.direction,
@@ -4566,6 +4637,36 @@ impl RoomRun {
                     left_bounds: false,
                     side_exit: None,
                 });
+            }
+            if bursting
+                && dash.resolved_aim() == [0.0, -1.0]
+                && phase
+                    == (DashTick::Contact {
+                        horizontal: false,
+                        vertical: true,
+                    })
+            {
+                let x = actor.horizontal.position();
+                let y = actor.vertical.axis.position().checked_sub(1)?;
+                // Recover a narrow ceiling corner, not a blocking entity.
+                let tile_hit = x
+                    .checked_sub(bounds.left)
+                    .zip(y.checked_sub(bounds.top))
+                    .is_some_and(|(x, y)| collision.tile_blocks_posture(x, y, crouched));
+                if tile_hit {
+                    let clear = [-1, 1]
+                        .into_iter()
+                        .flat_map(|side| (1..=5).map(move |distance| side * distance))
+                        .filter_map(|offset| x.checked_add(offset))
+                        .find(|&x| !blocked(CollisionProbe::Up, x, y));
+                    if let Some(x) = clear {
+                        actor.horizontal =
+                            PixelAxis::from_snapshot(x, actor.horizontal.remainder())?;
+                        actor.vertical.axis = PixelAxis::new(y);
+                        actor.vertical.speed = -240.0;
+                        phase = DashTick::Burst;
+                    }
+                }
             }
             if let DashTick::Contact {
                 horizontal,
