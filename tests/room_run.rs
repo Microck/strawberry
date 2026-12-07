@@ -1554,6 +1554,7 @@ fn timed_lateral_handoff_preserves_the_active_dash_and_locks_input() {
     }
     assert_eq!(pending, Some(SideExit::Right));
     assert_eq!(r.actor.horizontal.position(), -2);
+    r.actor.horizontal = PixelAxis::from_snapshot(-2, -0.25).unwrap();
     let mut next = r.enter_side_room(&m, SideExit::Right).unwrap();
     assert_eq!(next.actor.horizontal.position(), -2);
     assert_eq!(next.actor.horizontal_speed, 240.0);
@@ -1564,6 +1565,10 @@ fn timed_lateral_handoff_preserves_the_active_dash_and_locks_input() {
         assert_eq!(row.side_exit, None);
         assert!(!row.left_bounds);
         assert_eq!(next.actor.horizontal.position(), (age - 2).min(4));
+        assert_eq!(
+            next.actor.horizontal.remainder(),
+            if age < 6 { -0.25 } else { 0.0 }
+        );
         assert_eq!(next.actor.horizontal_speed, 240.0);
     }
     next.step_with_dash(left, GripInput::default(), false)
@@ -2151,4 +2156,13 @@ fn city_ending_takes_control_only_after_authored_trigger_overlap() {
             .unwrap();
     }
     assert_eq!(room.city_campfire_phase(), CityCampfirePhase::SceneFinished);
+}
+
+#[test]
+fn indexed_authored_spawns_keep_their_map_order() {
+    let m = redirect_map(true);
+    assert!(RoomRun::single_spawn(&m, "lvl_test").is_err());
+    assert_eq!(RoomRun::spawn_at(&m, "lvl_test", 0).unwrap(), [-28, 24]);
+    assert_eq!(RoomRun::spawn_at(&m, "lvl_test", 1).unwrap(), [-13, 24]);
+    assert!(RoomRun::spawn_at(&m, "lvl_test", 2).is_err());
 }

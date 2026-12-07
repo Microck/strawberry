@@ -394,6 +394,7 @@ fn play_room(
 enum PreviewChapter {
     Prologue,
     ForsakenCity,
+    OldSite,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -402,6 +403,7 @@ impl PreviewChapter {
         match self {
             Self::Prologue => "play-prologue-preview",
             Self::ForsakenCity => "play-city-preview",
+            Self::OldSite => "play-old-site-preview",
         }
     }
 
@@ -409,6 +411,7 @@ impl PreviewChapter {
         match self {
             Self::Prologue => ("Maps/0-Intro.bin", "lvl_-1"),
             Self::ForsakenCity => ("Maps/1-ForsakenCity.bin", "lvl_1"),
+            Self::OldSite => ("Maps/2-OldSite.bin", "lvl_start"),
         }
     }
 }
@@ -437,7 +440,11 @@ fn play_chapter_preview(
         "chapter map",
     )?;
     let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
-    let [x, y] = RoomRun::single_spawn(&map, room).map_err(|e| e.to_string())?;
+    let [x, y] = match chapter {
+        PreviewChapter::OldSite => RoomRun::spawn_at(&map, room, 0),
+        _ => RoomRun::single_spawn(&map, room),
+    }
+    .map_err(|e| e.to_string())?;
     let actor = NormalLocomotion {
         horizontal: PixelAxis::new(x),
         horizontal_speed: 0.0,
@@ -452,7 +459,7 @@ fn play_chapter_preview(
         Some(&content.join("Graphics")),
         PreviewOptions {
             story: prologue.then_some(content),
-            city_story: (!prologue).then_some(content),
+            city_story: matches!(chapter, PreviewChapter::ForsakenCity).then_some(content),
             follow: true,
             ordinary_dash: !prologue,
         },
@@ -576,7 +583,11 @@ fn run() -> Result<ExitCode, String> {
             {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
-                for chapter in [PreviewChapter::Prologue, PreviewChapter::ForsakenCity] {
+                for chapter in [
+                    PreviewChapter::Prologue,
+                    PreviewChapter::ForsakenCity,
+                    PreviewChapter::OldSite,
+                ] {
                     println!(
                         "usage: strawberry-parity {} <content-dir>",
                         chapter.command()
@@ -603,6 +614,10 @@ fn run() -> Result<ExitCode, String> {
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-city-preview") => {
             return play_chapter_preview(args, PreviewChapter::ForsakenCity)
+        }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-old-site-preview") => {
+            return play_chapter_preview(args, PreviewChapter::OldSite)
         }
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {
