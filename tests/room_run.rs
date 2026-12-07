@@ -1660,3 +1660,44 @@ fn raw_dash_input_can_outwait_cooldown_but_release_and_expiry_cancel_it() {
         assert_eq!(above.actor.vertical.speed == 0.0, should_dash);
     }
 }
+
+#[test]
+fn fresh_jump_cancels_a_grounded_horizontal_dash_and_uses_its_launch_speed() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.children.push(Node {
+        name: "solids",
+        attributes: vec![(
+            "innerText",
+            Value::Text(format!("{}{}", "\n".repeat(14), "1".repeat(48)).into()),
+        )],
+        children: vec![],
+    });
+    let right = RoomInput::from_code(b'2').unwrap();
+    let jump_right = RoomInput::from_code(b'3').unwrap();
+    for (duck, x_speed, y_speed) in [(false, 260.0, -105.0), (true, 325.0, -52.5)] {
+        let mut r = RoomRun::load(&m, "lvl_test", checkpoint(-60, 120)).unwrap();
+        r.enable_ordinary_dash();
+        let grip = GripInput {
+            held: false,
+            motion: if duck {
+                ClimbMotion::Down
+            } else {
+                ClimbMotion::Hold
+            },
+        };
+        for age in 0..8 {
+            let row = r.step_with_dash(right, grip, age == 0).unwrap();
+            assert!(!row.motion.jumped);
+        }
+        let row = r
+            .step_with_dash(jump_right, GripInput::default(), false)
+            .unwrap();
+        assert!(row.motion.jumped);
+        assert_eq!(r.actor.horizontal_speed, x_speed);
+        assert_eq!(r.actor.vertical.speed, y_speed);
+        assert_eq!(r.collider_height(), 11);
+        assert!(r.actor.vertical.axis.position() < 120);
+    }
+}
