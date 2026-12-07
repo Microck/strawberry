@@ -358,9 +358,10 @@ player-absent ticks, including both pit and spike checkpoint recoveries.
 ## Old Site arrival
 
 `strawberry-parity play-old-site-preview <content-dir>` starts at the first
-authored Old Site spawn after the native wake-up. In the Linux replay, 279
-position and velocity updates matched the original through the first rightward
-room handoff. Its in-flight horizontal carry is kept until the landing snaps
-to a whole pixel. The destination room label currently changes one update
-earlier in the preview. Wake-up presentation and dream-block behavior are not
-covered by this replay.
+authored Old Site spawn and plays the local wake-up frames before movement
+is available. A Linux replay matched 389 position and velocity updates
+from wake-up through the first rightward room handoff, including a direction
+held during the lock. Its in-flight horizontal carry is kept until the
+landing snaps to a whole pixel. The destination room label currently changes
+one update earlier in the preview. Wake-up camera/audio and dream-block
+behavior are not covered by this movement comparison.
