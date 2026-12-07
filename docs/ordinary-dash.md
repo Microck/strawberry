@@ -354,3 +354,13 @@ Spike deaths have four initial raw updates when confirming is ignored. Once
 that freeze ends, confirming can shorten the reload the same way. Four
 Linux CelesteTAS cases matched 2,160 visible movement samples and 360
 player-absent ticks, including both pit and spike checkpoint recoveries.
+
+## Old Site arrival
+
+`strawberry-parity play-old-site-preview <content-dir>` starts at the first
+authored Old Site spawn after the native wake-up. In the Linux replay, 279
+position and velocity updates matched the original through the first rightward
+room handoff. Its in-flight horizontal carry is kept until the landing snaps
+to a whole pixel. The destination room label currently changes one update
+earlier in the preview. Wake-up presentation and dream-block behavior are not
+covered by this replay.

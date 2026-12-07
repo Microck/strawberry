@@ -408,9 +408,15 @@ fn nearest_spawn(room: &Node<'_>, bounds: Bounds, entry: [f32; 2]) -> Option<[i3
 }
 
 impl RoomRun {
-    /// Resolve a room's only authored player spawn in world coordinates.
-    /// A room with multiple, missing, or invalid spawns needs an explicit start.
-    pub fn single_spawn(map: &Map<'_>, name: &str) -> Result<[i32; 2], TerrainError> {
+    /// Resolve a particular zero-based authored spawn in map order.
+    pub fn spawn_at(map: &Map<'_>, name: &str, index: usize) -> Result<[i32; 2], TerrainError> {
+        let room = Self::find_room(map, name)?;
+        authored_spawns(room, room_bounds(room)?)
+            .and_then(|spawns| spawns.get(index).copied())
+            .ok_or(TerrainError("missing or invalid indexed room spawn"))
+    }
+
+    fn find_room<'m, 'a>(map: &'m Map<'a>, name: &str) -> Result<&'m Node<'a>, TerrainError> {
         let mut rooms = map
             .root
             .children
@@ -422,6 +428,13 @@ impl RoomRun {
         if rooms.next().is_some() {
             return Err(TerrainError("ambiguous room name"));
         }
+        Ok(room)
+    }
+
+    /// Resolve a room's only authored player spawn in world coordinates.
+    /// A room with multiple, missing, or invalid spawns needs an explicit start.
+    pub fn single_spawn(map: &Map<'_>, name: &str) -> Result<[i32; 2], TerrainError> {
+        let room = Self::find_room(map, name)?;
         authored_spawn(room, room_bounds(room)?)
             .ok_or(TerrainError("room needs one valid player spawn"))
     }
@@ -2782,10 +2795,21 @@ impl RoomRun {
         let x = self.actor.horizontal.position();
         let delta = handoff.target_x.checked_sub(x)?.signum();
         let x = x.checked_add(delta)?;
-        self.actor.horizontal = PixelAxis::new(x);
+        let previous = self.actor.horizontal;
         if x == handoff.target_x {
+            self.actor.horizontal = PixelAxis::new(x);
             self.actor.horizontal_speed = self.actor.horizontal_speed.round_ties_even();
             self.actor.vertical.finish_side_transition(handoff.target_y);
+        } else {
+            // The transition tween uses a float world position before it
+            // snaps to the final pixel. Preserve that carry during the walk.
+            let carry = if handoff.remaining == 40 {
+                let base = previous.position() as f32;
+                (base + previous.remainder()) - base
+            } else {
+                previous.remainder()
+            };
+            self.actor.horizontal = PixelAxis::from_snapshot(x, carry)?;
         }
 
         handoff.remaining = handoff.remaining.checked_sub(1)?;
