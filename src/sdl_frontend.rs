@@ -760,9 +760,8 @@ impl<'a> ChapterResults<'a> {
     }
 }
 
-fn city_spotlight_radius(age: u16) -> f32 {
-    let open = 1.0
-        - f32::from(age.min(ChapterResults::WIPE_TICKS)) / f32::from(ChapterResults::WIPE_TICKS);
+fn spotlight_radius(age: u16, duration: u16) -> f32 {
+    let open = 1.0 - f32::from(age.min(duration)) / f32::from(duration);
     if open >= 0.8 {
         48.0 + (open - 0.8) * (320.0 - 48.0) / 0.2
     } else if open >= 0.2 {
@@ -808,7 +807,13 @@ impl Renderer {
             .clamp(0, (room.bounds.bottom - room.bounds.top - HEIGHT).max(0));
         let center_x = (x - camera_x) as f32;
         let center_y = (y - camera_y - 8) as f32;
-        let radius = city_spotlight_radius(age);
+        self.draw_spotlight_at(
+            [center_x, center_y],
+            spotlight_radius(age, ChapterResults::WIPE_TICKS),
+        )
+    }
+
+    fn draw_spotlight_at(&self, [center_x, center_y]: [f32; 2], radius: f32) -> Result<(), String> {
         self.color((0, 0, 0))?;
         for row in 0..HEIGHT {
             let square = radius * radius - (row as f32 + 0.5 - center_y).powi(2);
@@ -1553,6 +1558,7 @@ pub fn play(
                 let ending_approach_before = room.resort_ending_approach_active();
                 let ending_fall_before = room.resort_ending_collapsing();
                 let ending_exit_before = room.resort_ending_exit_running();
+                let ending_wipe_before = room.resort_exit_wipe_age().is_some();
                 let ending_boundary_before = room.resort_ending_at_preview_boundary();
                 let phone_before = room
                     .old_site_phone_state()
@@ -1861,6 +1867,8 @@ pub fn play(
                     Some(c"Strawberry debug | Resort roof collapse")
                 } else if ending_fall_before && room.resort_ending_on_lower_floor() {
                     Some(c"Strawberry debug | Resort ending landing preview")
+                } else if !ending_wipe_before && room.resort_exit_wipe_age().is_some() {
+                    Some(c"Strawberry debug | Resort spotlight begins")
                 } else if !ending_exit_before && room.resort_ending_exit_running() {
                     Some(c"Strawberry debug | Resort ending exit run")
                 } else if !ending_boundary_before && room.resort_ending_at_preview_boundary() {
@@ -2152,6 +2160,12 @@ pub fn play(
                 if let Some(age) = city_results_age {
                     renderer.draw_city_spotlight(&room, age)?;
                 }
+                if let Some(age) = room.resort_exit_wipe_age() {
+                    renderer.draw_spotlight_at(
+                        [192.0, 120.0],
+                        spotlight_radius(age, RoomRun::RESORT_EXIT_WIPE_TICKS),
+                    )?;
+                }
             }
             unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
             let audio_error = audio.as_mut().and_then(|audio| {
@@ -2181,12 +2195,12 @@ mod tests {
 
     #[test]
     fn city_spotlight_closes_after_its_hold() {
-        assert!((city_spotlight_radius(0) - 320.0).abs() < 0.001);
-        assert_eq!(city_spotlight_radius(25), 48.0);
-        assert_eq!(city_spotlight_radius(80), 48.0);
-        assert!((0.0..48.0).contains(&city_spotlight_radius(101)));
-        assert_eq!(city_spotlight_radius(108), 0.0);
-        assert_eq!(city_spotlight_radius(110), 0.0);
+        assert!((spotlight_radius(0, ChapterResults::WIPE_TICKS) - 320.0).abs() < 0.001);
+        assert_eq!(spotlight_radius(25, ChapterResults::WIPE_TICKS), 48.0);
+        assert_eq!(spotlight_radius(80, ChapterResults::WIPE_TICKS), 48.0);
+        assert!((0.0..48.0).contains(&spotlight_radius(101, ChapterResults::WIPE_TICKS)));
+        assert_eq!(spotlight_radius(108, ChapterResults::WIPE_TICKS), 0.0);
+        assert_eq!(spotlight_radius(110, ChapterResults::WIPE_TICKS), 0.0);
     }
 
     #[test]

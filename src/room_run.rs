@@ -1297,6 +1297,12 @@ impl RoomRun {
             .is_some_and(RooftopEndingRun::exit_running)
     }
 
+    pub const RESORT_EXIT_WIPE_TICKS: u16 = RooftopEndingRun::EXIT_WIPE_TICKS;
+
+    pub fn resort_exit_wipe_age(&self) -> Option<u16> {
+        self.rooftop_ending_run?.exit_wipe_age()
+    }
+
     pub fn resort_ending_at_preview_boundary(&self) -> bool {
         self.rooftop_ending_run
             .is_some_and(RooftopEndingRun::at_preview_boundary)
@@ -3011,11 +3017,7 @@ impl RoomRun {
         self.grip.facing = 1;
         story::settle(&mut self.actor, grounded, moving, REFERENCE_DT);
         let (blocked_x, blocked_y) = self.actor.integrate_velocity(REFERENCE_DT, blocks)?;
-        let grounded_after = self
-            .actor
-            .vertical
-            .is_grounded(|y| blocks(CollisionProbe::Ground, self.actor.horizontal.position(), y))?;
-        run.settle_exit(grounded_after, self.actor.horizontal_speed == 0.0);
+        run.advance(self.actor.horizontal_speed == 0.0);
         self.previous_jump_held = input.jump_held;
         Some(RoomTick {
             motion: LocomotionTick {
