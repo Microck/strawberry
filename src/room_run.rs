@@ -197,6 +197,13 @@ struct UpHandoff {
     remaining: u8,
 }
 
+#[derive(Clone, Copy)]
+struct HorizontalHandoff {
+    target_x: i32,
+    target_y: i32,
+    remaining: u8,
+}
+
 struct SpikeCheckpoint {
     spawn: [i32; 2],
     field: SpikeField,
@@ -229,6 +236,8 @@ pub struct RoomRun {
     ordinary_dash: Option<DashControl>,
     broken_dash_blocks: BTreeMap<String, BTreeSet<i32>>,
     up_handoff: Option<UpHandoff>,
+    timed_side_handoffs: bool,
+    horizontal_handoff: Option<HorizontalHandoff>,
     automatic_jump: bool,
     floor_springs: Option<Vec<FloorSpring>>,
     dash_refills: Option<Vec<DashRefill>>,
@@ -385,6 +394,8 @@ impl RoomRun {
             ordinary_dash: None,
             broken_dash_blocks: BTreeMap::new(),
             up_handoff: None,
+            timed_side_handoffs: false,
+            horizontal_handoff: None,
             automatic_jump: false,
             floor_springs: None,
             dash_refills: None,
@@ -1061,7 +1072,7 @@ impl RoomRun {
                 LifecycleEvent::Active
             }
             Recovery::Active => {
-                let handing_off = self.up_handoff.is_some();
+                let handing_off = self.up_handoff.is_some() || self.horizontal_handoff.is_some();
                 let dash_frozen = self
                     .ordinary_dash
                     .and_then(|c| c.active)
@@ -1127,6 +1138,7 @@ impl RoomRun {
                 if self.ordinary_dash.is_some() {
                     fresh.enable_ordinary_dash();
                 }
+                fresh.timed_side_handoffs = self.timed_side_handoffs;
                 if self.spike_checkpoint.is_some() {
                     fresh.enable_spike_respawn(map)?;
                 }
@@ -1370,6 +1382,11 @@ impl RoomRun {
         self.ordinary_dash.get_or_insert_with(DashControl::default);
     }
 
+    /// Keep the front end's lateral transition clock in the room runner.
+    pub fn enable_timed_side_handoffs(&mut self) {
+        self.timed_side_handoffs = true;
+    }
+
     pub fn has_ordinary_dash(&self) -> bool {
         self.ordinary_dash.is_some()
     }
@@ -1387,6 +1404,9 @@ impl RoomRun {
         };
         if let Some(handoff) = self.up_handoff {
             return self.step_up_handoff(handoff, input.jump_held);
+        }
+        if let Some(handoff) = self.horizontal_handoff {
+            return self.step_horizontal_handoff(handoff, input.jump_held);
         }
         if self.ended || !self.in_bounds() {
             return None;
@@ -1877,8 +1897,8 @@ impl RoomRun {
     }
 
     /// Build the next room at the end of an unobstructed side handoff.
-    /// This skips animation, camera time, input processing during transition,
-    /// and transition effects outside normal momentum and fractional carry.
+    /// Immediate for compatibility unless the preview enables the timed lateral
+    /// handoff. Camera and presentation effects are separate.
     pub fn enter_side_room(&self, map: &Map<'_>, side: SideExit) -> Result<Self, TerrainError> {
         if !self.ended || self.side_exit() != Some(side) {
             return Err(TerrainError("no matching pending side exit"));
@@ -1958,10 +1978,25 @@ impl RoomRun {
         next.grip.facing = self.grip.facing;
         next.grip.crouched = self.grip.crouched;
         next.story_completed = self.story_completed;
-        next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
-            active: None,
-            ..control
-        });
+        next.timed_side_handoffs = self.timed_side_handoffs;
+        if self.timed_side_handoffs
+            && self.ordinary_dash.is_some()
+            && self.actor.vertical.axis.position() == y
+        {
+            next.horizontal_handoff = Some(HorizontalHandoff {
+                target_x,
+                target_y: y,
+                remaining: 40,
+            });
+            next.actor = self.actor;
+            next.ordinary_dash = self.ordinary_dash;
+            next.automatic_jump = self.automatic_jump;
+        } else {
+            next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
+                active: None,
+                ..control
+            });
+        }
         Ok(next)
     }
 
@@ -2016,6 +2051,7 @@ impl RoomRun {
             cooldown: 0.2,
             ..control
         });
+        next.timed_side_handoffs = self.timed_side_handoffs;
         next.up_handoff = Some(UpHandoff {
             target_y,
             remaining: 40,
@@ -2024,6 +2060,45 @@ impl RoomRun {
         next.jump_buffer = self.jump_buffer.map(|_| 0.0);
         next.grip.facing = self.grip.facing;
         Ok(next)
+    }
+
+    fn step_horizontal_handoff(
+        &mut self,
+        mut handoff: HorizontalHandoff,
+        jump_held: bool,
+    ) -> Option<RoomTick> {
+        let x = self.actor.horizontal.position();
+        let delta = handoff.target_x.checked_sub(x)?.signum();
+        let x = x.checked_add(delta)?;
+        self.actor.horizontal = PixelAxis::new(x);
+        if x == handoff.target_x {
+            self.actor.horizontal_speed = self.actor.horizontal_speed.round_ties_even();
+            self.actor.vertical.finish_side_transition(handoff.target_y);
+        }
+
+        handoff.remaining = handoff.remaining.checked_sub(1)?;
+        if handoff.remaining == 0 {
+            self.horizontal_handoff = None;
+            self.grip.stamina = 110.0;
+            self.grip.slide_remaining = 1.2;
+            if let Some(control) = &mut self.ordinary_dash {
+                control.charged = true;
+                control.refill_delay = 0.0;
+            }
+        } else {
+            self.horizontal_handoff = Some(handoff);
+        }
+        self.previous_jump_held = jump_held;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: false,
+                jumped: false,
+                blocked_x: false,
+                blocked_y: false,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
     }
 
     fn step_up_handoff(&mut self, mut handoff: UpHandoff, jump_held: bool) -> Option<RoomTick> {
