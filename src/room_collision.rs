@@ -108,6 +108,7 @@ pub struct RoomCollision {
     platforms: Vec<Platform>,
     bridges: Vec<BridgeLayout>,
     pub(crate) zip_solids: Vec<Option<SolidRect>>,
+    pub(crate) falling_solids: Vec<Option<SolidRect>>,
     pub(crate) crumbles: Option<Vec<CrumbleBlock>>,
     pub(crate) dash_blocks: Option<Vec<DashBlock>>,
 }
@@ -236,6 +237,7 @@ impl RoomCollision {
             platforms,
             bridges,
             zip_solids: Vec::new(),
+            falling_solids: Vec::new(),
             crumbles: None,
             dash_blocks: None,
         })
@@ -360,6 +362,7 @@ impl RoomCollision {
             || self
                 .zip_solids
                 .iter()
+                .chain(&self.falling_solids)
                 .flatten()
                 .any(|solid| solid.overlaps(left, top, right, bottom))
             || self

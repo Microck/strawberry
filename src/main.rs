@@ -497,6 +497,9 @@ fn play_viewport(
                     .enable_crumble_blocks(map)
                     .map_err(|e| e.to_string())?;
                 viewport
+                    .enable_falling_blocks(map)
+                    .map_err(|e| e.to_string())?;
+                viewport
                     .enable_dash_blocks(map)
                     .map_err(|e| e.to_string())?;
                 viewport

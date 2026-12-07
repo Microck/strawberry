@@ -1,7 +1,10 @@
-//! Static directional spike strips, separate from solid collision.
+//! Directional spike strips, separate from solid collision.
 
 use crate::{
-    locomotion::NormalLocomotion, map::Node, room_collision::coord, terrain::TerrainError,
+    locomotion::NormalLocomotion,
+    map::Node,
+    room_collision::{coord, SolidRect},
+    terrain::TerrainError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,9 +22,11 @@ struct Strip {
     width: i64,
     height: i64,
     points: Points,
+    falls_with: Option<usize>,
+    present: bool,
 }
 
-/// Ordinary map-authored spikes only; moving or retracting variants are not imported.
+/// Ordinary map-authored spikes, including strips anchored to falling blocks.
 #[derive(Debug, Default)]
 pub struct SpikeField(Vec<Strip>);
 
@@ -67,13 +72,59 @@ impl SpikeField {
                 width,
                 height,
                 points,
+                falls_with: None,
+                present: true,
             });
         }
         Ok(Self(strips))
     }
 
+    pub(crate) fn attach_to_falling(&mut self, solids: &[Option<SolidRect>], origin: [i32; 2]) {
+        let [ox, oy] = origin.map(i64::from);
+        for strip in &mut self.0 {
+            if strip.falls_with.is_some() {
+                continue;
+            }
+            let mut candidates = solids.iter().enumerate().filter(|(_, block)| {
+                let Some(rect) = block else {
+                    return false;
+                };
+                let (l, t, r, b) = (
+                    ox + i64::from(rect.left),
+                    oy + i64::from(rect.top),
+                    ox + i64::from(rect.right),
+                    oy + i64::from(rect.bottom),
+                );
+                let x = strip.x;
+                let y = strip.y;
+                let right = x + strip.width;
+                let bottom = y + strip.height;
+                match strip.points {
+                    Points::Up => bottom == t && x >= l && right <= r,
+                    Points::Down => y == b && x >= l && right <= r,
+                    Points::Left => right == l && y >= t && bottom <= b,
+                    Points::Right => x == r && y >= t && bottom <= b,
+                }
+            });
+            if let Some((index, _)) = candidates.next() {
+                if candidates.next().is_none() {
+                    strip.falls_with = Some(index);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn move_falling(&mut self, index: usize, delta: i32, present: bool) {
+        for s in &mut self.0 {
+            if s.falls_with == Some(index) {
+                s.y += i64::from(delta);
+                s.present = present;
+            }
+        }
+    }
+
     pub fn rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
-        self.0.iter().map(|strip| {
+        self.0.iter().filter(|strip| strip.present).map(|strip| {
             [
                 strip.x,
                 strip.y,
@@ -92,7 +143,7 @@ impl SpikeField {
         let right = x + 4;
         let top = y - if crouched { 6 } else { 11 };
         let bottom = y - 2;
-        self.0.iter().any(|strip| {
+        self.0.iter().filter(|strip| strip.present).any(|strip| {
             let base = strip.y + strip.height;
             if right <= strip.x || left >= strip.x + strip.width || bottom <= strip.y || top >= base
             {

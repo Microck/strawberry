@@ -10,6 +10,7 @@ use crate::{
     climb::{AttachedClimb, ClimbContact, ClimbMotion},
     crumble::CrumbleBlock,
     dash::{DashAim, DashTick, OrdinaryDash, VerticalAim},
+    falling::FallingBlock,
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion, NormalPosture},
     map::{Map, Node, Value},
     movement::{linux_140_horizontal_speed, Direction, PixelAxis, RunContext},
@@ -266,6 +267,7 @@ pub struct RoomRun {
     dash_refills: Option<Vec<DashRefill>>,
     refill_freeze: u8,
     zip_movers: Option<Vec<ZipMotor>>,
+    falling_blocks: Option<Vec<FallingBlock>>,
     zip_lift: ZipLift,
     story_active: bool,
     story_walk: Option<ScriptedWalk>,
@@ -424,6 +426,7 @@ impl RoomRun {
             dash_refills: None,
             refill_freeze: 0,
             zip_movers: None,
+            falling_blocks: None,
             zip_lift: ZipLift::default(),
             story_active: false,
             story_walk: None,
@@ -720,9 +723,14 @@ impl RoomRun {
                 inside: false,
             });
         }
+        let mut field = SpikeField::from_room(level)?;
+        field.attach_to_falling(
+            &self.collision.falling_solids,
+            [self.bounds.left, self.bounds.top],
+        );
         self.spike_checkpoint = Some(SpikeCheckpoint {
             spawn,
-            field: SpikeField::from_room(level)?,
+            field,
             redirects,
         });
         Ok(())
@@ -823,6 +831,48 @@ impl RoomRun {
         self.zip_movers = Some(motors);
         self.zip_lift = ZipLift::default();
         Ok(())
+    }
+
+    /// Enable ordinary top-triggered falling blocks and their authored strips.
+    pub fn enable_falling_blocks(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        if self.falling_blocks.is_some() {
+            return Ok(());
+        }
+        let room = map
+            .root
+            .children
+            .iter()
+            .filter(|n| n.name == "levels")
+            .flat_map(|n| &n.children)
+            .find(|n| room_name(n) == Ok(&self.name))
+            .ok_or(TerrainError("missing falling-block room"))?;
+        let blocks = FallingBlock::from_room(room)?;
+        self.collision.falling_solids = blocks.iter().map(|b| b.solid()).collect();
+        if let Some(checkpoint) = &mut self.spike_checkpoint {
+            checkpoint.field.attach_to_falling(
+                &self.collision.falling_solids,
+                [self.bounds.left, self.bounds.top],
+            );
+        }
+        self.falling_blocks = Some(blocks);
+        Ok(())
+    }
+
+    pub fn falling_rectangles(&self) -> impl Iterator<Item = ([i64; 4], bool)> + '_ {
+        let x = i64::from(self.bounds.left);
+        let y = i64::from(self.bounds.top);
+        self.falling_blocks.iter().flatten().filter_map(move |b| {
+            let r = b.solid()?;
+            Some((
+                [
+                    x + i64::from(r.left),
+                    y + i64::from(r.top),
+                    x + i64::from(r.right),
+                    y + i64::from(r.bottom),
+                ],
+                b.warning(),
+            ))
+        })
     }
 
     pub fn enable_crumble_blocks(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
@@ -1140,6 +1190,15 @@ impl RoomRun {
                 if !handing_off && !row.left_bounds && row.side_exit.is_none() {
                     self.advance_crumble_blocks()?;
                 }
+                // Level bounds are sampled after player movement, before a
+                // falling solid's later support displacement on this tick.
+                if !handing_off
+                    && !dash_frozen
+                    && row.side_exit.is_none()
+                    && (!row.left_bounds || self.riding_falling_block())
+                {
+                    self.advance_falling_blocks()?;
+                }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
                     self.update_spike_checkpoint();
                 }
@@ -1206,6 +1265,9 @@ impl RoomRun {
                 if self.collision.crumbles.is_some() {
                     fresh.enable_crumble_blocks(map)?;
                 }
+                if self.falling_blocks.is_some() {
+                    fresh.enable_falling_blocks(map)?;
+                }
                 fresh.restore_dash_blocks_from(self, map)?;
                 if self.dash_refills.is_some() {
                     fresh.enable_dash_refills(map)?;
@@ -1271,6 +1333,58 @@ impl RoomRun {
             },
             event,
         ))
+    }
+
+    fn riding_falling_block(&self) -> bool {
+        let x = i64::from(self.actor.horizontal.position()) - i64::from(self.bounds.left);
+        let y = i64::from(self.actor.vertical.axis.position()) - i64::from(self.bounds.top);
+        self.actor.vertical.speed >= 0.0
+            && self.collision.falling_solids.iter().flatten().any(|r| {
+                y == i64::from(r.top) && x - 4 < i64::from(r.right) && x + 4 > i64::from(r.left)
+            })
+    }
+
+    fn advance_falling_blocks(&mut self) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("falling block coordinate overflow");
+        let Some(blocks) = &mut self.falling_blocks else {
+            return Ok(());
+        };
+        let bottom = self
+            .bounds
+            .runtime_bottom()
+            .and_then(|b| b.checked_sub(self.bounds.top))
+            .ok_or(BAD)?;
+        let x = i64::from(self.actor.horizontal.position()) - i64::from(self.bounds.left);
+        for (index, (block, solid)) in blocks
+            .iter_mut()
+            .zip(&mut self.collision.falling_solids)
+            .enumerate()
+        {
+            let y = i64::from(self.actor.vertical.axis.position()) - i64::from(self.bounds.top);
+            let ridden = solid.is_some_and(|r| {
+                self.actor.vertical.speed >= 0.0
+                    && y == i64::from(r.top)
+                    && x - 4 < i64::from(r.right)
+                    && x + 4 > i64::from(r.left)
+            });
+            let delta = block
+                .advance(ridden, &self.collision.terrain, bottom, REFERENCE_DT)
+                .ok_or(BAD)?;
+            let previous_solid = *solid;
+            *solid = block.solid();
+            if delta != 0 || previous_solid.is_some() != solid.is_some() {
+                if let Some(checkpoint) = &mut self.spike_checkpoint {
+                    checkpoint.field.move_falling(index, delta, solid.is_some());
+                }
+            }
+            if ridden && delta != 0 {
+                let axis = self.actor.vertical.axis;
+                let next = axis.position().checked_add(delta).ok_or(BAD)?;
+                self.actor.vertical.axis =
+                    PixelAxis::from_snapshot(next, axis.remainder()).ok_or(BAD)?;
+            }
+        }
+        Ok(())
     }
 
     fn advance_crumble_blocks(&mut self) -> Result<(), TerrainError> {
@@ -1477,7 +1591,7 @@ impl RoomRun {
         if let Some(handoff) = self.horizontal_handoff {
             return self.step_horizontal_handoff(handoff, input.jump_held);
         }
-        if self.ended || !self.in_bounds() {
+        if self.ended || !(self.in_bounds() || self.riding_falling_block()) {
             return None;
         }
         if let Some(held) = held {
@@ -1768,7 +1882,7 @@ impl RoomRun {
         dt: f32,
         dash_floor_snap: bool,
     ) -> Option<RoomTick> {
-        if self.ended || !self.in_bounds() {
+        if self.ended || !(self.in_bounds() || self.riding_falling_block()) {
             return None;
         }
         let mut actor = self.actor;
@@ -2161,6 +2275,9 @@ impl RoomRun {
         actor.vertical.finish_side_transition(y);
         let mut next = Self::load(map, name, actor)?;
         next.restore_dash_blocks_from(self, map)?;
+        if self.falling_blocks.is_some() {
+            next.enable_falling_blocks(map)?;
+        }
         if self.dash_refills.is_some() {
             next.enable_dash_refills(map)?;
         }
@@ -2258,6 +2375,9 @@ impl RoomRun {
         landing.vertical.axis = PixelAxis::new(target_y);
         let mut next = Self::load(map, name, landing)?;
         next.restore_dash_blocks_from(self, map)?;
+        if self.falling_blocks.is_some() {
+            next.enable_falling_blocks(map)?;
+        }
         if self.dash_refills.is_some() {
             next.enable_dash_refills(map)?;
         }
