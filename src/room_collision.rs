@@ -581,6 +581,10 @@ impl RoomCollision {
             || (!active_paths && self.dream_posture(x, y, crouched, |d| d.has_path))
     }
 
+    pub(crate) fn release_ending_roof(&mut self) {
+        self.ending_roofs.clear();
+    }
+
     fn other_solid_at(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
         self.non_dream_solid_at(left, top, right, bottom)
             || self

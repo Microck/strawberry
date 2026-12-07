@@ -98,8 +98,8 @@ impl RooftopIntro {
     }
 }
 
-/// Control and dialogue state for the opening of the rooftop ending.
-/// The unfinished collapse and results are deliberately not a clear.
+/// Control and dialogue state for the rooftop ending preview.
+/// Landing is not a chapter clear.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RooftopEndingRun {
     target: i32,
@@ -179,8 +179,47 @@ impl RooftopEndingRun {
         if self.phase != EndingPhase::AfterImpact {
             return false;
         }
-        self.phase = EndingPhase::PreviewBoundary;
+        self.phase = EndingPhase::CollapseLeadIn(15);
         true
+    }
+
+    pub fn collapsing(self) -> bool {
+        matches!(self.phase, EndingPhase::Falling(_))
+    }
+
+    /// Drive the scripted launch and gradually return to full-speed physics.
+    /// No frame positions or reference captures are baked into the preview.
+    pub fn fall_step(&mut self, actor: &mut NormalLocomotion, dt: f32) -> Option<f32> {
+        let EndingPhase::Falling(age) = &mut self.phase else {
+            return None;
+        };
+        let scaled = if *age == 0 {
+            actor.horizontal_speed = 300.0;
+            actor.vertical.speed = -200.0;
+            0.0
+        } else {
+            let time_scale = f32::from((*age).saturating_add(1).min(100)) / 100.0;
+            let tick = dt * time_scale;
+            if actor.horizontal_speed > 90.0 {
+                actor.horizontal_speed = (actor.horizontal_speed - 3500.0 * tick).max(90.0);
+            }
+            if actor.horizontal_speed <= 90.0 {
+                actor.horizontal_speed = (actor.horizontal_speed - 1000.0 * tick).max(0.0);
+            }
+            let gravity_step = 900.0 * tick;
+            let at_apex = actor.vertical.speed < 0.0 && actor.vertical.speed + gravity_step > 0.0;
+            let scale = if at_apex { 0.5 } else { 1.0 };
+            actor.vertical.speed = (actor.vertical.speed + gravity_step * scale).min(160.0);
+            tick
+        };
+        *age = age.saturating_add(1);
+        Some(scaled)
+    }
+
+    pub fn landed(&mut self) {
+        if self.collapsing() {
+            self.phase = EndingPhase::PreviewBoundary;
+        }
     }
 
     pub fn advance(&mut self, stopped: bool) {
@@ -191,6 +230,8 @@ impl RooftopEndingRun {
             LeadIn(ticks) => LeadIn(ticks - 1),
             Impact(1) => AfterImpact,
             Impact(ticks) => Impact(ticks - 1),
+            CollapseLeadIn(1) => Falling(0),
+            CollapseLeadIn(ticks) => CollapseLeadIn(ticks - 1),
             unchanged => unchanged,
         };
     }
@@ -203,6 +244,8 @@ enum EndingPhase {
     Dialogue,
     Impact(u16),
     AfterImpact,
+    CollapseLeadIn(u16),
+    Falling(u16),
     PreviewBoundary,
 }
 
@@ -268,8 +311,49 @@ mod tests {
         scene.advance(true);
         assert!(!scene.impact_active());
         assert!(scene.finish_dialogue());
-        assert!(scene.at_preview_boundary());
+        assert!(!scene.at_preview_boundary());
         assert!(!scene.dialogue());
+        for _ in 0..14 {
+            scene.advance(true);
+            assert!(!scene.collapsing());
+        }
+        scene.advance(true);
+        assert!(scene.collapsing());
+        scene.landed();
+        assert!(scene.at_preview_boundary());
+    }
+
+    #[test]
+    fn collapsing_roof_launch_returns_to_full_speed_and_does_not_finish_in_midair() {
+        use crate::{movement::PixelAxis, room_run::REFERENCE_DT, vertical::NormalVertical};
+
+        let mut scene = RooftopEndingRun {
+            target: 176,
+            braking: true,
+            phase: EndingPhase::Falling(0),
+        };
+        let mut actor = NormalLocomotion {
+            horizontal: PixelAxis::new(175),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(80), 0.0),
+        };
+        assert_eq!(scene.fall_step(&mut actor, REFERENCE_DT), Some(0.0));
+        assert_eq!(actor.horizontal_speed, 300.0);
+        assert_eq!(actor.vertical.speed, -200.0);
+        let mut reached_apex = false;
+        for i in 1..=104 {
+            let dt = scene.fall_step(&mut actor, REFERENCE_DT).unwrap();
+            assert!(dt > 0.0 && dt <= REFERENCE_DT);
+            if i >= 99 {
+                assert_eq!(dt, REFERENCE_DT);
+            }
+            reached_apex |= actor.vertical.speed > 0.0;
+            actor.integrate_velocity(dt, |_, _, _| false).unwrap();
+            assert!(!scene.at_preview_boundary());
+        }
+        assert!(reached_apex);
+        assert_eq!(actor.horizontal_speed, 0.0);
+        assert_eq!(actor.vertical.speed, 160.0);
     }
 
     #[test]

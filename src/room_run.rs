@@ -1258,6 +1258,11 @@ impl RoomRun {
             .is_some_and(RooftopEndingRun::finish_dialogue)
     }
 
+    pub fn resort_ending_collapsing(&self) -> bool {
+        self.rooftop_ending_run
+            .is_some_and(RooftopEndingRun::collapsing)
+    }
+
     pub fn resort_ending_at_preview_boundary(&self) -> bool {
         self.rooftop_ending_run
             .is_some_and(RooftopEndingRun::at_preview_boundary)
@@ -2924,6 +2929,39 @@ impl RoomRun {
         })
     }
 
+    fn step_resort_collapse(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let run = self.rooftop_ending_run.as_mut()?;
+        let dt = run.fall_step(&mut self.actor, REFERENCE_DT)?;
+        if dt == 0.0 {
+            self.collision.release_ending_roof();
+            self.grip.facing = 1;
+        }
+        let falling = self.actor.vertical.speed > 0.0;
+        let (blocked_x, blocked_y) = if dt == 0.0 {
+            (false, false)
+        } else {
+            self.actor.integrate_velocity(dt, |probe, x, y| {
+                x.checked_sub(self.bounds.left)
+                    .zip(y.checked_sub(self.bounds.top))
+                    .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+            })?
+        };
+        if falling && blocked_y {
+            run.landed();
+        }
+        self.previous_jump_held = input.jump_held;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: false,
+                jumped: dt == 0.0,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
     fn step_resort_dialogue(&mut self, input: RoomInput) -> Option<RoomTick> {
         let mut refresh_gates = false;
         let mut actor = self.actor;
@@ -3081,6 +3119,12 @@ impl RoomRun {
                     let row = self
                         .step_clutter_press(input)
                         .ok_or(TerrainError("invalid resort switch motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
+                if self.resort_ending_collapsing() {
+                    let row = self
+                        .step_resort_collapse(input)
+                        .ok_or(TerrainError("invalid Resort collapse motion"))?;
                     return Ok((row, LifecycleEvent::Active));
                 }
                 if self.lobby.is_some_and(Lobby::controls_locked)
