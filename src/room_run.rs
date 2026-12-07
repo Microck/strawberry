@@ -1457,12 +1457,13 @@ impl RoomRun {
         let collision = &self.collision;
         let bounds = self.bounds;
         let crouched = self.grip.crouched;
-        let blocked = |probe, x: i32, y: i32| {
+        let block_at = |probe, x: i32, y: i32, crouched| {
             let (Some(x), Some(y)) = (x.checked_sub(bounds.left), y.checked_sub(bounds.top)) else {
                 return true;
             };
             collision.blocks_posture(probe, x, y, crouched)
         };
+        let blocked = |probe, x, y| block_at(probe, x, y, crouched);
         let mut actor = self.actor;
         let grounded = actor
             .vertical
@@ -1473,7 +1474,39 @@ impl RoomRun {
             blocked_x: false,
             blocked_y: false,
         };
-        if let Some(mut dash) = control.active {
+        let grounded_jump = control
+            .active
+            .and_then(|d| d.horizontal_side())
+            .filter(|_| {
+                grounded
+                    && input.jump_held
+                    && !self.previous_jump_held
+                    && self.zip_lift.boost() == [0.0; 2]
+                    && !block_at(
+                        CollisionProbe::Horizontal,
+                        actor.horizontal.position(),
+                        actor.vertical.axis.position(),
+                        false,
+                    )
+            });
+        if let Some(side) = grounded_jump {
+            actor.horizontal_speed = side as f32 * if crouched { 325.0 } else { 260.0 };
+            actor
+                .vertical
+                .start_held_rise(if crouched { -52.5 } else { -105.0 });
+            self.grip.crouched = false;
+            self.grip.facing = side;
+            self.grip.slide_remaining = 1.2;
+            self.automatic_jump = false;
+            self.jump_buffer = self.jump_buffer.map(|_| 0.0);
+            control.active = None;
+            control.floor_snap_updates = 0;
+            control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
+            control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
+            motion.jumped = true;
+            (motion.blocked_x, motion.blocked_y) = actor
+                .integrate_velocity(REFERENCE_DT, |probe, x, y| block_at(probe, x, y, false))?;
+        } else if let Some(mut dash) = control.active {
             if dash.uses_grounded_duck() && !dash.freezes_world_next() {
                 actor.vertical.advance_ground_grace(grounded, REFERENCE_DT);
             }

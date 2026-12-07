@@ -68,6 +68,21 @@ matched all 66 position, velocity and posture samples, including the
 different stand-up ticks after horizontal and downward-diagonal dashes.
 This does not cover overhead dash entry or wall-jump extensions.
 
+## Jumping out of a grounded dash
+
+A fresh Jump press can cancel a horizontal burst that is still on the
+ground, if the standing hitbox fits. A standing launch starts at
+260 px/s horizontally and 105 px/s upward. A crouched launch stands up
+and starts at 325 px/s horizontally and 52.5 px/s upward. This does not
+cover airborne coyote-time variants, moving-platform lift, or wall
+jump extensions.
+
+Three original Linux CelesteTAS launches matched all 84 Rust movement
+and posture samples at f32 precision. The same change matched the
+grounded dash-jump beside the wall in room two. A longer authored-start
+replay agrees with the original on its first 321 movement samples; it
+still diverges later in room two.
+
 ## After a free dash
 
 After an unobstructed dash ends, automatic jump remains active until landing
