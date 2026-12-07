@@ -227,6 +227,7 @@ fn replay_room(
             (Some(SideExit::Left), _) => "left",
             (Some(SideExit::Right), _) => "right",
             (Some(SideExit::Up), _) => "up",
+            (Some(SideExit::Down), _) => "down",
             (None, true) => "bounds",
             (None, false) => "-",
         };

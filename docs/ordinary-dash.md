@@ -396,3 +396,18 @@ matched Rust position, velocity, and dream-flight state across 187 fixed
 updates, including the exit and subsequent movement. The chapter's unlock
 scene, moving dream blocks, grab and jump exits, and original effects are not
 covered by this check.
+
+### Downward room handoffs
+
+The ordinary-dash preview follows open downward seams as well as sides and
+ceilings. An authored room can disable the drop. When the feet cross an
+open seam above a mapped room, the handoff locks input for 40 updates,
+retains the downward speed, and moves to 12 pixels inside the destination.
+The handoff keeps the vertical carry until reaching that target.
+
+Two private Linux CelesteTAS routes from Old Site's early shaft, one
+dropping straight down and one stepping off the ledge, matched position,
+velocity, and displayed room over 285 fixed updates through the drop and
+landing. The preview loads the destination for movement on the seam
+update; the original publishes its destination room label on the next
+update. This does not compare the camera or transition artwork.

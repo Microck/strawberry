@@ -150,6 +150,7 @@ pub enum SideExit {
     Left,
     Right,
     Up,
+    Down,
 }
 
 /// A detected exit stops this runner; it does not load or animate another room.
@@ -288,6 +289,12 @@ struct UpHandoff {
 }
 
 #[derive(Clone, Copy)]
+struct DownHandoff {
+    target_y: i32,
+    remaining: u8,
+}
+
+#[derive(Clone, Copy)]
 struct HorizontalHandoff {
     target_x: i32,
     target_y: i32,
@@ -326,6 +333,8 @@ pub struct RoomRun {
     ordinary_dash: Option<DashControl>,
     broken_dash_blocks: BTreeMap<String, BTreeSet<i32>>,
     up_handoff: Option<UpHandoff>,
+    down_handoff: Option<DownHandoff>,
+    down_transition_disabled: bool,
     timed_side_handoffs: bool,
     horizontal_handoff: Option<HorizontalHandoff>,
     automatic_jump: bool,
@@ -500,6 +509,10 @@ impl RoomRun {
             ordinary_dash: None,
             broken_dash_blocks: BTreeMap::new(),
             up_handoff: None,
+            down_handoff: None,
+            down_transition_disabled: room.attributes.iter().any(|(key, value)| {
+                *key == "disableDownTransition" && matches!(value, Value::Bool(true))
+            }),
             timed_side_handoffs: false,
             horizontal_handoff: None,
             automatic_jump: false,
@@ -1657,7 +1670,9 @@ impl RoomRun {
                         .ok_or(TerrainError("invalid City ending motion"))?;
                     return Ok((row, LifecycleEvent::Active));
                 }
-                let handing_off = self.up_handoff.is_some() || self.horizontal_handoff.is_some();
+                let handing_off = self.up_handoff.is_some()
+                    || self.down_handoff.is_some()
+                    || self.horizontal_handoff.is_some();
                 let dash_frozen = self
                     .ordinary_dash
                     .is_some_and(DashControl::freezes_world_next);
@@ -2204,6 +2219,9 @@ impl RoomRun {
         };
         if let Some(handoff) = self.up_handoff {
             return self.step_up_handoff(handoff, input.jump_held);
+        }
+        if let Some(handoff) = self.down_handoff {
+            return self.step_down_handoff(handoff, input.jump_held);
         }
         if let Some(handoff) = self.horizontal_handoff {
             return self.step_horizontal_handoff(handoff, input.jump_held);
@@ -2872,6 +2890,19 @@ impl RoomRun {
         {
             return Some(SideExit::Up);
         }
+        if self.ordinary_dash.is_some()
+            && !self.down_transition_disabled
+            && y > self.bounds.runtime_bottom()?
+            && self.side_neighbor(SideExit::Down).is_some()
+            && !self.collision.blocks_posture(
+                CollisionProbe::Horizontal,
+                x.checked_sub(self.bounds.left)?,
+                y.checked_sub(self.bounds.top)?.checked_add(4)?,
+                self.grip.crouched,
+            )
+        {
+            return Some(SideExit::Down);
+        }
         if y >= self.bounds.bottom || y.checked_sub(self.collider_height())? < self.bounds.top {
             return None;
         }
@@ -2896,6 +2927,22 @@ impl RoomRun {
                     && right <= i64::from(b.right)
             });
             let mut candidates = candidates;
+            let target = candidates.next()?;
+            return candidates.next().is_none().then_some(target);
+        }
+        if side == SideExit::Down {
+            let x = self.actor.horizontal.position();
+            let y = self
+                .actor
+                .vertical
+                .axis
+                .position()
+                .checked_sub((self.collider_height() + 1) / 2)?
+                .checked_add(12)?;
+            let mut candidates = self.neighbors.iter().filter(|(_, b)| {
+                b.top >= self.bounds.runtime_bottom().unwrap_or(self.bounds.bottom)
+                    && b.contains(x, y)
+            });
             let target = candidates.next()?;
             return candidates.next().is_none().then_some(target);
         }
@@ -2925,6 +2972,9 @@ impl RoomRun {
         if side == SideExit::Up {
             return self.enter_up_room(map, name, *bounds);
         }
+        if side == SideExit::Down {
+            return self.enter_down_room(map, name, *bounds);
+        }
         let source_x = self.actor.horizontal.position();
         let target_x = match side {
             SideExit::Left => source_x.min(
@@ -2939,7 +2989,7 @@ impl RoomRun {
                     .checked_add(4)
                     .ok_or(TerrainError("invalid destination left margin"))?,
             ),
-            SideExit::Up => unreachable!(),
+            SideExit::Up | SideExit::Down => unreachable!(),
         };
         let y = self.actor.vertical.axis.position().min(bounds.bottom - 1);
         let mut actor = self.actor;
@@ -3027,6 +3077,70 @@ impl RoomRun {
                 ..control
             });
         }
+        Ok(next)
+    }
+
+    fn enter_down_room(
+        &self,
+        map: &Map<'_>,
+        name: &str,
+        bounds: Bounds,
+    ) -> Result<Self, TerrainError> {
+        const INVALID: TerrainError = TerrainError("unsupported downward room handoff");
+        let mut actor = self.actor;
+        let x = actor.horizontal.position();
+        let launch_y = actor.vertical.axis.position();
+        let target_y = launch_y.max(bounds.top.checked_add(12).ok_or(INVALID)?);
+        if target_y >= bounds.bottom || i64::from(target_y) - i64::from(launch_y) > 24 {
+            return Err(INVALID);
+        }
+        actor.vertical.axis = PixelAxis::new(target_y);
+        let mut next = Self::load(map, name, actor)?;
+        next.restore_dash_blocks_from(self, map)?;
+        if self.falling_blocks.is_some() {
+            next.enable_falling_blocks(map)?;
+        }
+        if self.collision.dormant_dreams.is_some() {
+            next.enable_dormant_dream_blocks(map)?;
+        }
+        if self.dash_refills.is_some() {
+            next.enable_dash_refills(map)?;
+        }
+        for y in launch_y..=target_y {
+            for room in [self, &next] {
+                let x = x.checked_sub(room.bounds.left).ok_or(INVALID)?;
+                let y = y.checked_sub(room.bounds.top).ok_or(INVALID)?;
+                if room.collision.blocks_posture(
+                    CollisionProbe::Horizontal,
+                    x,
+                    y,
+                    self.grip.crouched,
+                ) {
+                    return Err(INVALID);
+                }
+            }
+        }
+        next.actor = self.actor;
+        next.actor.vertical =
+            NormalVertical::new(self.actor.vertical.axis, self.actor.vertical.speed.max(0.0));
+        next.grip.stamina = self.grip.stamina;
+        next.grip.crouched = self.grip.crouched;
+        next.grip.facing = self.grip.facing;
+        next.previous_jump_held = self.previous_jump_held;
+        next.jump_buffer = self.jump_buffer.map(|_| 0.0);
+        next.timed_side_handoffs = self.timed_side_handoffs;
+        next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
+            active: None,
+            dream_flight: None,
+            dream_hitstop: 0,
+            button_buffer: 0.0,
+            floor_snap_updates: 0,
+            ..control
+        });
+        next.down_handoff = Some(DownHandoff {
+            target_y,
+            remaining: 40,
+        });
         Ok(next)
     }
 
@@ -3151,6 +3265,45 @@ impl RoomRun {
         })
     }
 
+    fn step_down_handoff(&mut self, mut handoff: DownHandoff, jump_held: bool) -> Option<RoomTick> {
+        let axis = &mut self.actor.vertical.axis;
+        if handoff.remaining == 40 {
+            self.actor.horizontal = PixelAxis::new(self.actor.horizontal.position());
+            let base = axis.position() as f32;
+            *axis = PixelAxis::from_snapshot(axis.position(), (base + axis.remainder()) - base)?;
+        }
+        let y = axis.position().saturating_add(1).min(handoff.target_y);
+        if y == handoff.target_y {
+            self.actor.horizontal_speed = self.actor.horizontal_speed.round_ties_even();
+            self.actor.vertical.finish_side_transition(handoff.target_y);
+        } else {
+            *axis = PixelAxis::from_snapshot(y, axis.remainder())?;
+        }
+        self.previous_jump_held = jump_held;
+        handoff.remaining -= 1;
+        if handoff.remaining == 0 {
+            self.down_handoff = None;
+            self.grip.stamina = 110.0;
+            self.grip.slide_remaining = 1.2;
+            if let Some(control) = &mut self.ordinary_dash {
+                control.charged = true;
+                control.refill_delay = 0.0;
+            }
+        } else {
+            self.down_handoff = Some(handoff);
+        }
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: false,
+                jumped: false,
+                blocked_x: false,
+                blocked_y: false,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
     fn step_up_handoff(&mut self, mut handoff: UpHandoff, jump_held: bool) -> Option<RoomTick> {
         if handoff.remaining == 40 {
             self.actor.horizontal = PixelAxis::new(self.actor.horizontal.position());
@@ -3219,6 +3372,11 @@ impl RoomRun {
         let x = self.actor.horizontal.position();
         let y = self.actor.vertical.axis.position();
         self.bounds.contains(x, y)
+            || (self.ordinary_dash.is_some()
+                && !self.down_transition_disabled
+                && y == self.bounds.bottom
+                && (self.bounds.left..self.bounds.right).contains(&x)
+                && self.side_neighbor(SideExit::Down).is_some())
             || self
                 .fall_checkpoint_at(x)
                 .is_some_and(|p| y >= self.bounds.bottom && !p.passed(y, self.collider_height()))
