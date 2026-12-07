@@ -3361,3 +3361,85 @@ fn crouch_and_ordinary_dash_share_one_airborne_charge() {
         assert_eq!(run.actor.horizontal.position(), x - 4);
     }
 }
+
+#[test]
+fn green_booster_releases_on_press_or_timeout_and_retains_air_dash() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        room_run::{DashInput, GripInput},
+    };
+    let mut m = map();
+    let room = &mut m.root.children[0].children[0];
+    room.attributes[1].1 = Value::Short(-96);
+    room.attributes[2].1 = Value::Byte(0);
+    room.attributes[3].1 = Value::Byte(192);
+    room.attributes[4].1 = Value::Byte(192);
+    room.children[0].attributes[0].1 = Value::Text("0".into());
+    let booster = |x, red| Node {
+        name: "booster",
+        attributes: vec![
+            ("x", Value::Byte(x)),
+            ("y", Value::Byte(100)),
+            ("red", Value::Bool(red)),
+        ],
+        children: vec![],
+    };
+    room.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![booster(96, false), booster(128, true)],
+    });
+
+    for (edge, release, first_move) in [(Some(7), 7, 11), (None, 17, 22)] {
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(0, 105)).unwrap();
+        run.enable_ordinary_dash();
+        assert_eq!(run.green_booster_markers().count(), 1);
+        let input = RoomInput::from_code(b'0').unwrap();
+        let grip = GripInput {
+            held: false,
+            motion: ClimbMotion::Up,
+        };
+        let y = |r: &RoomRun| {
+            let axis = r.actor.vertical.axis;
+            axis.position() as f32 + axis.remainder()
+        };
+        for frame in 0..36 {
+            let press = edge == Some(frame);
+            run.step_with_buffered_dash_lifecycle(
+                &m,
+                input,
+                grip,
+                DashInput {
+                    pressed: press,
+                    held: press,
+                },
+            )
+            .unwrap();
+            assert_eq!(run.green_booster_markers().count(), 0);
+            if (1..release).contains(&frame) {
+                assert!((y(&run) - 104.5).abs() < 0.001);
+                assert_eq!(run.actor.vertical.speed, 0.0);
+            }
+            if (release..first_move).contains(&frame) {
+                assert!((y(&run) - 107.0).abs() < 0.001);
+            }
+            if frame == first_move {
+                assert!((y(&run) - 103.0).abs() < 0.001);
+                assert_eq!(run.actor.vertical.speed, -240.0);
+            }
+        }
+        let before = y(&run);
+        run.step_with_buffered_dash_lifecycle(
+            &m,
+            input,
+            grip,
+            DashInput {
+                pressed: true,
+                held: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(y(&run), before, "the second dash should begin in hitstop");
+        assert_eq!(run.actor.vertical.speed, 0.0);
+    }
+}

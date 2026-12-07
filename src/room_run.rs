@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::{
+    booster::GreenBooster,
     bridge::BridgeEvent,
     climb::{AttachedClimb, ClimbContact, ClimbMotion},
     cloud::Cloud,
@@ -434,6 +435,9 @@ pub struct RoomRun {
     resort_shelves: Vec<SinkingShelf>,
     resort_triggers: Vec<TriggerStrip>,
     clouds: Vec<Cloud>,
+    boosters: Vec<GreenBooster>,
+    boost_hold: Option<usize>,
+    boost_auto_pause: bool,
     travel_platforms: Vec<TravelPlatform>,
     wind: Wind,
     resort_buttons: Vec<ClutterButton>,
@@ -650,6 +654,9 @@ impl RoomRun {
             resort_shelves: Vec::new(),
             resort_triggers: Vec::new(),
             clouds,
+            boosters: GreenBooster::load(room)?,
+            boost_hold: None,
+            boost_auto_pause: false,
             travel_platforms,
             wind,
             resort_buttons: Vec::new(),
@@ -1779,6 +1786,94 @@ impl RoomRun {
             }
             pickup.advance();
         }
+    }
+
+    pub fn green_booster_markers(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        self.boosters.iter().filter_map(|bubble| bubble.marker())
+    }
+
+    fn observe_green_boosters(&mut self) {
+        if self.boosters.is_empty() {
+            return;
+        }
+        let Some(mut control) = self.ordinary_dash else {
+            return;
+        };
+        let height = self.collider_height();
+        for bubble in &mut self.boosters {
+            bubble.advance(control.active.is_some());
+        }
+        if self.boost_hold.is_some() {
+            return;
+        }
+        for (index, bubble) in self.boosters.iter_mut().enumerate() {
+            if bubble.observe(self.actor, height) {
+                self.boost_hold = Some(index);
+                self.actor.horizontal_speed = 0.0;
+                self.actor.vertical.speed = 0.0;
+                self.grip.current = None;
+                self.grip.stamina = 110.0;
+                self.grip.crouched = false;
+                control.active = None;
+                control.charged = true;
+                control.cooldown = 0.0;
+                control.refill_delay = 0.0;
+                control.button_buffer = 0.0;
+                self.ordinary_dash = Some(control);
+                return;
+            }
+        }
+    }
+
+    fn move_booster_pose(
+        &mut self,
+        anchor: [i32; 2],
+        stick: [f32; 2],
+        release: bool,
+    ) -> Option<()> {
+        let [x, y] = [self.actor.horizontal, self.actor.vertical.axis];
+        let current = [
+            x.position() as f32 + x.remainder(),
+            y.position() as f32 + y.remainder(),
+        ];
+        // A standing player hangs from its collider center. Release floors
+        // the centered destination before starting the ordinary dash.
+        let feet = anchor[1] as f32 + if release { 7.0 } else { 7.5 };
+        let target = [anchor[0] as f32 + stick[0], feet + stick[1]];
+        let [dx, dy] = [target[0] - current[0], target[1] - current[1]];
+        let length = dx.hypot(dy);
+        let factor = if release || length <= 80.0 * REFERENCE_DT {
+            1.0
+        } else {
+            80.0 * REFERENCE_DT / length
+        };
+        let bounds = self.bounds;
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(bounds.left)
+                .zip(y.checked_sub(bounds.top))
+                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+        };
+        self.actor
+            .horizontal
+            .advance_until_blocked(dx * factor, |x| {
+                blocks(CollisionProbe::Horizontal, x, y.position())
+            })?;
+        let x = self.actor.horizontal.position();
+        self.actor
+            .vertical
+            .axis
+            .advance_until_blocked(dy * factor, |y| {
+                blocks(
+                    if dy <= 0.0 {
+                        CollisionProbe::Up
+                    } else {
+                        CollisionProbe::Down
+                    },
+                    x,
+                    y,
+                )
+            })?;
+        Some(())
     }
 
     pub fn enable_floor_springs(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
@@ -3263,6 +3358,10 @@ impl RoomRun {
         move_actor: impl FnOnce(&mut Self, RoomInput, GripInput) -> Option<RoomTick>,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
         let event = match self.recovery {
+            Recovery::Active if self.boost_auto_pause => {
+                self.boost_auto_pause = false;
+                LifecycleEvent::Active
+            }
             Recovery::Active if self.refill_freeze > 0 => {
                 self.refill_freeze -= 1;
                 LifecycleEvent::Active
@@ -3541,6 +3640,7 @@ impl RoomRun {
                     self.bounce_from_floor_spring()?;
                     if !dash_frozen {
                         self.advance_dash_refills();
+                        self.observe_green_boosters();
                         self.advance_resort_locks();
                     }
                 }
@@ -4390,6 +4490,49 @@ impl RoomRun {
         }
         if control.dream_flight.is_some() || control.dream_hitstop > 0 {
             return self.step_dream_flight(control, input);
+        }
+        if let Some(index) = self.boost_hold {
+            let dash_edge =
+                pressed || buttons.is_some_and(|b| b.crouch.pressed || b.ordinary.pressed);
+            let bubble = self.boosters.get_mut(index)?;
+            let release = bubble.step_hold(dash_edge);
+            let anchor = bubble.anchor;
+            let x: f32 = match input.direction {
+                Direction::Left => -1.0,
+                Direction::Neutral => 0.0,
+                Direction::Right => 1.0,
+            };
+            let y: f32 = match grip.motion {
+                ClimbMotion::Up => -1.0,
+                ClimbMotion::Hold => 0.0,
+                ClimbMotion::Down => 1.0,
+            };
+            let scale = 3.0 / x.hypot(y).max(1.0);
+            let aim = if release {
+                [0.0, 0.0]
+            } else {
+                [x * scale, y * scale]
+            };
+            self.move_booster_pose(anchor, aim, release)?;
+            if release {
+                self.boost_hold = None;
+                let row = self.step_dash_button(input, grip, true, buttons)?;
+                self.ordinary_dash.as_mut()?.charged = true;
+                // The timed release is scheduled after the normal player update.
+                self.boost_auto_pause = !dash_edge;
+                return Some(row);
+            }
+            self.previous_jump_held = input.jump_held;
+            return Some(RoomTick {
+                motion: LocomotionTick {
+                    before_move_grounded: false,
+                    jumped: false,
+                    blocked_x: false,
+                    blocked_y: false,
+                },
+                left_bounds: false,
+                side_exit: None,
+            });
         }
         if let Some(buttons) = buttons {
             if buttons.crouch.pressed || buttons.ordinary.pressed {
