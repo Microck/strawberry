@@ -252,3 +252,63 @@ fn formatted_continuation_can_start_a_new_page() {
         assert!(compile_reveal_page(doc, tokens).is_ok());
     }
 }
+
+#[test]
+fn silent_tail_cue_is_opt_in_and_does_not_consume_spoken_text() {
+    use strawberry_parity::dialogue::plan_portrait_dialogue_with_silent_cues;
+    let doc = b"A=[Ada] Hello{silent_trigger 3 light}\n[Bo] There.";
+    assert!(plan_portrait_dialogue(doc, "A").is_err());
+    let scene = plan_portrait_dialogue_with_silent_cues(doc, "A").unwrap();
+    assert_eq!(
+        scene.steps,
+        [
+            PortraitStep::Page {
+                portrait: "Ada",
+                tokens: vec![DialogueToken::Text("Hello")],
+            },
+            PortraitStep::Cue {
+                id: 3,
+                silent: true
+            },
+            PortraitStep::Page {
+                portrait: "Bo",
+                tokens: vec![DialogueToken::Text("There.")],
+            },
+        ]
+    );
+    for doc in [
+        b"A=[Ada] Hello{trigger 3 light}\n[Bo] There.".as_slice(),
+        b"A=[Ada] Hello{silent_trigger 3 light} There.",
+    ] {
+        assert!(plan_portrait_dialogue_with_silent_cues(doc, "A").is_err());
+    }
+}
+
+#[test]
+fn thoughts_apply_local_reveal_format_without_inserting_speech() {
+    use strawberry_parity::dialogue::RevealPart;
+    let doc = b"A=[Ada] {+thought}{!}Hmm{/!}{+endthought} Okay.\nTHOUGHT={# 696a6a}{~}\nENDTHOUGHT={/~}{#}";
+    let plan = plan_portrait_dialogue(doc, "A").unwrap();
+    let PortraitStep::Page { tokens, .. } = &plan.steps[0] else {
+        panic!("expected page");
+    };
+    let parts = compile_reveal_page(doc, tokens).unwrap();
+    assert!(parts.iter().any(|part| matches!(
+        part,
+        RevealPart::Glyph {
+            character: 'H',
+            color: Some([105, 106, 106]),
+            wave: true,
+            ..
+        }
+    )));
+    assert!(parts.iter().any(|part| matches!(
+        part,
+        RevealPart::Glyph {
+            character: 'O',
+            color: None,
+            wave: false,
+            ..
+        }
+    )));
+}

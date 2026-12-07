@@ -8,8 +8,8 @@ use std::{
 use strawberry_parity::{
     atlas::{Atlas, Sprite, Texture},
     dialogue::{
-        compile_reveal_page, plan_portrait_dialogue, tokenize_section, DialogueToken, PortraitStep,
-        RevealClock, RevealPart,
+        compile_reveal_page, plan_portrait_dialogue, plan_portrait_dialogue_with_silent_cues,
+        tokenize_section, DialogueToken, PortraitStep, RevealClock, RevealPart,
     },
     font::{BitmapFont, GlyphMetrics},
     room_run::{RoomRun, REFERENCE_DT},
@@ -141,6 +141,7 @@ pub(super) enum DialogueKind {
     Lobby,
     ResortHallway(u8),
     HugeMess(u8),
+    ResortSuite,
     ResortRooftop,
     ResortEnding,
     ResortFarewell,
@@ -208,17 +209,23 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::HugeMess(2) => "CH3_OSHIRO_CLUTTER2",
             DialogueKind::HugeMess(3) => "CH3_OSHIRO_CLUTTER_ENDING",
             DialogueKind::HugeMess(_) => return Err("unsupported Huge Mess chapter state".into()),
+            DialogueKind::ResortSuite => "CH3_OSHIRO_SUITE",
             DialogueKind::ResortRooftop => "CH3_OSHIRO_START_CHASE",
             DialogueKind::ResortEnding => "CH3_OSHIRO_CHASE_END",
             DialogueKind::ResortFarewell => "CH3_ENDING",
         };
-        let plan = plan_portrait_dialogue(&text, key).map_err(|e| e.to_string())?;
+        let plan = if kind == DialogueKind::ResortSuite {
+            plan_portrait_dialogue_with_silent_cues(&text, key)
+        } else {
+            plan_portrait_dialogue(&text, key)
+        }
+        .map_err(|e| e.to_string())?;
         let expected_anchor: &[&str] = if matches!(
             kind,
             DialogueKind::Prologue | DialogueKind::Badeline | DialogueKind::ResortEnding
         ) {
             &["anchor top"]
-        } else if kind == DialogueKind::HugeMess(3) {
+        } else if matches!(kind, DialogueKind::HugeMess(3) | DialogueKind::ResortSuite) {
             &["anchor bottom"]
         } else {
             &[]
@@ -323,6 +330,23 @@ impl<'a> DialogueAssets<'a> {
                         DialogueKind::AwakePhone | DialogueKind::ResortHallway(_) => {
                             return Err("unexpected dialogue cue".into())
                         }
+                        DialogueKind::ResortSuite => {
+                            if [
+                                (3, false),
+                                (0, false),
+                                (1, false),
+                                (6, true),
+                                (4, false),
+                                (5, true),
+                                (2, false),
+                            ]
+                            .get(usize::from(moves))
+                                != Some(&(id, silent))
+                            {
+                                return Err("unsupported Resort suite cue".into());
+                            }
+                            moves += 1;
+                        }
                         DialogueKind::ResortRooftop => {
                             if id > 3 || id != moves || silent {
                                 return Err("unsupported rooftop dialogue cue".into());
@@ -351,6 +375,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::ResortFarewell => (1, Some("AREACOMPLETE_NORMAL")),
             DialogueKind::AwakePhone | DialogueKind::ResortHallway(_) => (0, None),
             DialogueKind::HugeMess(0) => (3, None),
+            DialogueKind::ResortSuite => (7, None),
             DialogueKind::HugeMess(_) => (0, None),
         };
         if moves != expected_cues {
@@ -367,7 +392,7 @@ impl<'a> DialogueAssets<'a> {
             portraits,
             end_card,
             steps,
-            align_bottom: kind == DialogueKind::HugeMess(3),
+            align_bottom: matches!(kind, DialogueKind::HugeMess(3) | DialogueKind::ResortSuite),
         })
     }
 
@@ -789,6 +814,7 @@ impl<'a> DialogueScene<'a> {
             DialogueKind::Lobby => room.resort_lobby_phase() == Some(LobbyPhase::Dialogue),
             DialogueKind::ResortHallway(index) => room.resort_hallway_dialogue() == Some(index),
             DialogueKind::HugeMess(index) => room.resort_clutter_dialogue() == Some(index),
+            DialogueKind::ResortSuite => room.resort_suite_dialogue(),
             DialogueKind::ResortRooftop => room.resort_rooftop_dialogue(),
             DialogueKind::ResortEnding => room.resort_ending_dialogue(),
             DialogueKind::ResortFarewell => room.resort_farewell_dialogue(),
@@ -906,6 +932,13 @@ impl<'a> DialogueScene<'a> {
                     self.index += 1;
                     return Ok(Phase::Walking);
                 }
+                Some(Step::Cue { id, .. }) if self.kind == DialogueKind::ResortSuite => {
+                    if !room.resort_suite_cue(*id) {
+                        return Err("Resort suite cue out of order".into());
+                    }
+                    self.index += 1;
+                    return Ok(Phase::Next);
+                }
                 Some(Step::Cue { id, .. }) if self.kind == DialogueKind::ResortRooftop => {
                     if !room.resort_rooftop_cue(*id) {
                         return Err("rooftop dialogue cue out of order".into());
@@ -944,6 +977,7 @@ impl<'a> DialogueScene<'a> {
                         DialogueKind::Lobby => room.resort_lobby_finish(),
                         DialogueKind::ResortHallway(_) => room.resort_hallway_finish(),
                         DialogueKind::HugeMess(_) => room.resort_clutter_finish(),
+                        DialogueKind::ResortSuite => room.resort_suite_finish(),
                         DialogueKind::ResortRooftop => room.resort_rooftop_finish(),
                         DialogueKind::ResortEnding => room.resort_ending_dialogue_finish(),
                         DialogueKind::ResortFarewell => room.resort_farewell_finish(),

@@ -3203,6 +3203,90 @@ fn crouch_dash_enters_in_air_without_turning_horizontal_aim_downward() {
 }
 
 #[test]
+fn straight_up_dash_corrects_a_ceiling_corner_without_losing_burst() {
+    use strawberry_parity::{climb::ClimbMotion, room_run::GripInput};
+
+    let mut m = map();
+    let room = &mut m.root.children[0].children[0];
+    room.attributes[1].1 = Value::Short(-96);
+    room.attributes[3].1 = Value::Byte(128);
+    room.attributes[4].1 = Value::Byte(128);
+    room.children[0].attributes[0].1 =
+        Value::Text(format!("{}0000001000000000", "\n".repeat(7)).into());
+    let aim = GripInput {
+        held: false,
+        motion: ClimbMotion::Up,
+    };
+    let idle = RoomInput::from_code(b'0').unwrap();
+    // The tile spans x=-48 to -40 and ends at y=72. x=-46
+    // needs a six-pixel shift and cannot be corrected.
+    for (x, expected_x, expected_y, speed) in [
+        (-50, -52, 82, -240.0),
+        (-46, -46, 83, 0.0),
+        (-38, -36, 82, -240.0),
+    ] {
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(x, 85)).unwrap();
+        run.enable_ordinary_dash();
+        for update in 0..5 {
+            run.step_with_dash(idle, aim, update == 0).unwrap();
+        }
+        // Only the first blocked pixel is corrected; unused movement is
+        // discarded, so motion resumes at full speed on the next update.
+        assert_eq!(run.actor.horizontal.position(), expected_x);
+        assert_eq!(run.actor.vertical.axis.position(), expected_y);
+        assert_eq!(run.actor.vertical.speed, speed);
+        if speed != 0.0 {
+            run.step_with_dash(idle, aim, false).unwrap();
+            assert_eq!(run.actor.vertical.axis.position(), 78);
+        }
+    }
+}
+
+#[test]
+fn resort_suite_releases_its_ceiling_only_after_the_authored_cue() {
+    use strawberry_parity::room_run::GripInput;
+    let mut m = dash_block_room(true, false);
+    let room = &mut m.root.children[0].children[0];
+    room.attributes[0].1 = Value::Text("lvl_00-d".into());
+    mark_dash_block_persistent(room, true);
+    room.children[1].children.push(Node {
+        name: "npc",
+        attributes: vec![
+            ("npc", Value::Text("oshiro_03_suite".into())),
+            ("x", Value::Byte(88)),
+            ("y", Value::Byte(112)),
+        ],
+        children: vec![],
+    });
+    let mut run = RoomRun::load(&m, "lvl_00-d", checkpoint(24, 120)).unwrap();
+    run.enable_resort_locks(&m).unwrap();
+    run.enable_dash_blocks(&m).unwrap();
+    assert!(run.resort_suite_locked());
+    assert!(!run.resort_suite_dialogue());
+    assert!(!run.resort_suite_cue(2));
+    assert!(!run.resort_suite_finish());
+    let left = RoomInput::from_code(b'4').unwrap();
+    for _ in 0..25 {
+        run.step_with_lifecycle(&m, left, GripInput::default())
+            .unwrap();
+    }
+    assert!(run.resort_suite_dialogue());
+    assert_eq!(run.actor.horizontal.position(), 24);
+    assert!(!run.resort_suite_cue(0));
+    for id in [3, 0, 1, 6, 4, 5] {
+        assert!(run.resort_suite_cue(id));
+        assert_eq!(run.dash_block_rectangles().count(), 1);
+    }
+    assert!(run.resort_suite_cue(2));
+    assert_eq!(run.dash_block_rectangles().count(), 0);
+    assert!(!run.resort_suite_cue(2));
+    assert!(run.resort_suite_finish());
+    assert!(!run.resort_suite_locked());
+    run.enable_dash_blocks(&m).unwrap();
+    assert_eq!(run.dash_block_rectangles().count(), 0);
+}
+
+#[test]
 fn crouch_and_ordinary_dash_share_one_airborne_charge() {
     use strawberry_parity::room_run::{DashButtons, DashInput, GripInput, LifecycleEvent};
 
