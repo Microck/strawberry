@@ -3,9 +3,9 @@
 Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
-The Linux campaign preview runs from Prologue through Celestial Resort. A
-continuous Resort replay reaches the results and records a clear in the
-preview save. Full original-game parity remains unverified.
+The Linux campaign preview includes Prologue, Forsaken City, Old Site, and
+Celestial Resort. A continuous Resort replay reaches the results and records
+a clear in the preview save. Full original-game parity remains unverified.
 
 ## Port progress
 
