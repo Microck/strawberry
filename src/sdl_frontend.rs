@@ -1309,6 +1309,8 @@ pub fn play(
     let mut clutter_dialogue: Option<(usize, DialogueScene<'_>)> = None;
     let roof_assets = OnceCell::new();
     let mut roof_dialogue: Option<DialogueScene<'_>> = None;
+    let ending_assets = OnceCell::new();
+    let mut ending_dialogue: Option<DialogueScene<'_>> = None;
     let mut phone_dialogues: [Option<DialogueScene<'_>>; 2] = [None, None];
     let mut city_results_age: Option<u16> = None;
     let mut city_results_art = None;
@@ -1410,6 +1412,7 @@ pub fn play(
                             hallway_dialogue = None;
                             clutter_dialogue = None;
                             roof_dialogue = None;
+                            ending_dialogue = None;
                             player_visible = true;
                             dash_wait = 0;
                             dash_active = false;
@@ -1789,6 +1792,42 @@ pub fn play(
                         )
                     };
                 }
+                if room.resort_ending_dialogue() {
+                    let kind = DialogueKind::ResortEnding;
+                    if ending_assets.get().is_none() {
+                        let Some(SceneContent::Resort(content)) = story_content.as_ref() else {
+                            return Err("missing Resort ending dialogue content".into());
+                        };
+                        let _ = ending_assets.set(DialogueAssets::load(&renderer, content, kind)?);
+                    }
+                    let data = ending_assets.get().ok_or("missing Resort ending assets")?;
+                    if ending_dialogue.is_none() {
+                        ending_dialogue = Some(DialogueScene::new(data, kind));
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Resort ending dialogue, Enter to continue"
+                                    .as_ptr(),
+                            )
+                        };
+                    }
+                    if let Some(scene) = &mut ending_dialogue {
+                        let impact_before = room.resort_ending_impact_active();
+                        scene.advance(&mut room, confirm)?;
+                        let label = if room.resort_ending_at_preview_boundary() {
+                            Some(c"Strawberry debug | Resort ending preview stops before collapse")
+                        } else if !impact_before && room.resort_ending_impact_active() {
+                            Some(c"Strawberry debug | Resort roof impact cue")
+                        } else {
+                            None
+                        };
+                        if let Some(label) = label {
+                            unsafe { SDL_SetWindowTitle(window.0.as_ptr(), label.as_ptr()) };
+                        }
+                    }
+                } else {
+                    ending_dialogue = None;
+                }
                 let keys_after = room.resort_key_count();
                 let clutter_press_after = room.resort_clutter_press_locked();
                 if clutter_press_before != clutter_press_after {
@@ -2015,6 +2054,9 @@ pub fn play(
                     }
                 }
                 if let (Some(assets), Some(dialogue)) = (roof_assets.get(), &roof_dialogue) {
+                    assets.draw(dialogue)?;
+                }
+                if let (Some(assets), Some(dialogue)) = (ending_assets.get(), &ending_dialogue) {
                     assets.draw(dialogue)?;
                 }
                 for (assets, dialogue) in phone_assets.iter().zip(&phone_dialogues) {
