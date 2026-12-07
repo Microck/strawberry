@@ -1263,6 +1263,34 @@ impl RoomRun {
             .is_some_and(RooftopEndingRun::collapsing)
     }
 
+    pub fn resort_ending_on_lower_floor(&self) -> bool {
+        self.rooftop_ending_run
+            .is_some_and(RooftopEndingRun::on_lower_floor)
+    }
+
+    pub fn resort_farewell_dialogue(&self) -> bool {
+        self.rooftop_ending_run
+            .is_some_and(RooftopEndingRun::farewell_dialogue)
+    }
+
+    pub fn resort_farewell_cue(&mut self, cue: u16) -> bool {
+        let x = self.actor.horizontal.position();
+        self.rooftop_ending_run
+            .as_mut()
+            .is_some_and(|run| run.begin_farewell_turn(cue, x))
+    }
+
+    pub fn resort_farewell_turn_active(&self) -> bool {
+        self.rooftop_ending_run
+            .is_some_and(RooftopEndingRun::farewell_turn_active)
+    }
+
+    pub fn resort_farewell_finish(&mut self) -> bool {
+        self.rooftop_ending_run
+            .as_mut()
+            .is_some_and(RooftopEndingRun::finish_farewell)
+    }
+
     pub fn resort_ending_at_preview_boundary(&self) -> bool {
         self.rooftop_ending_run
             .is_some_and(RooftopEndingRun::at_preview_boundary)
@@ -3024,9 +3052,15 @@ impl RoomRun {
                 self.rooftop_pursuit = Some(RooftopPursuit::new(origin, camera));
             }
         } else if let Some(run) = &mut self.rooftop_ending_run {
-            moving = run.drive(&mut actor, REFERENCE_DT);
+            let y = actor.vertical.axis.position();
+            moving = run.drive(&mut actor, REFERENCE_DT)
+                || run.drive_farewell(&mut actor, REFERENCE_DT, |x| {
+                    blocks(CollisionProbe::Horizontal, x, y)
+                });
             if moving {
                 self.grip.facing = actor.horizontal_speed.signum() as i32;
+            } else if run.facing_back() {
+                self.grip.facing = 1;
             }
         } else if let Some(scene) = self.resort_clutter_meeting.as_mut() {
             if let Some(walk) = scene.walk() {

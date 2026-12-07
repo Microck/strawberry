@@ -1309,8 +1309,8 @@ pub fn play(
     let mut clutter_dialogue: Option<(usize, DialogueScene<'_>)> = None;
     let roof_assets = OnceCell::new();
     let mut roof_dialogue: Option<DialogueScene<'_>> = None;
-    let ending_assets = OnceCell::new();
-    let mut ending_dialogue: Option<DialogueScene<'_>> = None;
+    let ending_assets = [OnceCell::new(), OnceCell::new()];
+    let mut ending_dialogue: Option<(usize, DialogueScene<'_>)> = None;
     let mut phone_dialogues: [Option<DialogueScene<'_>>; 2] = [None, None];
     let mut city_results_age: Option<u16> = None;
     let mut city_results_art = None;
@@ -1536,6 +1536,7 @@ pub fn play(
                 let roof_controls_before = room.resort_rooftop_locked();
                 let ending_approach_before = room.resort_ending_approach_active();
                 let ending_fall_before = room.resort_ending_collapsing();
+                let ending_boundary_before = room.resort_ending_at_preview_boundary();
                 let phone_before = room
                     .old_site_phone_state()
                     .is_some_and(|(_, active, _)| active);
@@ -1793,26 +1794,38 @@ pub fn play(
                         )
                     };
                 }
-                if room.resort_ending_dialogue() {
-                    let kind = DialogueKind::ResortEnding;
-                    if ending_assets.get().is_none() {
+                let ending_kind = if room.resort_ending_dialogue() {
+                    Some((
+                        0,
+                        DialogueKind::ResortEnding,
+                        c"Strawberry debug | Resort ending dialogue, Enter to continue",
+                    ))
+                } else if room.resort_farewell_dialogue() {
+                    Some((
+                        1,
+                        DialogueKind::ResortFarewell,
+                        c"Strawberry debug | Resort farewell dialogue, Enter to continue",
+                    ))
+                } else {
+                    None
+                };
+                if let Some((index, kind, title)) = ending_kind {
+                    let assets = &ending_assets[index];
+                    if assets.get().is_none() {
                         let Some(SceneContent::Resort(content)) = story_content.as_ref() else {
                             return Err("missing Resort ending dialogue content".into());
                         };
-                        let _ = ending_assets.set(DialogueAssets::load(&renderer, content, kind)?);
+                        let _ = assets.set(DialogueAssets::load(&renderer, content, kind)?);
                     }
-                    let data = ending_assets.get().ok_or("missing Resort ending assets")?;
-                    if ending_dialogue.is_none() {
-                        ending_dialogue = Some(DialogueScene::new(data, kind));
-                        unsafe {
-                            SDL_SetWindowTitle(
-                                window.0.as_ptr(),
-                                c"Strawberry debug | Resort ending dialogue, Enter to continue"
-                                    .as_ptr(),
-                            )
-                        };
+                    let data = assets.get().ok_or("missing Resort ending assets")?;
+                    if ending_dialogue
+                        .as_ref()
+                        .is_none_or(|(current, _)| *current != index)
+                    {
+                        ending_dialogue = Some((index, DialogueScene::new(data, kind)));
+                        unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
                     }
-                    if let Some(scene) = &mut ending_dialogue {
+                    if let Some((_, scene)) = &mut ending_dialogue {
                         let impact_before = room.resort_ending_impact_active();
                         scene.advance(&mut room, confirm)?;
                         if !impact_before && room.resort_ending_impact_active() {
@@ -1829,8 +1842,10 @@ pub fn play(
                 }
                 let collapse_status = if !ending_fall_before && room.resort_ending_collapsing() {
                     Some(c"Strawberry debug | Resort roof collapse")
-                } else if ending_fall_before && room.resort_ending_at_preview_boundary() {
+                } else if ending_fall_before && room.resort_ending_on_lower_floor() {
                     Some(c"Strawberry debug | Resort ending landing preview")
+                } else if !ending_boundary_before && room.resort_ending_at_preview_boundary() {
+                    Some(c"Strawberry debug | Resort farewell preview boundary")
                 } else {
                     None
                 };
@@ -2065,8 +2080,10 @@ pub fn play(
                 if let (Some(assets), Some(dialogue)) = (roof_assets.get(), &roof_dialogue) {
                     assets.draw(dialogue)?;
                 }
-                if let (Some(assets), Some(dialogue)) = (ending_assets.get(), &ending_dialogue) {
-                    assets.draw(dialogue)?;
+                if let Some((index, dialogue)) = &ending_dialogue {
+                    if let Some(assets) = ending_assets[*index].get() {
+                        assets.draw(dialogue)?;
+                    }
                 }
                 for (assets, dialogue) in phone_assets.iter().zip(&phone_dialogues) {
                     if let (Some(assets), Some(dialogue)) = (assets.get(), dialogue) {
