@@ -374,3 +374,9 @@ samples from the diagonal dash clip and 43 from the normal jump and slide,
 up to the separate wall-momentum restoration when clearing the bottom edge.
 The blocks' moving variants, activation and traversal are not implemented by
 this change.
+
+The dormant wall also briefly retains incoming horizontal momentum. If
+the standing collider clears its edge before that memory expires, ordinary
+steering resumes from the retained speed. After this change, all 78
+samples in the normal jump/slide clip match, including movement below the
+stationary block; the 64-sample dash comparison is unchanged.

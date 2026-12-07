@@ -122,7 +122,7 @@ struct GripState {
     hop_wait: i32,
     forced_move: f32,
     forced_direction: Direction,
-    climb_jump_retention: Option<(f32, f32)>,
+    wall_retention: Option<(f32, f32)>,
     crouched: bool,
     slide_remaining: f32,
     was_sliding: bool,
@@ -137,7 +137,7 @@ impl Default for GripState {
             hop_wait: 0,
             forced_move: 0.0,
             forced_direction: Direction::Neutral,
-            climb_jump_retention: None,
+            wall_retention: None,
             crouched: false,
             slide_remaining: 1.2,
             was_sliding: false,
@@ -2304,7 +2304,7 @@ impl RoomRun {
                     OrdinaryDash::start(&mut actor, facing)
                 });
                 self.automatic_jump = false;
-                self.grip.climb_jump_retention = None;
+                self.grip.wall_retention = None;
                 control.charged = false;
                 control.cooldown = 0.2;
                 control.refill_delay = 0.1;
@@ -2470,9 +2470,9 @@ impl RoomRun {
                 grip.facing = if direction == Direction::Left { -1 } else { 1 };
             }
             let side = grip.facing;
-            if let Some((speed, timer)) = grip.climb_jump_retention {
+            if let Some((speed, timer)) = grip.wall_retention {
                 let approach = if speed < 0.0 { -1 } else { 1 };
-                grip.climb_jump_retention = if actor.horizontal_speed * speed < 0.0 {
+                grip.wall_retention = if actor.horizontal_speed * speed < 0.0 {
                     None
                 } else if !solid(x.checked_add(approach)?, y) {
                     actor.horizontal_speed = speed;
@@ -2581,8 +2581,8 @@ impl RoomRun {
                     grip.stamina -= 27.5;
                     tick.jumped = true;
                     (tick.blocked_x, tick.blocked_y) = actor.integrate_velocity(dt, blocked)?;
-                    if tick.blocked_x && grip.climb_jump_retention.is_none() {
-                        grip.climb_jump_retention = Some((speed, 0.06));
+                    if tick.blocked_x && grip.wall_retention.is_none() {
+                        grip.wall_retention = Some((speed, 0.06));
                     }
                 } else if let Some(side) = wall_jump.filter(|_| !grip_input.held) {
                     let away = if side > 0 {
@@ -2611,7 +2611,8 @@ impl RoomRun {
                                 })
                             })
                         });
-                    tick = actor.step_with_posture(
+                    let hit_dream_wall = Cell::new(false);
+                    let (step, speed) = actor.step_with_posture_sampled(
                         direction,
                         jump,
                         NormalPosture {
@@ -2622,8 +2623,23 @@ impl RoomRun {
                             jump_lift: self.zip_lift.boost(),
                         },
                         dt,
-                        posture_collision,
+                        |probe, x, y| {
+                            let hit = posture_collision(probe, x, y);
+                            if hit
+                                && probe == CollisionProbe::Horizontal
+                                && local(x, y).is_some_and(|(x, y)| {
+                                    collision.dormant_dream_blocks_posture(x, y, grip.crouched)
+                                })
+                            {
+                                hit_dream_wall.set(true);
+                            }
+                            hit
+                        },
                     )?;
+                    tick = step;
+                    if tick.blocked_x && hit_dream_wall.get() && grip.wall_retention.is_none() {
+                        grip.wall_retention = Some((speed, 0.06));
+                    }
                 }
             }
         }

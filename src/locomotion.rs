@@ -75,8 +75,20 @@ impl NormalLocomotion {
         jump: JumpInput,
         posture: NormalPosture,
         dt: f32,
-        mut blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+        blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
     ) -> Option<LocomotionTick> {
+        self.step_with_posture_sampled(direction, jump, posture, dt, blocked)
+            .map(|(row, _)| row)
+    }
+
+    pub(crate) fn step_with_posture_sampled(
+        &mut self,
+        direction: Direction,
+        jump: JumpInput,
+        posture: NormalPosture,
+        dt: f32,
+        mut blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+    ) -> Option<(LocomotionTick, f32)> {
         if dt <= 0.0
             || !dt.is_finite()
             || !self.horizontal_speed.is_finite()
@@ -150,14 +162,18 @@ impl NormalLocomotion {
                 }
             }
         }
+        let attempted_x = next.horizontal_speed;
         let (blocked_x, blocked_y) = next.integrate_velocity(dt, &mut blocked)?;
         *self = next;
-        Some(LocomotionTick {
-            before_move_grounded: grounded,
-            jumped,
-            blocked_x,
-            blocked_y,
-        })
+        Some((
+            LocomotionTick {
+                before_move_grounded: grounded,
+                jumped,
+                blocked_x,
+                blocked_y,
+            },
+            attempted_x,
+        ))
     }
 
     pub(crate) fn integrate_velocity(
