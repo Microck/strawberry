@@ -117,6 +117,14 @@ impl NormalVertical {
         };
     }
 
+    pub(crate) fn advance_ground_grace(&mut self, grounded: bool, dt: f32) {
+        if grounded {
+            self.grace = 0.1;
+        } else if self.grace > 0.0 {
+            self.grace -= dt;
+        }
+    }
+
     pub(crate) fn update_velocity(
         &mut self,
         input: JumpInput,
@@ -128,11 +136,7 @@ impl NormalVertical {
         if dt <= 0.0 || !dt.is_finite() || !self.speed.is_finite() {
             return None;
         }
-        if grounded {
-            self.grace = 0.1;
-        } else if self.grace > 0.0 {
-            self.grace -= dt;
-        }
+        self.advance_ground_grace(grounded, dt);
         if self.hold > 0.0 {
             self.hold -= dt;
         }
