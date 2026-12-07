@@ -32,6 +32,21 @@ case.
 To start directly at Forsaken City's authored arrival with locally supplied
 graphics, use `strawberry-parity play-city-preview <content-dir>`.
 
+## Grounded duck dash
+
+The room preview accepts a ground dash while crouched and keeps the
+shorter collider through the burst. A grounded dash started with Down
+translates a downward diagonal at launch into a horizontal slide:
+about 203.65 px/s during the burst, with the usual 160 px/s exit.
+A horizontal dash from a crouch retains its ordinary 240 px/s burst.
+Holding Down keeps the actor crouched on the ground.
+
+Four Linux CelesteTAS starts covered both horizontal directions,
+standing and already ducked downward diagonals, and an ordinary ducked
+horizontal dash. All 60 player position and velocity samples through
+dash exit agreed at f32 precision. Airborne landing conversions,
+jump extensions and the subsequent wall-slide response are separate.
+
 ## After a free dash
 
 After an unobstructed dash ends, automatic jump remains active until landing

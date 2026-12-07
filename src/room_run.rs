@@ -1393,11 +1393,12 @@ impl RoomRun {
         }
         let collision = &self.collision;
         let bounds = self.bounds;
+        let crouched = self.grip.crouched;
         let blocked = |probe, x: i32, y: i32| {
             let (Some(x), Some(y)) = (x.checked_sub(bounds.left), y.checked_sub(bounds.top)) else {
                 return true;
             };
-            collision.blocks_standing(probe, x, y)
+            collision.blocks_posture(probe, x, y, crouched)
         };
         let mut actor = self.actor;
         let grounded = actor
@@ -1428,7 +1429,9 @@ impl RoomRun {
                         tile_contact.set(
                             x.checked_sub(bounds.left)
                                 .zip(y.checked_sub(bounds.top))
-                                .is_some_and(|(x, y)| collision.tile_blocks_standing(x, y)),
+                                .is_some_and(|(x, y)| {
+                                    collision.tile_blocks_posture(x, y, crouched)
+                                }),
                         );
                     }
                     hit
@@ -1445,7 +1448,7 @@ impl RoomRun {
             {
                 motion.blocked_x = horizontal;
                 motion.blocked_y = vertical;
-                if bursting && horizontal {
+                if bursting && horizontal && !crouched {
                     if let Some(side) = dash.horizontal_side() {
                         let x = actor
                             .horizontal
@@ -1483,6 +1486,22 @@ impl RoomRun {
                 // another launch. Near the apex the normal gravity step still
                 // treats Jump as held, even if the player released the button.
                 self.automatic_jump = true;
+                if dash.uses_grounded_duck() && control.refill_delay == 0.0 {
+                    let x = actor.horizontal.position().checked_sub(bounds.left)?;
+                    let y = actor
+                        .vertical
+                        .axis
+                        .position()
+                        .checked_sub(bounds.top)?
+                        .checked_add(1)?;
+                    if actor.vertical.speed >= 0.0
+                        && self
+                            .collision
+                            .blocks_posture(CollisionProbe::Ground, x, y, true)
+                    {
+                        control.charged = true;
+                    }
+                }
             }
             control.active = match phase {
                 DashTick::Contact { .. } if tile_side && dash.has_remaining_ticks() => Some(dash),
@@ -1499,14 +1518,22 @@ impl RoomRun {
                 && control.charged
                 && control.cooldown == 0.0
                 && self.grip.current.is_none()
-                && !self.grip.crouched
+                && (!crouched || grounded && grip.motion != ClimbMotion::Up)
             {
                 let facing = if self.grip.facing < 0 {
                     Direction::Left
                 } else {
                     Direction::Right
                 };
-                control.active = Some(OrdinaryDash::start(&mut actor, facing));
+                let duck_start = grounded && (crouched || grip.motion == ClimbMotion::Down);
+                if duck_start {
+                    self.grip.crouched = true;
+                }
+                control.active = Some(if duck_start {
+                    OrdinaryDash::start_grounded_duck(&mut actor, facing)
+                } else {
+                    OrdinaryDash::start(&mut actor, facing)
+                });
                 self.automatic_jump = false;
                 control.charged = false;
                 control.cooldown = 0.2;
@@ -1687,11 +1714,7 @@ impl RoomRun {
             } else {
                 let down = grip_input.motion == ClimbMotion::Down;
                 if grounded {
-                    if grip.crouched {
-                        grip.crouched = solid(x, y);
-                    } else if down {
-                        grip.crouched = true;
-                    }
+                    grip.crouched = down || grip.crouched && solid(x, y);
                 }
                 let posture_collision = |probe, x, y| block_at(probe, x, y, grip.crouched);
                 let toward = if grip.facing > 0 {
