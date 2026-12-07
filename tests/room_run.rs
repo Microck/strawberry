@@ -1820,3 +1820,44 @@ fn ordinary_pit_reloads_the_checkpoint_after_the_player_clears_the_bottom() {
     }
     assert!(outside);
 }
+
+#[test]
+fn toward_wall_grab_jump_keeps_takeoff_speed_around_a_cleared_corner() {
+    use strawberry_parity::room_run::GripInput;
+
+    for (side, column, jump, nonjump) in [(1, 12, b'3', b'2'), (-1, 11, b'5', b'4')] {
+        let mut m = dash_refill_room();
+        let tile = format!("{}1\n", "0".repeat(column));
+        let level = &mut m.root.children[0].children[0];
+        level.children.push(Node {
+            name: "solids",
+            attributes: vec![(
+                "innerText",
+                Value::Text(format!("{}{}", "\n".repeat(9), tile.repeat(10)).into()),
+            )],
+            children: vec![],
+        });
+        let mut actor = checkpoint(-6 * side, 81);
+        actor.horizontal_speed = 119.666_47 * side as f32;
+        actor.vertical.speed = -75.0;
+        let mut run = RoomRun::load(&m, "lvl_test", actor).unwrap();
+        run.enable_ordinary_dash();
+        let jump = RoomInput::from_code(jump).unwrap();
+        let walk = RoomInput::from_code(nonjump).unwrap();
+        let grab = GripInput {
+            held: true,
+            ..GripInput::default()
+        };
+        let row = run.step_with_dash(jump, grab, false).unwrap();
+        assert!(row.motion.jumped && row.motion.blocked_x);
+        assert_eq!(run.actor.horizontal.position(), -4 * side);
+        assert_eq!(run.actor.horizontal.remainder(), 0.0);
+        assert_eq!(run.actor.horizontal_speed, 0.0);
+        assert_eq!(run.actor.vertical.speed, -105.0);
+        assert_eq!(run.stamina(), 82.5);
+
+        run.step_with_dash(walk, GripInput::default(), false)
+            .unwrap();
+        assert!((run.actor.horizontal_speed - 150.999_79 * side as f32).abs() < 0.000_1);
+    }
+}
