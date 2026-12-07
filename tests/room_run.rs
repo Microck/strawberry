@@ -3094,7 +3094,7 @@ fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
         let y = run.actor.vertical.axis.position();
         rose |= y < 30;
         crossed_roof |= y > 34;
-        if run.resort_ending_at_preview_boundary() {
+        if run.resort_ending_on_lower_floor() {
             assert!(row.motion.blocked_y);
             assert_eq!(y, 104);
             landed = true;
@@ -3102,8 +3102,36 @@ fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
         }
     }
     assert!(rose && crossed_roof && landed);
-    for _ in 0..10 {
+    let landed_x = run.actor.horizontal.position();
+    assert!(!run.resort_farewell_dialogue());
+    assert!(!run.resort_farewell_cue(0));
+    assert!(!run.resort_farewell_finish());
+    for _ in 0..45 {
         step(&mut run);
     }
+    assert!(run.resort_farewell_dialogue());
+    assert!(!run.resort_ending_dialogue());
+    assert_eq!(run.actor.horizontal.position(), landed_x);
+    assert!(!run.resort_farewell_cue(1));
+    assert!(!run.resort_farewell_finish());
+    assert!(run.resort_farewell_cue(0));
+    assert!(!run.resort_farewell_cue(0));
+    let mut cue_ticks = 0;
+    while run.resort_farewell_turn_active() {
+        step(&mut run);
+        assert_eq!(run.actor.vertical.axis.position(), 104);
+        cue_ticks += 1;
+        assert!(cue_ticks <= 60);
+    }
+    assert!(cue_ticks >= 24);
+    let displacement = landed_x - run.actor.horizontal.position();
+    assert!((11..=14).contains(&displacement), "{displacement}");
+    assert_eq!(run.actor.horizontal_speed, 0.0);
+    assert!(!run.resort_ending_at_preview_boundary());
+    assert!(run.resort_farewell_finish());
+    assert!(run.resort_ending_at_preview_boundary());
+    assert!(!run.resort_farewell_dialogue());
+    assert!(!run.resort_farewell_finish());
+    step(&mut run);
     assert_eq!(run.actor.vertical.axis.position(), 104);
 }

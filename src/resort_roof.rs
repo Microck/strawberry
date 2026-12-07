@@ -216,9 +216,77 @@ impl RooftopEndingRun {
         Some(scaled)
     }
 
+    pub fn on_lower_floor(self) -> bool {
+        matches!(
+            self.phase,
+            EndingPhase::Landing(_)
+                | EndingPhase::Farewell
+                | EndingPhase::FarewellWalk(_)
+                | EndingPhase::FarewellTurn(_)
+                | EndingPhase::FarewellAfterTurn
+                | EndingPhase::PreviewBoundary
+        )
+    }
+
+    pub fn farewell_dialogue(self) -> bool {
+        matches!(
+            self.phase,
+            EndingPhase::Farewell
+                | EndingPhase::FarewellWalk(_)
+                | EndingPhase::FarewellTurn(_)
+                | EndingPhase::FarewellAfterTurn
+        )
+    }
+
+    pub fn begin_farewell_turn(&mut self, cue: u16, x: i32) -> bool {
+        if cue != 0 || self.phase != EndingPhase::Farewell {
+            return false;
+        }
+        let Some(target) = x.checked_sub(16) else {
+            return false;
+        };
+        self.phase = EndingPhase::FarewellWalk(ScriptedWalk::new(WalkTarget::Near(target), x));
+        true
+    }
+
+    pub fn farewell_turn_active(self) -> bool {
+        matches!(
+            self.phase,
+            EndingPhase::FarewellWalk(_) | EndingPhase::FarewellTurn(_)
+        )
+    }
+
+    pub fn facing_back(self) -> bool {
+        self.phase == EndingPhase::FarewellAfterTurn
+    }
+
+    pub fn drive_farewell(
+        &mut self,
+        actor: &mut NormalLocomotion,
+        dt: f32,
+        solid: impl FnMut(i32) -> bool,
+    ) -> bool {
+        let EndingPhase::FarewellWalk(walk) = self.phase else {
+            return false;
+        };
+        if walk.drive(actor, dt, solid) {
+            return true;
+        }
+        self.phase = EndingPhase::FarewellTurn(24);
+        false
+    }
+
+    pub fn finish_farewell(&mut self) -> bool {
+        if self.phase != EndingPhase::FarewellAfterTurn {
+            return false;
+        }
+        self.phase = EndingPhase::PreviewBoundary;
+        true
+    }
+
     pub fn landed(&mut self) {
         if self.collapsing() {
-            self.phase = EndingPhase::PreviewBoundary;
+            self.phase = EndingPhase::Landing(45);
         }
     }
 
@@ -232,6 +300,10 @@ impl RooftopEndingRun {
             Impact(ticks) => Impact(ticks - 1),
             CollapseLeadIn(1) => Falling(0),
             CollapseLeadIn(ticks) => CollapseLeadIn(ticks - 1),
+            Landing(1) => Farewell,
+            Landing(ticks) => Landing(ticks - 1),
+            FarewellTurn(1) if stopped => FarewellAfterTurn,
+            FarewellTurn(ticks) if stopped => FarewellTurn(ticks - 1),
             unchanged => unchanged,
         };
     }
@@ -246,6 +318,11 @@ enum EndingPhase {
     AfterImpact,
     CollapseLeadIn(u16),
     Falling(u16),
+    Landing(u16),
+    Farewell,
+    FarewellWalk(ScriptedWalk),
+    FarewellTurn(u16),
+    FarewellAfterTurn,
     PreviewBoundary,
 }
 
@@ -320,7 +397,9 @@ mod tests {
         scene.advance(true);
         assert!(scene.collapsing());
         scene.landed();
-        assert!(scene.at_preview_boundary());
+        assert!(scene.on_lower_floor());
+        assert!(!scene.at_preview_boundary());
+        assert!(!scene.finish_farewell());
     }
 
     #[test]
