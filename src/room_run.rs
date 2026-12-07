@@ -1512,13 +1512,62 @@ impl RoomRun {
                         false,
                     )
             });
-        if let Some(side) = grounded_jump {
-            actor.horizontal_speed = side as f32 * if crouched { 325.0 } else { 260.0 };
-            actor
-                .vertical
-                .start_held_rise(if crouched { -52.5 } else { -105.0 });
+        let wall_kick = (grounded_jump.is_none()
+            && control
+                .active
+                .and_then(|dash| dash.horizontal_side())
+                .is_some()
+            && !dash_frozen
+            && input.jump_held
+            && !self.previous_jump_held
+            && !grip.held
+            && !crouched
+            && !actor.vertical.can_ground_jump(grounded, REFERENCE_DT)
+            && self.zip_lift.boost() == [0.0; 2])
+            .then(|| {
+                let x = actor.horizontal.position();
+                let y = actor.vertical.axis.position();
+                [1_i32, -1].into_iter().find(|&side| {
+                    let shift = i64::from(x) + i64::from(side * 2);
+                    shift - 4 >= i64::from(bounds.left)
+                        && shift + 4 < i64::from(bounds.right)
+                        && x.checked_add(side * 3)
+                            .and_then(|x| x.checked_sub(bounds.left))
+                            .zip(y.checked_sub(bounds.top))
+                            .is_some_and(|(x, y)| collision.tile_blocks_posture(x, y, false))
+                })
+            })
+            .flatten();
+        let reset_force = wall_kick.is_some()
+            && if self.grip.forced_move > 0.0 {
+                self.grip.forced_direction != Direction::Neutral
+            } else {
+                input.direction != Direction::Neutral
+            };
+        if let Some(side) = grounded_jump.or(wall_kick) {
+            if wall_kick.is_some() {
+                let away = if side > 0 {
+                    Direction::Left
+                } else {
+                    Direction::Right
+                };
+                if reset_force {
+                    self.grip.forced_move = 0.16;
+                    self.grip.forced_direction = away;
+                }
+                actor.horizontal_speed = -130.0 * side as f32;
+                actor
+                    .vertical
+                    .update_fall_cap(grip.motion == ClimbMotion::Down, REFERENCE_DT);
+                actor.vertical.start_wall_jump();
+            } else {
+                actor.horizontal_speed = side as f32 * if crouched { 325.0 } else { 260.0 };
+                actor
+                    .vertical
+                    .start_held_rise(if crouched { -52.5 } else { -105.0 });
+                self.grip.facing = side;
+            }
             self.grip.crouched = false;
-            self.grip.facing = side;
             self.grip.slide_remaining = 1.2;
             self.automatic_jump = false;
             self.jump_buffer = self.jump_buffer.map(|_| 0.0);
@@ -1682,7 +1731,7 @@ impl RoomRun {
         }
         // A wall jump or climb hop can leave horizontal input locked.
         // Dash simulation ages that lock, but its three raw hitstop ticks do not.
-        if !dash_frozen {
+        if !dash_frozen && !reset_force {
             self.grip.forced_move = (self.grip.forced_move - REFERENCE_DT).max(0.0);
         }
         self.ordinary_dash = Some(control);

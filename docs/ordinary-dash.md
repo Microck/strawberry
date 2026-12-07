@@ -336,3 +336,11 @@ and launches upward. A horizontal collision can hold its takeoff speed
 briefly and restore it once the wall clears. The alternate Linux City replay
 matches 253 movement samples through the first grab-jump corner before the
 next unsupported dash-to-wall jump.
+
+## Wall jump from a horizontal dash
+
+A fresh, non-grabbing Jump near a stationary tile wall can end an airborne
+horizontal dash and launch away from the wall. The two sides use the same
+takeoff speeds. The alternate Linux City replay now matches 298 visible
+movement samples through this case and the next fall; the earlier respawn
+triggered by a confirm press is a separate behavior.
