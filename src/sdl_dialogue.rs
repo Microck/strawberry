@@ -244,11 +244,12 @@ impl<'a> DialogueAssets<'a> {
         if moves != expected_cues {
             return Err("missing authored dialogue cues".into());
         }
-        let end_card = if kind == DialogueKind::Prologue {
-            layout_end_card(&font, texture.sprite, &text)?
+        let end_key = if kind == DialogueKind::Prologue {
+            "CH0_END"
         } else {
-            Vec::new()
+            "AREACOMPLETE_NORMAL"
         };
+        let end_card = layout_end_card(&font, texture.sprite, &text, end_key)?;
         Ok(Self {
             texture,
             button,
@@ -257,6 +258,28 @@ impl<'a> DialogueAssets<'a> {
             end_card,
             steps,
         })
+    }
+
+    pub(super) fn draw_results_heading(&self, x: f32, y: f32, ticks: u16) -> Result<(), String> {
+        let scale = 1.65;
+        for (i, glyph) in self.end_card.iter().enumerate() {
+            if usize::from(ticks) < i * 2 {
+                continue;
+            }
+            let age = usize::from(ticks) - i * 2;
+            let rise = (12_usize.saturating_sub(age) as f32) * 3.0;
+            let at = [
+                x + glyph.dest.x as f32 * scale,
+                y + glyph.dest.y as f32 * scale + rise,
+            ];
+            let size = [glyph.dest.w as f32 * scale, glyph.dest.h as f32 * scale];
+            let shadow = hud_rect([at[0] + 4.0, at[1] + 7.0], size);
+            self.texture
+                .draw_region(&glyph.source, &shadow, (26, 19, 34))?;
+            self.texture
+                .draw_region(&glyph.source, &hud_rect(at, size), (255, 247, 234))?;
+        }
+        Ok(())
     }
 
     /// Draw the local two-line end card. The world snow, title fanfare and
@@ -459,8 +482,9 @@ fn layout_end_card(
     font: &BitmapFont,
     sprite: Sprite,
     document: &[u8],
+    key: &str,
 ) -> Result<Vec<Glyph>, String> {
-    let tokens = tokenize_section(document, "CH0_END").map_err(|e| e.to_string())?;
+    let tokens = tokenize_section(document, key).map_err(|e| e.to_string())?;
     let mut lines = Vec::new();
     let mut line = String::new();
     for token in tokens {

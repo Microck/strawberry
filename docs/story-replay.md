@@ -44,6 +44,10 @@ updates through the approach, the two cue walks, and the rest before the
 second page when the first cue was supplied at its measured frame. This
 comparison does not measure text reveal timing. The preview also draws the
 locally supplied campfire, Madeline’s rest poses, and the bird; 334 compared
-bird positions match the original within 0.001 pixel. The camera, chapter
-results screen, music and save progression remain outside this check.
-Reaching the end of the dialogue does not mark the chapter complete.
+bird positions match the original within 0.001 pixel.
+
+After the final page closes, the preview uses the original-shaped spotlight
+wipe and loads the locally supplied City results illustration, including its
+ordered parallax layers and localized heading. Return to the preview start
+with R. The results preview does not load the chapter-select menu, persist a
+clear, or reproduce music, stats, and camera/heading animation pixel for pixel.

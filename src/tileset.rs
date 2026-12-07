@@ -352,3 +352,156 @@ impl<'a> Tilesets<'a> {
         best.tiles.get(seed % best.tiles.len()).copied()
     }
 }
+
+/// Geometry and draw order for the supplied City completion illustration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CityResultLayout<'a> {
+    pub start: [f32; 2],
+    pub center: [f32; 2],
+    pub layers: Vec<CityResultLayer<'a>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CityResultLayer<'a> {
+    Art {
+        image: &'a str,
+        position: [f32; 2],
+        scroll: [f32; 2],
+        scale: f32,
+    },
+    Heading {
+        scroll: [f32; 2],
+    },
+}
+
+/// Read only the authored City section. Image names are local atlas keys,
+/// never file paths. No XML declarations, entities or external references run.
+pub fn decode_city_results(data: &[u8]) -> Result<CityResultLayout<'_>, TilesetError> {
+    const BAD: TilesetError = TilesetError("invalid City completion layout");
+    if data.len() > MAX_TILESET_BYTES {
+        return Err(BAD);
+    }
+    let text = std::str::from_utf8(data).map_err(|_| BAD)?;
+    let mut text = text.trim_start_matches('\u{feff}').trim_start();
+    if text.starts_with("<?xml ") {
+        text = text.split_once("?>").ok_or(BAD)?.1;
+    }
+    let mut reader = Reader(text);
+    let root = reader.next_tag()?.ok_or(BAD)?;
+    if root.name != "Screens" || root.closing || root.leaf {
+        return Err(BAD);
+    }
+    loop {
+        let t = reader.next_tag()?.ok_or(BAD)?;
+        if t.name == "Screens" && t.closing {
+            return Err(BAD);
+        }
+        if t.name == "ForsakenCity" && !t.closing && !t.leaf {
+            if t.attrs.get("atlas") != Some(&"ForsakenCity") {
+                return Err(BAD);
+            }
+            break;
+        }
+    }
+
+    let number = |tag: &Tag<'_>, key: &str, default: Option<f32>| {
+        let n = tag
+            .attrs
+            .get(key)
+            .map(|s| s.parse::<f32>().map_err(|_| BAD))
+            .transpose()?
+            .or(default)
+            .ok_or(BAD)?;
+        if n.is_finite() && n.abs() <= 8192.0 {
+            Ok(n)
+        } else {
+            Err(BAD)
+        }
+    };
+    let xy = |tag: &Tag<'_>| Ok([number(tag, "x", None)?, number(tag, "y", None)?]);
+    let mut start = None;
+    let mut center = None;
+    let mut layers_open = false;
+    let mut layers_seen = false;
+    let mut layers = Vec::new();
+    let mut heading = false;
+    loop {
+        let tag = reader.next_tag()?.ok_or(BAD)?;
+        match (tag.name, tag.closing, tag.leaf, layers_open) {
+            ("start", false, true, false) if start.is_none() => start = Some(xy(&tag)?),
+            ("center", false, true, false) if center.is_none() => center = Some(xy(&tag)?),
+            ("layers", false, false, false) if !layers_seen => {
+                layers_open = true;
+                layers_seen = true;
+            }
+            ("layers", true, false, true) => layers_open = false,
+            ("layer" | "ui", false, true, true) if layers.len() < 32 => {
+                let both = number(&tag, "scroll", Some(0.0))?;
+                let scroll = [
+                    number(&tag, "scrollX", Some(both))?,
+                    number(&tag, "scrollY", Some(both))?,
+                ];
+                if scroll.iter().any(|n| !(0.0..=1.0).contains(n)) {
+                    return Err(BAD);
+                }
+                if tag.name == "layer" {
+                    let &image = tag
+                        .attrs
+                        .get("img")
+                        .filter(|&&key| label(key) && key.len() <= 48)
+                        .ok_or(BAD)?;
+                    let scale = number(&tag, "scale", Some(1.0))?;
+                    if !(0.125..=8.0).contains(&scale) {
+                        return Err(BAD);
+                    }
+                    layers.push(CityResultLayer::Art {
+                        image,
+                        position: xy(&tag)?,
+                        scroll,
+                        scale,
+                    });
+                } else if !heading {
+                    heading = true;
+                    layers.push(CityResultLayer::Heading { scroll });
+                } else {
+                    return Err(BAD);
+                }
+            }
+            ("ForsakenCity", true, false, false) if heading && layers.len() >= 2 => break,
+            _ => return Err(BAD),
+        }
+    }
+    Ok(CityResultLayout {
+        start: start.ok_or(BAD)?,
+        center: center.ok_or(BAD)?,
+        layers,
+    })
+}
+
+#[cfg(test)]
+mod city_results_tests {
+    use super::*;
+
+    #[test]
+    fn city_layout_preserves_art_and_heading_order_and_rejects_paths() {
+        let data = br#"<?xml version="1.0"?>
+<Screens><ForsakenCity atlas="ForsakenCity" scale="2">
+<start x="-10" y="2000"/><center x="-10" y="1200"/>
+<layers><layer img="first" x="0" y="0" scroll="0.03"/><ui scroll="0.62"/>
+<layer img="foreground" x="-80" y="-50" scroll="0.09" scale="2"/></layers>
+</ForsakenCity></Screens>"#;
+        let art = decode_city_results(data).unwrap();
+        assert_eq!(art.start, [-10.0, 2000.0]);
+        assert_eq!(art.center, [-10.0, 1200.0]);
+        assert!(matches!(
+            art.layers[1],
+            CityResultLayer::Heading {
+                scroll: [0.62, 0.62]
+            }
+        ));
+        let bad = String::from_utf8(data.to_vec())
+            .unwrap()
+            .replace("first", "../capture");
+        assert!(decode_city_results(bad.as_bytes()).is_err());
+    }
+}

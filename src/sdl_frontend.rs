@@ -480,6 +480,150 @@ impl<'a> CampfireFrames<'a> {
     }
 }
 
+enum ResultLayer<'a> {
+    Art {
+        frame: FrameTexture<'a>,
+        position: [f32; 2],
+        scroll: [f32; 2],
+        scale: f32,
+    },
+    Heading([f32; 2]),
+}
+
+struct CityResults<'a> {
+    start: [f32; 2],
+    center: [f32; 2],
+    layers: Vec<ResultLayer<'a>>,
+}
+
+impl<'a> CityResults<'a> {
+    const WIPE_TICKS: u16 = 108;
+
+    fn load(renderer: &'a Renderer, content: &Path) -> Result<Self, String> {
+        use strawberry_parity::tileset::{decode_city_results, CityResultLayer};
+        let graphics = content.join("Graphics");
+        let text = crate::read_limit(
+            &graphics.join("CompleteScreens.xml"),
+            1024 * 1024,
+            "chapter completion layout",
+        )?;
+        let layout = decode_city_results(&text).map_err(|e| e.to_string())?;
+        let atlas = graphics.join("Atlases");
+        let assets = GameplayAssets::open_named(&atlas, "ForsakenCity")?;
+        if assets.atlas.page_stems != ["ForsakenCity"] {
+            return Err("unsupported City results atlas layout".into());
+        }
+        let mut layers = Vec::new();
+        for layer in layout.layers {
+            layers.push(match layer {
+                CityResultLayer::Art {
+                    image,
+                    position,
+                    scroll,
+                    scale,
+                } => {
+                    let sprite = *assets
+                        .atlas
+                        .sprites
+                        .get(image)
+                        .ok_or_else(|| format!("missing City results sprite: {image}"))?;
+                    let bytes = crate::read_limit(
+                        &atlas.join("ForsakenCity").join(format!("{image}.data")),
+                        16 * 1024 * 1024,
+                        "City results layer",
+                    )?;
+                    let texture = Texture::decode(&bytes).map_err(|e| e.to_string())?;
+                    if sprite.rect.x != 0
+                        || sprite.rect.y != 0
+                        || texture.width != u32::from(sprite.rect.width)
+                        || texture.height != u32::from(sprite.rect.height)
+                    {
+                        return Err("unsupported separately stored City results layer".into());
+                    }
+                    ResultLayer::Art {
+                        frame: renderer.upload(sprite, &texture.pixels)?,
+                        position,
+                        scroll,
+                        scale,
+                    }
+                }
+                CityResultLayer::Heading { scroll } => ResultLayer::Heading(scroll),
+            });
+        }
+        Ok(Self {
+            start: layout.start,
+            center: layout.center,
+            layers,
+        })
+    }
+
+    fn draw(
+        &self,
+        renderer: &Renderer,
+        dialogue: &DialogueAssets<'_>,
+        age: u16,
+    ) -> Result<(), String> {
+        renderer.color((0, 0, 0))?;
+        renderer.fill(0, 0, WIDTH, HEIGHT)?;
+        let phase = f32::from(age.min(60)) / 60.0;
+        let t = (phase * std::f32::consts::FRAC_PI_2).sin();
+        let scroll: [f32; 2] =
+            std::array::from_fn(|i| self.start[i] + (self.center[i] - self.start[i]) * t);
+        for layer in &self.layers {
+            match layer {
+                ResultLayer::Art {
+                    frame,
+                    position,
+                    scroll: factor,
+                    scale,
+                } => {
+                    let p: [f32; 2] = std::array::from_fn(|i| {
+                        (position[i] - scroll[i] * factor[i]).floor()
+                            + frame.sprite.draw_offset[i] as f32 * scale
+                    });
+                    let size = [frame.sprite.rect.width, frame.sprite.rect.height]
+                        .map(|n| f32::from(n) * scale);
+                    let [x, y] = p.map(|x| (x / 6.0).round() as i32);
+                    let [r, b] = std::array::from_fn(|i| ((p[i] + size[i]) / 6.0).round() as i32);
+                    frame.draw_scaled(
+                        &Rect {
+                            x,
+                            y,
+                            w: r - x,
+                            h: b - y,
+                        },
+                        false,
+                    )?;
+                }
+                ResultLayer::Heading(factor) if age >= 42 => {
+                    let drift = self.center[1] - scroll[1];
+                    dialogue.draw_results_heading(960.0, 120.0 + drift * factor[1], age - 42)?;
+                }
+                ResultLayer::Heading(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn city_spotlight_radius(age: u16) -> f32 {
+    let open =
+        1.0 - f32::from(age.min(CityResults::WIPE_TICKS)) / f32::from(CityResults::WIPE_TICKS);
+    if open >= 0.8 {
+        48.0 + (open - 0.8) * (320.0 - 48.0) / 0.2
+    } else if open >= 0.2 {
+        48.0
+    } else {
+        let v = open / 0.2;
+        let eased = if v < 0.5 {
+            4.0 * v * v * v
+        } else {
+            1.0 - 4.0 * (1.0 - v).powi(3)
+        };
+        48.0 * eased
+    }
+}
+
 impl Renderer {
     fn color(&self, (r, g, b): (u8, u8, u8)) -> Result<(), String> {
         check(unsafe { SDL_SetRenderDrawColor(self.0.as_ptr(), r, g, b, 255) })
@@ -488,6 +632,47 @@ impl Renderer {
     fn fill(&self, x: i32, y: i32, w: i32, h: i32) -> Result<(), String> {
         let rect = Rect { x, y, w, h };
         check(unsafe { SDL_RenderFillRect(self.0.as_ptr(), &rect) })
+    }
+
+    fn draw_city_spotlight(&self, room: &RoomRun, age: u16) -> Result<(), String> {
+        let x = room
+            .actor
+            .horizontal
+            .position()
+            .saturating_sub(room.bounds.left);
+        let y = room
+            .actor
+            .vertical
+            .axis
+            .position()
+            .saturating_sub(room.bounds.top);
+        let camera_x = x
+            .saturating_sub(WIDTH / 2)
+            .clamp(0, (room.bounds.right - room.bounds.left - WIDTH).max(0));
+        let camera_y = y
+            .saturating_sub(HEIGHT / 2)
+            .clamp(0, (room.bounds.bottom - room.bounds.top - HEIGHT).max(0));
+        let center_x = (x - camera_x) as f32;
+        let center_y = (y - camera_y - 8) as f32;
+        let radius = city_spotlight_radius(age);
+        self.color((0, 0, 0))?;
+        for row in 0..HEIGHT {
+            let square = radius * radius - (row as f32 + 0.5 - center_y).powi(2);
+            if square <= 0.0 {
+                self.fill(0, row, WIDTH, 1)?;
+            } else {
+                let edge = square.sqrt();
+                let left = ((center_x - edge).ceil() as i32).clamp(0, WIDTH);
+                let right = ((center_x + edge).floor() as i32).clamp(0, WIDTH);
+                if left > 0 {
+                    self.fill(0, row, left, 1)?;
+                }
+                if right < WIDTH {
+                    self.fill(right, row, WIDTH - right, 1)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn upload(&self, sprite: Sprite, pixels: &[[u8; 4]]) -> Result<FrameTexture<'_>, String> {
@@ -793,6 +978,8 @@ pub fn play(
     let dialogue = story_path
         .map(|dir| DialogueAssets::load(&renderer, dir, dialogue_kind))
         .transpose()?;
+    let mut city_results_age: Option<u16> = None;
+    let mut city_results_art = None;
     let mut scene = dialogue
         .as_ref()
         .map(|assets| DialogueScene::new(assets, dialogue_kind));
@@ -868,6 +1055,7 @@ pub fn play(
                             dash_wait = 0;
                             dash_active = false;
                             coda = BridgeCoda::default();
+                            city_results_age = None;
                             shake = ShakeRng::default();
                             scene = dialogue
                                 .as_ref()
@@ -1072,19 +1260,46 @@ pub fn play(
                     };
                 }
             }
-            renderer.draw(
-                &room,
-                terrain.as_ref(),
-                frames.as_ref(),
-                campfire.as_ref(),
-                &animation,
-                player_visible,
-            )?;
-            if let (Some(dialogue), Some(scene)) = (&dialogue, &scene) {
-                dialogue.draw(scene)?;
+            if dialogue_kind == DialogueKind::Campfire
+                && room.city_campfire_phase()
+                    == strawberry_parity::room_run::CityCampfirePhase::SceneFinished
+            {
+                city_results_age = Some(city_results_age.map_or(0, |age| age.saturating_add(1)));
             }
-            if let (Some(dialogue), Some((rise, fade))) = (&dialogue, coda.visual()) {
-                dialogue.draw_end_card(rise, fade)?;
+            if let Some(age) = city_results_age.filter(|&age| age >= CityResults::WIPE_TICKS) {
+                if city_results_art.is_none() {
+                    let content = story_path.ok_or("missing City results content")?;
+                    city_results_art = Some(CityResults::load(&renderer, content)?);
+                }
+                if age == CityResults::WIPE_TICKS {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Forsaken City results preview, R reset".as_ptr(),
+                        );
+                    }
+                }
+                if let (Some(art), Some(dialogue)) = (&city_results_art, &dialogue) {
+                    art.draw(&renderer, dialogue, age - CityResults::WIPE_TICKS)?;
+                }
+            } else {
+                renderer.draw(
+                    &room,
+                    terrain.as_ref(),
+                    frames.as_ref(),
+                    campfire.as_ref(),
+                    &animation,
+                    player_visible,
+                )?;
+                if let (Some(dialogue), Some(scene)) = (&dialogue, &scene) {
+                    dialogue.draw(scene)?;
+                }
+                if let (Some(dialogue), Some((rise, fade))) = (&dialogue, coda.visual()) {
+                    dialogue.draw_end_card(rise, fade)?;
+                }
+                if let Some(age) = city_results_age {
+                    renderer.draw_city_spotlight(&room, age)?;
+                }
             }
             unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
             next = next.checked_add(FRAME).unwrap_or(now);
@@ -1101,6 +1316,16 @@ pub fn play(
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn city_spotlight_closes_after_its_hold() {
+        assert!((city_spotlight_radius(0) - 320.0).abs() < 0.001);
+        assert_eq!(city_spotlight_radius(25), 48.0);
+        assert_eq!(city_spotlight_radius(80), 48.0);
+        assert!((0.0..48.0).contains(&city_spotlight_radius(101)));
+        assert_eq!(city_spotlight_radius(108), 0.0);
+        assert_eq!(city_spotlight_radius(110), 0.0);
+    }
 
     #[test]
     fn end_card_timing_is_anchored_at_ground_contact() {
