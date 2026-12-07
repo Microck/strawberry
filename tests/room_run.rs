@@ -2267,3 +2267,39 @@ fn dormant_stationary_dream_blocks_are_solid_before_unlock() {
     assert_eq!(room.actor.horizontal.position(), -20);
     assert_eq!(room.actor.horizontal_speed, 0.0);
 }
+
+#[test]
+fn dormant_dream_wall_returns_recent_speed_when_the_collider_clears() {
+    use strawberry_parity::room_run::GripInput;
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.children[0].children.push(Node {
+        name: "dreamBlock",
+        attributes: vec![
+            ("x", Value::Byte(48)),
+            ("y", Value::Byte(8)),
+            ("width", Value::Byte(16)),
+            ("height", Value::Byte(24)),
+        ],
+        children: vec![],
+    });
+    let mut actor = checkpoint(-28, 46);
+    actor.horizontal_speed = -90.0;
+    actor.vertical.speed = 160.0;
+    let mut room = RoomRun::load(&m, "lvl_test", actor).unwrap();
+    room.enable_ordinary_dash();
+    room.enable_dormant_dream_blocks(&m).unwrap();
+    let left = RoomInput::from_code(b'4').unwrap();
+    let grip = GripInput::default();
+    let first = room.step_with_dash(left, grip, false).unwrap();
+    assert!(first.motion.blocked_x);
+    assert_eq!(room.actor.horizontal_speed, 0.0);
+    for _ in 0..4 {
+        room.step_with_dash(left, grip, false).unwrap();
+        if room.actor.horizontal.position() < -28 {
+            assert_eq!(room.actor.horizontal_speed, -90.0);
+            return;
+        }
+    }
+    panic!("actor did not recover its horizontal speed below the block");
+}
