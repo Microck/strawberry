@@ -279,6 +279,7 @@ pub mod map;
 pub mod movement;
 
 pub mod atlas;
+mod booster;
 pub mod bridge;
 pub mod climb;
 mod cloud;
