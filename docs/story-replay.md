@@ -31,3 +31,12 @@ respectively, from the checkpoint through the third right-side handoff.
 With the intact bridge spans loaded, all 2,628 and 2,632 updates
 in the two recorded route segments match. Neither segment validates
 the falling planks, death, respawn, or the end of the prologue.
+
+## Forsaken City campfire approach
+
+The ordinary City preview reads the authored end-room trigger and bonfire
+position. Entering the trigger locks player input, then the player walks to
+the far side of the fire, settles, and turns back toward it. A Linux
+CelesteTAS recording matched 330 movement updates from trigger entry through
+this approach. This preview stops at the dialogue boundary: it does not yet
+show the campfire dialogue or report chapter completion.

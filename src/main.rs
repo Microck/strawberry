@@ -487,6 +487,9 @@ fn play_viewport(
                 viewport.enable_ordinary_dash();
                 viewport.enable_timed_side_handoffs();
                 viewport
+                    .enable_city_ending(map)
+                    .map_err(|e| e.to_string())?;
+                viewport
                     .enable_spike_respawn(map)
                     .map_err(|e| e.to_string())?;
                 viewport
@@ -519,6 +522,7 @@ fn play_viewport(
             if options.follow {
                 let mut next = room.enter_side_room(map, side).map_err(|e| e.to_string())?;
                 if options.ordinary_dash {
+                    next.enable_city_ending(map).map_err(|e| e.to_string())?;
                     next.enable_spike_respawn(map).map_err(|e| e.to_string())?;
                     next.enable_floor_springs(map).map_err(|e| e.to_string())?;
                     next.enable_zip_movers(map).map_err(|e| e.to_string())?;
