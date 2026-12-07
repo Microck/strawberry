@@ -32,11 +32,16 @@ With the intact bridge spans loaded, all 2,628 and 2,632 updates
 in the two recorded route segments match. Neither segment validates
 the falling planks, death, respawn, or the end of the prologue.
 
-## Forsaken City campfire approach
+## Forsaken City campfire dialogue
 
-The ordinary City preview reads the authored end-room trigger and bonfire
-position. Entering the trigger locks player input, then the player walks to
-the far side of the fire, settles, and turns back toward it. A Linux
-CelesteTAS recording matched 330 movement updates from trigger entry through
-this approach. This preview stops at the dialogue boundary: it does not yet
-show the campfire dialogue or report chapter completion.
+The City preview reads the authored end-room trigger, bonfire and English
+campfire dialogue from the supplied local game content. After the trigger
+takes control, the player approaches the bonfire, turns, and speaks. Enter
+advances the two pages, with the original movement cue between them.
+
+A native Linux CelesteTAS recording matched 1,161 position and velocity
+updates through the approach, the two cue walks, and the rest before the
+second page when the first cue was supplied at its measured frame. This
+comparison does not measure text reveal timing. The preview does not yet
+reproduce the campfire and bird presentation, chapter results screen, or save
+progress. Reaching the end of the dialogue does not mark the chapter complete.
