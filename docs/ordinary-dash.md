@@ -419,3 +419,18 @@ moving-block traversal and carrying are separate work. The original Linux
 preview kept the first path block in the long Old Site corridor stationary
 for 180 standing updates, and Rust matched a further 42 dash/contact and
 fall updates up to the original's spike death.
+
+### The Old Site mirror
+
+Crossing the mirror's interaction area and then leaving its wider range
+starts the preview cutscene. Controls lock while Madeline stops and returns
+to the mirror. At the end, controls return and stationary dream dash unlocks
+for later rooms. The SDL preview uses local atlas sprites for the intact and
+broken mirror.
+
+Two private Linux CelesteTAS runs through the mirror from opposite sides
+matched 3,670 position, velocity, and control-state samples from the
+approaches through the pause and later movement. The chapter preview has reached the upper entrance
+of the mirror room; the mirror scene itself was tested starting on the
+lower approach. Reflection and shatter animation, camera and sound, and
+the moving blocks after the unlock are not covered.

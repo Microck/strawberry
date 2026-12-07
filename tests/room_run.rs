@@ -2406,3 +2406,81 @@ fn downward_handoff_preserves_fall_speed_and_respects_the_authored_opt_out() {
     assert!(row.left_bounds);
     assert_eq!(row.side_exit, None);
 }
+
+#[test]
+fn old_site_mirror_locks_control_then_unlocks_dream_dash() {
+    use strawberry_parity::room_run::GripInput;
+    let mut m = dash_refill_room();
+    let level = &mut m.root.children[0].children[0];
+    level.children[0].children.push(Node {
+        name: "dreammirror",
+        attributes: vec![("x", Value::Byte(186)), ("y", Value::Byte(112))],
+        children: vec![],
+    });
+    level.children[0].children.push(Node {
+        name: "dreamBlock",
+        attributes: vec![
+            ("x", Value::Byte(235)),
+            ("y", Value::Byte(90)),
+            ("width", Value::Byte(24)),
+            ("height", Value::Byte(22)),
+        ],
+        children: vec![],
+    });
+    let floor = "1".repeat(48);
+    level.children.push(Node {
+        name: "solids",
+        attributes: vec![(
+            "innerText",
+            Value::Text(format!("{}{floor}", "\n".repeat(14)).into()),
+        )],
+        children: vec![],
+    });
+    let mut room = RoomRun::load(&m, "lvl_test", checkpoint(18, 120)).unwrap();
+    room.enable_ordinary_dash();
+    room.enable_dormant_dream_blocks(&m).unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let right = RoomInput::from_code(b'2').unwrap();
+    let grip = GripInput::default();
+    for _ in 0..10 {
+        room.step_with_dash_lifecycle(&m, idle, grip, false)
+            .unwrap();
+    }
+    assert_eq!(room.dream_mirror_visual(), Some(([90, 120], false)));
+    assert!(!room.dream_mirror_cinematic());
+    for _ in 0..100 {
+        room.step_with_dash_lifecycle(&m, right, grip, false)
+            .unwrap();
+        if room.dream_mirror_cinematic() {
+            break;
+        }
+    }
+    assert!(room.dream_mirror_cinematic());
+    let jump_right = RoomInput::from_code(b'3').unwrap();
+    let mut released = false;
+    for _ in 0..1000 {
+        let (row, _) = room
+            .step_with_dash_lifecycle(&m, jump_right, grip, true)
+            .unwrap();
+        assert!(!row.motion.jumped);
+        if room.dream_dash_unlocked() {
+            released = true;
+            break;
+        }
+    }
+    assert!(released);
+    assert!(!room.dream_mirror_cinematic());
+    assert_eq!(room.dream_mirror_visual(), Some(([90, 120], true)));
+    assert_eq!(room.actor.horizontal.position(), 98);
+    assert_eq!(room.actor.horizontal_speed, 0.0);
+    room.step_with_dash_lifecycle(&m, right, grip, false)
+        .unwrap();
+    assert!(room.actor.horizontal_speed > 0.0);
+    let mut reached_flight = false;
+    for age in 0..18 {
+        room.step_with_dash_lifecycle(&m, right, grip, age == 0)
+            .unwrap();
+        reached_flight |= room.is_dream_dashing();
+    }
+    assert!(reached_flight);
+}

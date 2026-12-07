@@ -480,10 +480,33 @@ impl<'a> CampfireFrames<'a> {
     }
 }
 
+struct MirrorFrames<'a> {
+    glass: FrameTexture<'a>,
+    broken: FrameTexture<'a>,
+    frame: FrameTexture<'a>,
+}
+
+impl<'a> MirrorFrames<'a> {
+    fn load(renderer: &'a Renderer, assets: &mut GameplayAssets<'_>) -> Result<Self, String> {
+        let fit = |s: Sprite| s.untrimmed_size.iter().all(|&d| (1..=128).contains(&d));
+        Ok(Self {
+            glass: assets.upload(renderer, "objects/mirror/glassbg", fit)?,
+            broken: assets.upload(renderer, "objects/mirror/glassbreak09", fit)?,
+            frame: assets.upload(renderer, "objects/mirror/frame", fit)?,
+        })
+    }
+
+    fn draw(&self, x: i32, y: i32, broken: bool) -> Result<(), String> {
+        if broken { &self.broken } else { &self.glass }.draw(x, y, false)?;
+        self.frame.draw(x, y, false)
+    }
+}
+
 #[derive(Default)]
 struct StageFrames<'a> {
     campfire: Option<CampfireFrames<'a>>,
     wake: Option<Vec<FrameTexture<'a>>>,
+    mirror: Option<MirrorFrames<'a>>,
 }
 
 impl<'a> StageFrames<'a> {
@@ -492,7 +515,11 @@ impl<'a> StageFrames<'a> {
         assets: &mut GameplayAssets<'_>,
         campfire: bool,
         waking: bool,
+        dream_scene: bool,
     ) -> Result<Self, String> {
+        let mirror = dream_scene
+            .then(|| MirrorFrames::load(renderer, assets))
+            .transpose()?;
         let campfire = campfire
             .then(|| CampfireFrames::load(renderer, assets))
             .transpose()?;
@@ -514,7 +541,11 @@ impl<'a> StageFrames<'a> {
                     .collect::<Result<Vec<_>, _>>()
             })
             .transpose()?;
-        Ok(Self { campfire, wake })
+        Ok(Self {
+            campfire,
+            wake,
+            mirror,
+        })
     }
 }
 
@@ -843,6 +874,12 @@ impl Renderer {
                 i32::try_from(y - origin_y).unwrap_or(i32::MAX),
             )
         };
+        if let Some((feet, broken)) = room.dream_mirror_visual() {
+            if let Some(mirror) = &stage.mirror {
+                let (x, y) = local(i64::from(feet[0]), i64::from(feet[1]));
+                mirror.draw(x, y, broken)?;
+            }
+        }
         let campfire = stage.campfire.as_ref();
         let campfire_visual = room.city_campfire_visual();
         if let (Some(art), Some(visual)) = (campfire, campfire_visual) {
@@ -1039,6 +1076,7 @@ pub fn play(
             &mut assets,
             dialogue_kind == DialogueKind::Campfire,
             room.old_site_wake_frame().is_some(),
+            room.dream_blocks_enabled(),
         )?;
         (Some(frames), art, stage)
     } else {
@@ -1191,6 +1229,7 @@ pub fn play(
                 }
             } else if !ended {
                 let waking_before = room.old_site_wake_frame().is_some();
+                let mirror_before = room.dream_mirror_cinematic();
                 let city_before = room.city_campfire_phase();
                 let (row, phase) = if room.has_ordinary_dash() {
                     if confirm {
@@ -1275,6 +1314,15 @@ pub fn play(
                     unsafe {
                         SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr());
                     }
+                }
+                let mirror_after = room.dream_mirror_cinematic();
+                if mirror_before != mirror_after {
+                    let status = if mirror_after {
+                        c"Strawberry debug | Old Site mirror"
+                    } else {
+                        c"Strawberry debug | Dream dash unlocked"
+                    };
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                 }
                 let city_after = room.city_campfire_phase();
                 if city_after != city_before {

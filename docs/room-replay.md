@@ -104,3 +104,6 @@ The separate ordinary-dash preview supports a scoped upward handoff. See
 The ordinary-dash Linux preview can select between authored checkpoints on
 room entry. Its scope and reference checks are described in
 [Ordinary dash motion](ordinary-dash.md#stationary-spikes).
+
+Old Site dream flight, downward handoffs, and mirror movement have separate
+[native comparison scopes](ordinary-dash.md#stationary-dream-dash).

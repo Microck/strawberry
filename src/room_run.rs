@@ -30,6 +30,8 @@ const SPIKE_RELOAD_TICKS: u8 = 95;
 const RESPAWN_CONFIRM_TICKS: u8 = 33;
 const RESPAWN_LOCK_TICKS: u8 = 35;
 const OLD_SITE_WAKE_TICKS: u8 = 190;
+const MIRROR_WALK_CUE: u16 = 87;
+const MIRROR_RELEASE_AFTER_SETTLING: u16 = 835;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -223,6 +225,47 @@ struct CityEnding {
 }
 
 #[derive(Clone, Copy)]
+enum MirrorBeat {
+    Waiting,
+    Approached,
+    Cue(u8),
+    Scene {
+        age: u16,
+        side: i32,
+        settling: bool,
+        end: Option<u16>,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct DreamMirror {
+    feet: [i32; 2],
+    beat: MirrorBeat,
+}
+
+impl DreamMirror {
+    fn observe(&mut self, x: i32, y: i32, height: i32) {
+        let [mx, my] = self.feet.map(i64::from);
+        let (x, y) = (i64::from(x), i64::from(y));
+        let overlaps = |half| {
+            x + 4 > mx - half && x - 4 < mx + half && y > my - 71 && y - i64::from(height) < my
+        };
+        self.beat = match self.beat {
+            MirrorBeat::Waiting if overlaps(24) => MirrorBeat::Approached,
+            MirrorBeat::Approached if !overlaps(40) => MirrorBeat::Cue(2),
+            MirrorBeat::Cue(1) => MirrorBeat::Scene {
+                age: 0,
+                side: if x < mx { -1 } else { 1 },
+                settling: false,
+                end: None,
+            },
+            MirrorBeat::Cue(remaining) => MirrorBeat::Cue(remaining - 1),
+            state => state,
+        };
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Recovery {
     Active,
     Absent {
@@ -335,6 +378,7 @@ pub struct RoomRun {
     up_handoff: Option<UpHandoff>,
     down_handoff: Option<DownHandoff>,
     down_transition_disabled: bool,
+    dream_mirror: Option<DreamMirror>,
     timed_side_handoffs: bool,
     horizontal_handoff: Option<HorizontalHandoff>,
     automatic_jump: bool,
@@ -510,6 +554,7 @@ impl RoomRun {
             broken_dash_blocks: BTreeMap::new(),
             up_handoff: None,
             down_handoff: None,
+            dream_mirror: None,
             down_transition_disabled: room.attributes.iter().any(|(key, value)| {
                 *key == "disableDownTransition" && matches!(value, Value::Bool(true))
             }),
@@ -963,6 +1008,28 @@ impl RoomRun {
                 })
             })
             .collect::<Result<Vec<_>, TerrainError>>()?;
+        let mirror = room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|n| &n.children)
+            .filter(|n| n.name == "dreammirror")
+            .map(|n| {
+                let x = self
+                    .bounds
+                    .left
+                    .checked_add(coord(n, "x")?)
+                    .filter(|x| x.checked_add(8).is_some() && x.checked_sub(8).is_some())?;
+                let y = self.bounds.top.checked_add(coord(n, "y")?)?;
+                Some(DreamMirror {
+                    feet: [x, y],
+                    beat: MirrorBeat::Waiting,
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+            .filter(|mirrors| mirrors.len() <= 1)
+            .ok_or(TerrainError("invalid dream mirror geometry"))?;
+        self.dream_mirror = mirror.first().copied();
         self.collision.dormant_dreams = Some(blocks);
         Ok(())
     }
@@ -978,6 +1045,26 @@ impl RoomRun {
             control.dream_unlocked = true;
         }
         Ok(())
+    }
+
+    pub fn dream_blocks_enabled(&self) -> bool {
+        self.collision.dormant_dreams.is_some()
+    }
+
+    pub fn dream_dash_unlocked(&self) -> bool {
+        self.ordinary_dash.is_some_and(|c| c.dream_unlocked)
+    }
+
+    pub fn dream_mirror_visual(&self) -> Option<([i32; 2], bool)> {
+        self.dream_mirror
+            .map(|mirror| (mirror.feet, self.dream_dash_unlocked()))
+    }
+
+    pub fn dream_mirror_cinematic(&self) -> bool {
+        !self.dream_dash_unlocked()
+            && self
+                .dream_mirror
+                .is_some_and(|mirror| matches!(mirror.beat, MirrorBeat::Scene { .. }))
     }
 
     pub fn is_dream_dashing(&self) -> bool {
@@ -1636,6 +1723,94 @@ impl RoomRun {
         )
     }
 
+    fn step_dream_mirror(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let mut mirror = self.dream_mirror?;
+        let MirrorBeat::Scene {
+            age,
+            side,
+            mut settling,
+            mut end,
+        } = mirror.beat
+        else {
+            return None;
+        };
+        let age = age.checked_add(1)?;
+        let goal = mirror.feet[0].checked_add(side * 8)?;
+        let mut actor = self.actor;
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(self.bounds.left)
+                .zip(y.checked_sub(self.bounds.top))
+                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+        };
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+        let mut pending_speed = None;
+        if age >= MIRROR_WALK_CUE && !settling {
+            let at_goal = i64::from(actor.horizontal.position()).abs_diff(i64::from(goal)) <= 4;
+            if at_goal {
+                settling = true;
+            } else {
+                // Script input changes speed after the player has consumed
+                // the previous update's velocity for this part of the walk.
+                pending_speed = Some(
+                    (actor.horizontal_speed - side as f32 * (1000.0 * REFERENCE_DT))
+                        .clamp(-90.0, 90.0),
+                );
+            }
+        }
+        story::settle(&mut actor, grounded, pending_speed.is_some(), REFERENCE_DT);
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
+        if blocked_x && pending_speed.is_some() {
+            settling = true;
+        } else if let Some(speed) = pending_speed {
+            actor.horizontal_speed = speed;
+        }
+        if settling && end.is_none() && actor.horizontal_speed == 0.0 {
+            // The authored reflection sequence takes two additional
+            // updates when it starts from the right-hand approach.
+            let delay = MIRROR_RELEASE_AFTER_SETTLING + if side > 0 { 2 } else { 0 };
+            end = Some(age.checked_add(delay)?);
+        }
+        if end == Some(age) {
+            if !blocks(
+                CollisionProbe::Horizontal,
+                goal,
+                actor.vertical.axis.position(),
+            ) {
+                actor.horizontal = PixelAxis::from_snapshot(goal, actor.horizontal.remainder())?;
+            }
+            actor.horizontal_speed = 0.0;
+            actor.vertical.speed = 0.0;
+            if let Some(control) = &mut self.ordinary_dash {
+                *control = DashControl {
+                    dream_unlocked: true,
+                    ..DashControl::default()
+                };
+            }
+        }
+        mirror.beat = MirrorBeat::Scene {
+            age,
+            side,
+            settling,
+            end,
+        };
+        self.dream_mirror = Some(mirror);
+        self.actor = actor;
+        self.previous_jump_held = input.jump_held;
+        self.grip.facing = -side;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
     fn advance_lifecycle(
         &mut self,
         map: &Map<'_>,
@@ -1668,6 +1843,12 @@ impl RoomRun {
                 ));
             }
             Recovery::Active => {
+                if self.dream_mirror_cinematic() {
+                    let row = self
+                        .step_dream_mirror(input)
+                        .ok_or(TerrainError("invalid dream mirror motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
                 if self.city_campfire_phase() != CityCampfirePhase::Exploring {
                     let row = self
                         .step_city_ending(input)
@@ -1706,6 +1887,16 @@ impl RoomRun {
                 }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
                     self.update_spike_checkpoint();
+                    if self.ordinary_dash.is_some() && !self.dream_dash_unlocked() {
+                        let height = self.collider_height();
+                        if let Some(mirror) = &mut self.dream_mirror {
+                            mirror.observe(
+                                self.actor.horizontal.position(),
+                                self.actor.vertical.axis.position(),
+                                height,
+                            );
+                        }
+                    }
                 }
                 let spike_death = self
                     .spike_checkpoint
