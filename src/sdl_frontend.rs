@@ -1331,7 +1331,11 @@ pub enum SceneContent<'a> {
     Ridge,
 }
 
-fn scene_track(content: Option<&SceneContent<'_>>, room: &RoomRun) -> Option<local_audio::Track> {
+fn scene_track(
+    content: Option<&SceneContent<'_>>,
+    room: &RoomRun,
+    ridge_track: Option<local_audio::Track>,
+) -> Option<local_audio::Track> {
     use local_audio::Track;
     match content? {
         SceneContent::Resort(_) if room.resort_lobby_completed() => Some(Track::ResortExplore),
@@ -1344,9 +1348,7 @@ fn scene_track(content: Option<&SceneContent<'_>>, room: &RoomRun) -> Option<loc
             Some(Track::ResortOshiro)
         }
         SceneContent::Resort(_) => Some(Track::ResortIntro),
-        // The last section has its own wind music and an explicit end cue.
-        SceneContent::Ridge if room.name.starts_with("lvl_d-") => None,
-        SceneContent::Ridge => Some(Track::RidgeMain),
+        SceneContent::Ridge => ridge_track,
         SceneContent::Prologue(_) => Some(Track::Prologue),
         SceneContent::Campfire(_) => Some(Track::City),
         SceneContent::OldSite(_) if room.name.starts_with("lvl_end_") => Some(Track::OldSiteAwake),
@@ -1444,6 +1446,8 @@ pub fn play(
     let dialogue = story_path
         .map(|dir| DialogueAssets::load(&renderer, dir, dialogue_kind))
         .transpose()?;
+    let mut ridge_music = matches!(story_content, Some(SceneContent::Ridge))
+        .then(|| local_audio::RidgeMusic::from_map(map));
     let phone_assets = [OnceCell::new(), OnceCell::new()];
     let lobby_assets = OnceCell::new();
     let mut lobby_dialogue: Option<DialogueScene<'_>> = None;
@@ -2379,8 +2383,11 @@ pub fn play(
             grab.finish_tick(raw_grab);
             unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
             let audio_error = audio.as_mut().and_then(|audio| {
+                let ridge_track = ridge_music
+                    .as_mut()
+                    .and_then(|music| music.enter(&room.name));
                 audio
-                    .set_track(scene_track(story_content.as_ref(), &room))
+                    .set_track(scene_track(story_content.as_ref(), &room, ridge_track))
                     .and_then(|()| audio.update())
                     .err()
             });
