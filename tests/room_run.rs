@@ -3906,3 +3906,91 @@ fn ridge_arrow_block_holds_a_rider_then_moves_to_the_ceiling_and_breaks() {
         [moving_spike, static_spike]
     );
 }
+
+#[test]
+fn neutral_climb_jump_samples_away_input_once_before_the_window_expires() {
+    use strawberry_parity::{movement::Direction, room_run::GripInput};
+
+    for (side, column, away, toward) in [
+        (1, 12, Direction::Left, Direction::Right),
+        (-1, 11, Direction::Right, Direction::Left),
+    ] {
+        let mut m = dash_refill_room();
+        let tile = format!("{}1\n", "0".repeat(column));
+        m.root.children[0].children[0].children.push(Node {
+            name: "solids",
+            attributes: vec![("innerText", Value::Text(tile.repeat(20).into()))],
+            children: vec![],
+        });
+        for (neutral_frames, refund, release) in [
+            (2, true, false),
+            (2, true, true),
+            (10, true, false),
+            (11, false, false),
+        ] {
+            let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-4 * side, 105)).unwrap();
+            run.enable_ordinary_dash();
+            let grab = GripInput {
+                held: true,
+                ..GripInput::default()
+            };
+            let idle = GripInput::default();
+            let jump = |direction| RoomInput {
+                direction,
+                jump_held: true,
+            };
+            run.step_with_dash(
+                RoomInput {
+                    direction: toward,
+                    jump_held: false,
+                },
+                grab,
+                false,
+            )
+            .unwrap();
+            assert!(run.attached());
+            let stamina = run.stamina();
+            let rise = run
+                .step_with_dash(jump(Direction::Neutral), grab, false)
+                .unwrap();
+            assert!(rise.motion.jumped && !run.attached());
+            assert_eq!(run.actor.horizontal.position(), -4 * side);
+            assert_eq!(run.actor.horizontal_speed, 0.0);
+            assert_eq!(run.actor.vertical.speed, -105.0);
+            assert_eq!(run.stamina(), stamina - 27.5);
+            for _ in 0..neutral_frames {
+                let row = run
+                    .step_with_dash(jump(Direction::Neutral), idle, false)
+                    .unwrap();
+                assert!(!row.motion.jumped);
+                assert_eq!(run.actor.horizontal_speed, 0.0);
+            }
+
+            run.step_with_dash(jump(away), idle, false).unwrap();
+            let away_speed = -run.actor.horizontal_speed * side as f32;
+            assert!((10.0..12.0).contains(&away_speed));
+            assert_eq!(run.stamina(), stamina - 27.5);
+            let row = run
+                .step_with_dash(
+                    jump(if release { Direction::Neutral } else { away }),
+                    idle,
+                    false,
+                )
+                .unwrap();
+            let away_speed = -run.actor.horizontal_speed * side as f32;
+            let expected_stamina = if refund { stamina } else { stamina - 27.5 };
+            assert!(!row.motion.jumped);
+            assert_eq!(run.stamina(), expected_stamina);
+            assert!(if refund {
+                (115.0..130.0).contains(&away_speed)
+            } else {
+                (20.0..23.0).contains(&away_speed)
+            });
+            if neutral_frames == 2 {
+                assert_eq!(run.actor.vertical.speed, -105.0);
+            }
+            run.step_with_dash(jump(away), idle, false).unwrap();
+            assert_eq!(run.stamina(), expected_stamina);
+        }
+    }
+}
