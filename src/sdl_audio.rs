@@ -136,9 +136,9 @@ impl Track {
     }
 }
 
-/// Keep the same instances across the two reference-observed rooms.
+/// Keep the same instances across the reference-observed rooms.
 pub(super) fn temple_tracks(room: &str) -> (Option<Track>, Option<Track>) {
-    if matches!(room, "lvl_a-00" | "lvl_a-01") {
+    if matches!(room, "lvl_a-00c" | "lvl_a-00" | "lvl_a-01") {
         (Some(Track::TempleNormal), Some(Track::TempleInterior))
     } else {
         (None, None)
@@ -515,8 +515,10 @@ mod temple_tests {
     #[test]
     fn temple_tracks_continue_across_the_verified_gate() {
         let expected = (Some(Track::TempleNormal), Some(Track::TempleInterior));
+        assert_eq!(temple_tracks("lvl_a-00c"), expected);
         assert_eq!(temple_tracks("lvl_a-00"), expected);
         assert_eq!(temple_tracks("lvl_a-01"), expected);
+        assert_eq!(temple_tracks("lvl_a-00d"), (None, None));
         assert_eq!(temple_tracks("lvl_a-02"), (None, None));
     }
 }
