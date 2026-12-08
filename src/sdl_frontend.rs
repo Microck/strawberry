@@ -2388,6 +2388,7 @@ pub fn play(
                     .and_then(|music| music.enter(&room.name));
                 audio
                     .set_track(scene_track(story_content.as_ref(), &room, ridge_track))
+                    .and_then(|()| audio.set_ridge_ambience(ridge_music.is_some()))
                     .and_then(|()| audio.update())
                     .err()
             });

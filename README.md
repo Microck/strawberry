@@ -7,9 +7,9 @@ The Linux campaign preview has been played from a blank save through the
 Celestial Resort results and into Golden Ridge room `b-08`, with four preview
 clears recorded. Play Golden Ridge on its own with
 `play-ridge-preview <content-dir>`.
-The Ridge preview can play its main and heavy-wind themes with
-`STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing `Content`).
-Room-specific layers, ambience, and the ending itself remain unverified.
+The Ridge preview can play its main and heavy-wind themes and background
+ambience with `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing
+`Content`). Room-specific layers, audio mix, and the ending remain unverified.
 Full original-game parity remains unverified.
 
 SDL previews default to hold-to-grab. Add `--grab-mode toggle` to latch
