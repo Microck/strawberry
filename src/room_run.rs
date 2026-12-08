@@ -948,7 +948,8 @@ impl RoomRun {
     }
 
     /// Choose the initial authored spike checkpoint and load supported redirects.
-    /// No-node changes and explicit respawn-target triggers are not simulated.
+    /// A redirect without a node uses the trigger's center. Separate
+    /// respawn-target triggers are not simulated.
     pub fn enable_spike_respawn(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
         const BAD: TerrainError = TerrainError("invalid checkpoint redirect rectangle or target");
         self.spike_checkpoint = None;
@@ -977,12 +978,7 @@ impl RoomRun {
                 continue;
             }
             let mut targets = n.children.iter().filter(|n| n.name == "node");
-            let Some(target) = targets.next() else {
-                return Ok(());
-            };
-            if targets.next().is_some() {
-                return Ok(());
-            }
+            let target = targets.next();
             let world = |element, name, origin| {
                 coord(element, name)
                     .and_then(|offset| i32::checked_add(origin, offset))
@@ -996,16 +992,25 @@ impl RoomRun {
                     .and_then(|size| i32::checked_add(start, size))
                     .ok_or(BAD)
             };
-            let target = [
-                world(target, "x", self.bounds.left)? as f32,
-                world(target, "y", self.bounds.top)? as f32,
-            ];
+            let right = extent("width", left)?;
+            let bottom = extent("height", top)?;
+            let target = if let Some(node) = target {
+                [
+                    world(node, "x", self.bounds.left)? as f32,
+                    world(node, "y", self.bounds.top)? as f32,
+                ]
+            } else {
+                [
+                    left as f32 + (right - left) as f32 * 0.5,
+                    top as f32 + (bottom - top) as f32 * 0.5,
+                ]
+            };
             redirects.push(SpawnRedirect {
                 rect: SolidRect {
                     left,
                     top,
-                    right: extent("width", left)?,
-                    bottom: extent("height", top)?,
+                    right,
+                    bottom,
                 },
                 spawn: nearest_spawn(level, self.bounds, target).ok_or(BAD)?,
                 inside: false,
@@ -1055,7 +1060,19 @@ impl RoomRun {
         for redirect in &mut point.redirects {
             let inside = redirect.rect.overlaps(left, top, right, y);
             if inside && !redirect.inside {
-                point.spawn = redirect.spawn;
+                let [target_x, target_y] = redirect.spawn;
+                // The checkpoint must have a clear spot just above its feet.
+                let free = target_x
+                    .checked_sub(self.bounds.left)
+                    .zip(
+                        target_y
+                            .checked_sub(self.bounds.top)
+                            .and_then(|v| v.checked_sub(4)),
+                    )
+                    .is_some_and(|(x, y)| !self.collision.point_solid(x, y));
+                if free {
+                    point.spawn = redirect.spawn;
+                }
             }
             redirect.inside = inside;
         }

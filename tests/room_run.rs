@@ -1467,12 +1467,65 @@ fn checkpoint_redirect_requires_overlap_and_survives_spike_death() {
 }
 
 #[test]
-fn no_node_checkpoint_redirects_remain_outside_the_preview() {
+fn no_node_checkpoint_redirect_uses_the_center_and_does_not_disable_spikes() {
+    use strawberry_parity::room_run::{GripInput, LifecycleEvent};
     let m = redirect_map(false);
     let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-28, 24)).unwrap();
     run.enable_ordinary_dash();
     run.enable_spike_respawn(&m).unwrap();
-    assert_eq!(run.spike_respawn_point(), None);
+    assert_eq!(run.spike_respawn_point(), Some([-28, 24]));
+    assert_eq!(run.spike_rectangles().count(), 1);
+    let idle = RoomInput::from_code(b'0').unwrap();
+    run.actor = checkpoint(-24, 24);
+    run.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+        .unwrap();
+    assert_eq!(run.spike_respawn_point(), Some([-28, 24]));
+    run.actor = checkpoint(-23, 24);
+    run.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+        .unwrap();
+    assert_eq!(run.spike_respawn_point(), Some([-13, 24]));
+    run.actor = checkpoint(-6, 24);
+    assert_eq!(
+        run.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+            .unwrap()
+            .1,
+        LifecycleEvent::Died
+    );
+    for _ in 0..94 {
+        assert_eq!(
+            run.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+                .unwrap()
+                .1,
+            LifecycleEvent::Absent
+        );
+    }
+    assert_eq!(
+        run.step_with_dash_lifecycle(&m, idle, GripInput::default(), false)
+            .unwrap()
+            .1,
+        LifecycleEvent::Spawned
+    );
+    assert_eq!(run.actor.horizontal.position(), -13);
+}
+
+#[test]
+fn a_redirect_does_not_choose_a_spawn_enclosed_by_solid_terrain() {
+    use strawberry_parity::room_run::GripInput;
+    let mut m = redirect_map(false);
+    let solids = &mut m.root.children[0].children[0].children[0];
+    solids.attributes[0].1 = Value::Text("0000\n0010\n1111".into());
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-28, 24)).unwrap();
+    run.enable_ordinary_dash();
+    run.enable_spike_respawn(&m).unwrap();
+    run.actor = checkpoint(-23, 24);
+    run.step_with_dash_lifecycle(
+        &m,
+        RoomInput::from_code(b'0').unwrap(),
+        GripInput::default(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(run.spike_respawn_point(), Some([-28, 24]));
 }
 
 #[test]
@@ -3519,6 +3572,37 @@ fn ridge_gate_blocks_departure_but_closes_after_overlap_on_entry() {
         last = x;
     }
     assert_eq!(last, 64);
+}
+
+#[test]
+fn ridge_gates_wait_for_their_collectables() {
+    let mut m = map();
+    let room = &mut m.root.children[0].children[0];
+    let gate = |x, requirement| Node {
+        name: "ridgeGate",
+        attributes: vec![
+            ("x", Value::Byte(x)),
+            ("y", Value::Byte(8)),
+            ("width", Value::Byte(8)),
+            ("height", Value::Byte(8)),
+            requirement,
+        ],
+        children: vec![],
+    };
+    room.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![
+            gate(0, ("strawberries", Value::Text("sample:1".into()))),
+            gate(8, ("keys", Value::Text("sample:2".into()))),
+            gate(16, ("keys", Value::Text("".into()))),
+        ],
+    });
+    let r = RoomRun::load(&m, "lvl_test", checkpoint(-14, 24)).unwrap();
+    assert_eq!(
+        r.ridge_gate_rectangles().collect::<Vec<_>>(),
+        [[-16, 16, -8, 24]]
+    );
 }
 
 #[test]
