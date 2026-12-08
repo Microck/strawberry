@@ -25,10 +25,9 @@ pub(super) struct RedBooster {
 }
 
 impl RedBooster {
-    pub(super) fn load(room: &Node<'_>) -> Result<Option<Self>, TerrainError> {
+    pub(super) fn load(room: &Node<'_>) -> Result<Vec<Self>, TerrainError> {
         const BAD: TerrainError = TerrainError("invalid red booster");
-        let mut red = room
-            .children
+        room.children
             .iter()
             .filter(|n| n.name == "entities")
             .flat_map(|n| &n.children)
@@ -37,23 +36,20 @@ impl RedBooster {
                     && n.attributes
                         .iter()
                         .any(|(k, v)| *k == "red" && *v == Value::Bool(true))
-            });
-        let Some(entity) = red.next() else {
-            return Ok(None);
-        };
-        if red.next().is_some() {
-            return Err(BAD);
-        }
-        let axis = |key| {
-            coord(room, key)
-                .zip(coord(entity, key))
-                .and_then(|(origin, offset)| origin.checked_add(offset))
-                .ok_or(BAD)
-        };
-        Ok(Some(Self {
-            anchor: [axis("x")?, axis("y")?],
-            phase: RedPhase::Ready,
-        }))
+            })
+            .map(|entity| {
+                let axis = |key| {
+                    coord(room, key)
+                        .zip(coord(entity, key))
+                        .and_then(|(origin, offset)| origin.checked_add(offset))
+                        .ok_or(BAD)
+                };
+                Ok(Self {
+                    anchor: [axis("x")?, axis("y")?],
+                    phase: RedPhase::Ready,
+                })
+            })
+            .collect()
     }
 }
 
@@ -196,10 +192,15 @@ impl RoomRun {
         })
     }
 
-    /// The available red bubble's bounds in world space.
+    /// The first available red bubble bounds in world space.
     pub fn red_booster_marker(&self) -> Option<[i64; 4]> {
-        self.red_booster
-            .as_ref()
+        self.red_booster_markers().next()
+    }
+
+    /// The available red bubbles' bounds in world space.
+    pub fn red_booster_markers(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        self.red_boosters
+            .iter()
             .filter(|b| b.phase == RedPhase::Ready)
             .map(|b| {
                 let [x, y] = b.anchor.map(i64::from);
@@ -208,51 +209,62 @@ impl RoomRun {
     }
 
     fn observe_red_booster(&mut self) -> bool {
-        let (Some(bubble), Some(control)) = (&mut self.red_booster, &mut self.ordinary_dash) else {
+        if self.red_boosters.is_empty() || self.ordinary_dash.is_none() {
             return false;
-        };
-        match bubble.phase {
-            RedPhase::Returning(1) => bubble.phase = RedPhase::Ready,
-            RedPhase::Returning(ticks) => bubble.phase = RedPhase::Returning(ticks - 1),
-            RedPhase::Ready => {}
-            _ => return true,
         }
-        if bubble.phase != RedPhase::Ready {
-            return false;
+        for bubble in &mut self.red_boosters {
+            bubble.phase = match bubble.phase {
+                RedPhase::Returning(1) => RedPhase::Ready,
+                RedPhase::Returning(ticks) => RedPhase::Returning(ticks - 1),
+                phase => phase,
+            };
+        }
+        let current = self.active_red_booster;
+        if current.is_some_and(|i| !matches!(self.red_boosters[i].phase, RedPhase::Flight(_))) {
+            return true;
         }
         let x = i64::from(self.actor.horizontal.position());
         let y = i64::from(self.actor.vertical.axis.position());
-        let [cx, cy] = [i64::from(bubble.anchor[0]), i64::from(bubble.anchor[1]) + 2];
-        let dx = cx.abs_diff(cx.clamp(x - 4, x + 4));
-        let height = if self.grip.crouched { 6 } else { 11 };
-        let dy = cy.abs_diff(cy.clamp(y - height, y - 2));
-        if dx >= 10 || dy >= 10 || dx * dx + dy * dy >= 100 {
-            return false;
+        let height = i64::from(self.collider_height());
+        let next = self.red_boosters.iter().position(|bubble| {
+            if bubble.phase != RedPhase::Ready {
+                return false;
+            }
+            let [cx, cy] = [i64::from(bubble.anchor[0]), i64::from(bubble.anchor[1]) + 2];
+            let dx = cx.abs_diff(cx.clamp(x - 4, x + 4));
+            let dy = cy.abs_diff(cy.clamp(y - height, y - 2));
+            dx < 10 && dy < 10 && dx * dx + dy * dy < 100
+        });
+        let Some(next) = next else {
+            return current.is_some();
+        };
+        if let Some(old) = current {
+            self.red_boosters[old].phase = RedPhase::Returning(60);
         }
-        bubble.phase = RedPhase::Holding(0);
+        self.red_boosters[next].phase = RedPhase::Holding(0);
+        self.active_red_booster = Some(next);
         self.actor.horizontal_speed = 0.0;
         self.actor.vertical.speed = 0.0;
         self.grip.current = None;
         self.grip.stamina = 110.0;
         self.grip.crouched = false;
-        control.active = None;
-        control.charged = true;
-        control.cooldown = 0.0;
-        control.refill_delay = 0.0;
-        control.button_buffer = 0.0;
+        if let Some(control) = &mut self.ordinary_dash {
+            control.active = None;
+            control.charged = true;
+            control.cooldown = 0.0;
+            control.refill_delay = 0.0;
+            control.button_buffer = 0.0;
+        }
         true
     }
 
     pub(super) fn red_booster_driving(&self) -> bool {
-        self.red_booster
-            .as_ref()
-            .is_some_and(|b| !matches!(b.phase, RedPhase::Ready | RedPhase::Returning(_)))
+        self.active_red_booster.is_some()
     }
 
     pub(super) fn red_booster_freezing(&self) -> bool {
-        self.red_booster
-            .as_ref()
-            .is_some_and(|b| matches!(b.phase, RedPhase::Startup(1..=4)))
+        self.active_red_booster
+            .is_some_and(|i| matches!(self.red_boosters[i].phase, RedPhase::Startup(1..=4)))
     }
 
     pub(super) fn step_red_booster(
@@ -262,7 +274,8 @@ impl RoomRun {
         pressed: bool,
         buttons: Option<DashButtons>,
     ) -> Option<RoomTick> {
-        let b = self.red_booster.as_ref()?;
+        let index = self.active_red_booster?;
+        let b = self.red_boosters.get(index)?;
         let (phase, anchor) = (b.phase, b.anchor);
         let mut motion = LocomotionTick {
             before_move_grounded: false,
@@ -297,8 +310,7 @@ impl RoomRun {
                         ClimbMotion::Hold => 0.0,
                         ClimbMotion::Down => 1.0,
                     };
-                    let scale = 3.0 / x.hypot(y).max(1.0);
-                    self.move_booster_pose(anchor, [x * scale, y * scale], false)?;
+                    self.move_booster_pose(anchor, [x * 3.0, y * 3.0], false)?;
                     RedPhase::Holding(age + 1)
                 }
             }
@@ -348,21 +360,38 @@ impl RoomRun {
                     self.actor.horizontal_speed = f32::from(sx) * scalar;
                     RedPhase::Flight(aim)
                 } else if motion.blocked_x || motion.blocked_y {
-                    self.actor.horizontal_speed = 0.0;
-                    self.actor.vertical.speed = 0.0;
-                    // Both axes lose their remaining fraction on an impact.
-                    self.actor.horizontal = PixelAxis::new(self.actor.horizontal.position());
-                    self.actor.vertical.axis = PixelAxis::new(self.actor.vertical.axis.position());
+                    if motion.blocked_x {
+                        self.actor.horizontal_speed = 0.0;
+                    }
+                    if motion.blocked_y {
+                        self.actor.vertical.speed = 0.0;
+                    }
                     RedPhase::Impact(7)
                 } else {
                     RedPhase::Flight(aim)
                 }
             }
-            RedPhase::Impact(1) => RedPhase::Returning(60),
-            RedPhase::Impact(ticks) => RedPhase::Impact(ticks - 1),
+            RedPhase::Impact(ticks) => {
+                let bounds = self.bounds;
+                let collision = &self.collision;
+                (motion.blocked_x, motion.blocked_y) =
+                    self.actor.integrate_velocity(REFERENCE_DT, |probe, x, y| {
+                        x.checked_sub(bounds.left)
+                            .zip(y.checked_sub(bounds.top))
+                            .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
+                    })?;
+                if ticks == 1 {
+                    RedPhase::Returning(60)
+                } else {
+                    RedPhase::Impact(ticks - 1)
+                }
+            }
             _ => return None,
         };
-        self.red_booster.as_mut()?.phase = phase;
+        self.red_boosters.get_mut(index)?.phase = phase;
+        if matches!(phase, RedPhase::Returning(_)) {
+            self.active_red_booster = None;
+        }
         self.previous_jump_held = input.jump_held;
         let left_bounds = !self.in_bounds();
         let side_exit = self.side_exit();

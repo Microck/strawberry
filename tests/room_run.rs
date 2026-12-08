@@ -4932,3 +4932,93 @@ fn mirror_temple_gate_blocks_walking_without_dash_switch() {
     assert_eq!(run.actor.horizontal.position(), 144);
     assert_eq!(run.temple_passage_markers().count(), 2);
 }
+
+#[test]
+fn mirror_red_booster_can_catch_a_second_bubble_midflight() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let east = &mut m.root.children[0].children[1];
+    let height = east
+        .attributes
+        .iter_mut()
+        .find(|(k, _)| *k == "height")
+        .unwrap();
+    height.1 = Value::Int(192);
+    east.children[0].attributes[0].1 =
+        Value::Text((("0".repeat(30) + "\n").repeat(22) + &"1".repeat(30)).into());
+    east.children[1].children = [[32, 32], [80, 80]]
+        .into_iter()
+        .map(|[x, y]| Node {
+            name: "booster",
+            attributes: vec![
+                ("x", Value::Int(x)),
+                ("y", Value::Int(y)),
+                ("red", Value::Bool(true)),
+            ],
+            children: vec![],
+        })
+        .collect();
+    let mut room = RoomRun::load(&m, "lvl_a-01", checkpoint(272, 38)).unwrap();
+    room.enable_ordinary_dash();
+    let step = |room: &mut RoomRun, aim, pressed| {
+        let (row, lifecycle) = room
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction: if aim {
+                        Direction::Right
+                    } else {
+                        Direction::Neutral
+                    },
+                    jump_held: false,
+                },
+                GripInput {
+                    held: false,
+                    motion: if aim {
+                        ClimbMotion::Down
+                    } else {
+                        ClimbMotion::Hold
+                    },
+                },
+                DashButtons {
+                    ordinary: DashInput {
+                        pressed,
+                        held: pressed,
+                    },
+                    ..DashButtons::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(lifecycle, LifecycleEvent::Active);
+        assert!(row.side_exit.is_none() && !row.left_bounds);
+    };
+    assert_eq!(room.red_booster_markers().count(), 2);
+    for _ in 0..7 {
+        step(&mut room, false, false);
+    }
+    assert_eq!(room.red_booster_markers().count(), 1);
+    step(&mut room, false, true);
+    for _ in 0..4 {
+        step(&mut room, true, false);
+    }
+    assert!(room.actor.horizontal_speed > 169.0 && room.actor.vertical.speed > 169.0);
+    for _ in 0..40 {
+        if room.red_booster_markers().count() == 0 {
+            break;
+        }
+        step(&mut room, true, false);
+    }
+    assert_eq!(room.red_booster_markers().count(), 0);
+    assert_eq!(
+        (room.actor.horizontal_speed, room.actor.vertical.speed),
+        (0.0, 0.0)
+    );
+    for _ in 0..22 {
+        step(&mut room, true, false);
+    }
+    assert!(room.actor.horizontal_speed > 169.0 && room.actor.vertical.speed > 169.0);
+}

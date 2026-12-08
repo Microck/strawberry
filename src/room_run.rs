@@ -493,7 +493,8 @@ pub struct RoomRun {
     swap_blocks: Vec<SwapBlock>,
     boosters: Vec<GreenBooster>,
     boost_hold: Option<usize>,
-    red_booster: Option<room_booster::RedBooster>,
+    red_boosters: Vec<room_booster::RedBooster>,
+    active_red_booster: Option<usize>,
     temple_gate: Option<room_temple_gate::TemplePassage>,
     temple_switch_pressed: bool,
     boost_auto_pause: bool,
@@ -772,11 +773,13 @@ impl RoomRun {
             swap_blocks,
             boosters: GreenBooster::load(room)?,
             boost_hold: None,
-            red_booster: if map.name == "5-MirrorTemple" && name == "lvl_a-00" {
+            red_boosters: if map.name == "5-MirrorTemple" && matches!(name, "lvl_a-00" | "lvl_a-01")
+            {
                 room_booster::RedBooster::load(room)?
             } else {
-                None
+                Vec::new()
             },
+            active_red_booster: None,
             boost_auto_pause: false,
             temple_gate,
             temple_switch_pressed: false,
