@@ -815,6 +815,16 @@ impl RoomRun {
         })
     }
 
+    pub fn gondola_facing(&self) -> Option<Direction> {
+        self.gondola.and_then(GondolaScene::facing).map(|facing| {
+            if facing > 0 {
+                Direction::Right
+            } else {
+                Direction::Left
+            }
+        })
+    }
+
     pub fn gondola_breath_view(&self) -> Option<BreathView> {
         self.gondola.and_then(GondolaScene::breath_view)
     }
@@ -862,8 +872,17 @@ impl RoomRun {
         scene.prepare(&mut actor, REFERENCE_DT);
         story::settle(&mut actor, grounded, true, REFERENCE_DT);
         let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
-        scene.after_move(&mut actor, before, REFERENCE_DT);
-        if actor.horizontal_speed != 0.0 {
+        let settled = if scene.facing().is_some() && grounded {
+            actor
+                .vertical
+                .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?
+        } else {
+            grounded
+        };
+        scene.after_move(&mut actor, before, settled, REFERENCE_DT);
+        if let Some(facing) = scene.facing() {
+            self.grip.facing = facing;
+        } else if actor.horizontal_speed != 0.0 {
             self.grip.facing = actor.horizontal_speed.signum() as i32;
         }
         self.actor = actor;

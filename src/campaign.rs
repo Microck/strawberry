@@ -10,7 +10,7 @@ use std::{
 
 const MAGIC: &str = "strawberry-campaign-preview-v1";
 pub(crate) const PLAYABLE_CHAPTERS: usize = 5;
-const MAX_CLEARED_CHAPTERS: u8 = 4;
+const MAX_CLEARED_CHAPTERS: u8 = PLAYABLE_CHAPTERS as u8;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Completed previews form a prefix of the campaign. The value also identifies
@@ -146,7 +146,7 @@ pub(crate) struct ChapterCursor {
 
 impl ChapterCursor {
     pub(crate) fn new(progress: CampaignProgress) -> Self {
-        let last = progress.unlocked_through();
+        let last = progress.unlocked_through().min(PLAYABLE_CHAPTERS as u8 - 1);
         Self {
             selected: last,
             last,
@@ -187,7 +187,10 @@ mod tests {
         assert!(p.record(3));
         assert_eq!(p.next(), Some(4));
         assert_eq!(p.unlocked_through(), 4);
+        assert!(p.record(4));
+        assert_eq!(p.next(), None);
         assert!(!p.record(4));
+        assert!(!p.record(5));
     }
 
     #[test]
@@ -208,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn resort_clear_unlocks_ridge_without_recording_a_ridge_clear() {
+    fn ridge_clear_saves_the_last_preview_without_unlocking_a_missing_chapter() {
         let mut progress =
             CampaignProgress::decode("strawberry-campaign-preview-v1\ncomplete=4\n").unwrap();
         let mut cursor = ChapterCursor::new(progress);
@@ -216,10 +219,16 @@ mod tests {
         assert_eq!(cursor.selected(), 4);
         cursor.nudge(1);
         assert_eq!(cursor.selected(), 0);
-        assert!(!progress.record(4));
         assert_eq!(progress.next(), Some(4));
         assert_eq!(progress.after(3), Some(4));
+        assert!(progress.record(4));
+        assert_eq!(progress.next(), None);
         assert_eq!(progress.after(4), None);
+        let mut cursor = ChapterCursor::new(progress);
+        assert_eq!(cursor.selected(), 4);
+        assert!(!cursor.unlocked(5));
+        cursor.nudge(1);
+        assert_eq!(cursor.selected(), 0);
         assert_eq!(progress.after(u8::MAX), None);
     }
 
@@ -237,7 +246,9 @@ mod tests {
         p.save(&file).unwrap();
         assert_eq!(CampaignProgress::load(&file).unwrap(), p);
         let stale = p;
-        p.record(1);
+        for chapter in 1..5 {
+            assert!(p.record(chapter));
+        }
         p.save(&file).unwrap();
         stale.save(&file).unwrap();
         assert_eq!(CampaignProgress::load(&file).unwrap(), p);
@@ -245,7 +256,7 @@ mod tests {
         for bad in [
             "<SaveData/>",
             "strawberry-campaign-preview-v2\ncomplete=2\n",
-            "strawberry-campaign-preview-v1\ncomplete=5\n",
+            "strawberry-campaign-preview-v1\ncomplete=6\n",
             "strawberry-campaign-preview-v1\ncomplete=3\nextra",
         ] {
             fs::write(&file, bad).unwrap();

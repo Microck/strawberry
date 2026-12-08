@@ -331,7 +331,7 @@ struct PreviewOptions<'a> {
     city_story: Option<&'a Path>,
     old_site_story: Option<&'a Path>,
     resort_intro: Option<&'a Path>,
-    ridge_arrival: bool,
+    ridge_story: Option<&'a Path>,
     old_site_wake: bool,
     dormant_dreams: bool,
     dream_dash: bool,
@@ -420,7 +420,7 @@ fn play_room(
             city_story: city_story.as_deref().map(Path::new),
             old_site_story: None,
             resort_intro: None,
-            ridge_arrival: false,
+            ridge_story: None,
             old_site_wake: false,
             dormant_dreams,
             dream_dash,
@@ -541,7 +541,7 @@ fn play_chapter(
             old_site_story: matches!(chapter, PreviewChapter::OldSite).then_some(content),
             old_site_wake: matches!(chapter, PreviewChapter::OldSite),
             resort_intro: matches!(chapter, PreviewChapter::CelestialResort).then_some(content),
-            ridge_arrival: matches!(chapter, PreviewChapter::GoldenRidge),
+            ridge_story: matches!(chapter, PreviewChapter::GoldenRidge).then_some(content),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
             dream_dash: false,
             follow: true,
@@ -622,9 +622,7 @@ fn play_viewport(
                         .map(sdl_frontend::SceneContent::OldSite)
                 })
                 .or(options.resort_intro.map(sdl_frontend::SceneContent::Resort))
-                .or(options
-                    .ridge_arrival
-                    .then_some(sdl_frontend::SceneContent::Ridge)),
+                .or(options.ridge_story.map(sdl_frontend::SceneContent::Ridge)),
         },
         |name| {
             let level = map

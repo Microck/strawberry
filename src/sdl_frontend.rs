@@ -28,7 +28,7 @@ mod terrain_preview;
 use terrain_preview::{RoomPicture, TerrainArt};
 #[path = "sdl_dialogue.rs"]
 mod dialogue_preview;
-use dialogue_preview::{DialogueAssets, DialogueKind, DialogueScene};
+use dialogue_preview::{DialogueAssets, DialogueKind, DialogueScene, LocalResultsHeading};
 
 #[path = "sdl_audio.rs"]
 mod local_audio;
@@ -714,8 +714,8 @@ impl<'a> ChapterResults<'a> {
     fn draw(
         &self,
         renderer: &Renderer,
-        dialogue: &DialogueAssets<'_>,
         age: u16,
+        heading: impl Fn(f32, f32, u16) -> Result<(), String>,
     ) -> Result<(), String> {
         renderer.color((0, 0, 0))?;
         renderer.fill(0, 0, WIDTH, HEIGHT)?;
@@ -751,7 +751,7 @@ impl<'a> ChapterResults<'a> {
                 }
                 ResultLayer::Heading(factor) if age >= 42 => {
                     let drift = self.center[1] - scroll[1];
-                    dialogue.draw_results_heading(
+                    heading(
                         960.0 + self.offset[0],
                         120.0 + self.offset[1] + drift * factor[1],
                         age - 42,
@@ -876,7 +876,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn draw_city_spotlight(&self, room: &RoomRun, age: u16) -> Result<(), String> {
+    fn draw_results_spotlight(&self, room: &RoomRun, age: u16) -> Result<(), String> {
         let x = room
             .actor
             .horizontal
@@ -1360,7 +1360,7 @@ pub enum SceneContent<'a> {
     Campfire(&'a Path),
     OldSite(&'a Path),
     Resort(&'a Path),
-    Ridge,
+    Ridge(&'a Path),
 }
 
 fn scene_track(
@@ -1380,7 +1380,7 @@ fn scene_track(
             Some(Track::ResortOshiro)
         }
         SceneContent::Resort(_) => Some(Track::ResortIntro),
-        SceneContent::Ridge => ridge_track,
+        SceneContent::Ridge(_) => ridge_track,
         SceneContent::Prologue(_) => Some(Track::Prologue),
         SceneContent::Campfire(_) => Some(Track::City),
         SceneContent::OldSite(_) if room.name.starts_with("lvl_end_") => Some(Track::OldSiteAwake),
@@ -1471,14 +1471,14 @@ pub fn play(
         Some(SceneContent::Campfire(dir)) => (Some(dir), DialogueKind::Campfire),
         Some(SceneContent::OldSite(dir)) => (Some(dir), DialogueKind::Badeline),
         Some(SceneContent::Prologue(dir)) => (Some(dir), DialogueKind::Prologue),
-        Some(SceneContent::Resort(_) | SceneContent::Ridge) | None => {
+        Some(SceneContent::Resort(_) | SceneContent::Ridge(_)) | None => {
             (None, DialogueKind::Prologue)
         }
     };
     let dialogue = story_path
         .map(|dir| DialogueAssets::load(&renderer, dir, dialogue_kind))
         .transpose()?;
-    let mut ridge_music = matches!(story_content, Some(SceneContent::Ridge))
+    let mut ridge_music = matches!(story_content, Some(SceneContent::Ridge(_)))
         .then(|| local_audio::RidgeMusic::from_map(map));
     let phone_assets = [OnceCell::new(), OnceCell::new()];
     let lobby_assets = OnceCell::new();
@@ -1500,6 +1500,8 @@ pub fn play(
     let mut city_results_art = None;
     let mut resort_results_age: Option<u16> = None;
     let mut resort_results_art = None;
+    let mut ridge_results_age = None::<u16>;
+    let mut ridge_results = None;
     let mut scene = dialogue
         .as_ref()
         .map(|assets| DialogueScene::new(assets, dialogue_kind));
@@ -1560,7 +1562,7 @@ pub fn play(
                 c"Strawberry debug | Old Site wake-up".as_ptr(),
             )
         };
-    } else if matches!(story_content, Some(SceneContent::Ridge)) {
+    } else if matches!(story_content, Some(SceneContent::Ridge(_))) {
         unsafe {
             SDL_SetWindowTitle(
                 window.0.as_ptr(),
@@ -1600,7 +1602,11 @@ pub fn play(
                         SCAN_DOWN => keys.down = held,
                         SCAN_LEFT_SHIFT => keys.left_shift = held,
                         SCAN_RIGHT_SHIFT => keys.right_shift = held,
-                        SCAN_R if held && bytes[13] == 0 => {
+                        SCAN_R
+                            if held
+                                && bytes[13] == 0
+                                && !(campaign && exit.completed && ridge_results_age.is_some()) =>
+                        {
                             room = load()?;
                             grab.reset();
                             terrain = picture(&room)?;
@@ -1619,6 +1625,7 @@ pub fn play(
                             coda = BridgeCoda::default();
                             city_results_age = None;
                             resort_results_age = None;
+                            ridge_results_age = None;
                             shake = ShakeRng::default();
                             scene = dialogue
                                 .as_ref()
@@ -1812,7 +1819,8 @@ pub fn play(
                 player_visible = !matches!(phase, LifecycleEvent::Died | LifecycleEvent::Absent);
                 match phase {
                     LifecycleEvent::Active => animation.update(
-                        room.city_campfire_facing()
+                        room.gondola_facing()
+                            .or_else(|| room.city_campfire_facing())
                             .or_else(|| room.badeline_intro_facing())
                             .or_else(|| room.old_site_phone_facing())
                             .unwrap_or(input.direction),
@@ -2035,7 +2043,17 @@ pub fn play(
                         }
                         GondolaPhase::RidingFar => c"Strawberry debug | Gondola second ride",
                         GondolaPhase::Docking => c"Strawberry debug | Gondola docking",
-                        GondolaPhase::FarDock => c"Strawberry debug | Gondola far dock, R reset",
+                        GondolaPhase::FarDock => {
+                            c"Strawberry debug | Gondola far dock, Enter to walk off"
+                        }
+                        GondolaPhase::Disembarking => c"Strawberry debug | Walking off the gondola",
+                        GondolaPhase::OnShore => {
+                            c"Strawberry debug | Golden Ridge shore, Enter to continue"
+                        }
+                        GondolaPhase::SteppingBack => {
+                            c"Strawberry debug | Golden Ridge farewell step"
+                        }
+                        GondolaPhase::Finished => c"Strawberry debug | Golden Ridge exit wipe",
                     };
                     unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                 }
@@ -2316,7 +2334,41 @@ pub fn play(
                 resort_results_age =
                     Some(resort_results_age.map_or(0, |age| age.saturating_add(1)));
             }
-            if let Some(age) = resort_results_age.filter(|&age| age < RESORT_RAIN_TICKS) {
+            if matches!(story_content, Some(SceneContent::Ridge(_)))
+                && room.gondola_phase() == strawberry_parity::room_run::GondolaPhase::Finished
+            {
+                ridge_results_age = Some(ridge_results_age.map_or(0, |age| age.saturating_add(1)));
+            }
+            if let Some(age) = ridge_results_age.filter(|&age| age >= ChapterResults::WIPE_TICKS) {
+                if ridge_results.is_none() {
+                    let Some(SceneContent::Ridge(content)) = story_content.as_ref() else {
+                        return Err("missing Golden Ridge results content".into());
+                    };
+                    ridge_results = Some((
+                        ChapterResults::load(&renderer, content, ResultsChapter::Ridge)?,
+                        LocalResultsHeading::load(&renderer, content)?,
+                    ));
+                }
+                let (art, heading) = ridge_results
+                    .as_ref()
+                    .ok_or("missing Golden Ridge results")?;
+                art.draw(
+                    &renderer,
+                    age - ChapterResults::WIPE_TICKS,
+                    |x, y, ticks| heading.draw(x, y, ticks),
+                )?;
+                if age == ChapterResults::WIPE_TICKS {
+                    if campaign {
+                        exit.completed = true;
+                    }
+                    let status = if campaign {
+                        c"Strawberry preview | Golden Ridge complete, Enter to finish"
+                    } else {
+                        c"Strawberry debug | Golden Ridge results preview, R reset"
+                    };
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
+                }
+            } else if let Some(age) = resort_results_age.filter(|&age| age < RESORT_RAIN_TICKS) {
                 if age == 0 {
                     unsafe {
                         SDL_SetWindowTitle(
@@ -2353,7 +2405,9 @@ pub fn play(
                 let heading = ending_assets[1]
                     .get()
                     .ok_or("missing Resort results heading")?;
-                art.draw(&renderer, heading, age)?;
+                art.draw(&renderer, age, |x, y, ticks| {
+                    heading.draw_results_heading(x, y, ticks)
+                })?;
                 if campaign && !exit.completed {
                     exit.completed = true;
                     unsafe {
@@ -2393,7 +2447,11 @@ pub fn play(
                     }
                 }
                 if let (Some(art), Some(dialogue)) = (&city_results_art, &dialogue) {
-                    art.draw(&renderer, dialogue, age - ChapterResults::WIPE_TICKS)?;
+                    art.draw(
+                        &renderer,
+                        age - ChapterResults::WIPE_TICKS,
+                        |x, y, ticks| dialogue.draw_results_heading(x, y, ticks),
+                    )?;
                 }
             } else {
                 renderer.draw(
@@ -2439,8 +2497,8 @@ pub fn play(
                 if let (Some(dialogue), Some((rise, fade))) = (&dialogue, coda.visual()) {
                     dialogue.draw_end_card(rise, fade)?;
                 }
-                if let Some(age) = city_results_age {
-                    renderer.draw_city_spotlight(&room, age)?;
+                if let Some(age) = city_results_age.or(ridge_results_age) {
+                    renderer.draw_results_spotlight(&room, age)?;
                 }
                 if let Some(view) = room.gondola_breath_view() {
                     renderer.draw_gondola_breath(view)?;

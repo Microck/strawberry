@@ -4224,11 +4224,23 @@ fn golden_ridge_test_gondola(with_rail: bool) -> Map<'static> {
         ],
         children: vec![],
     }];
+    let mut rows = vec![String::new(); 15];
+    rows[14] = "1".repeat(16);
+    if with_rail {
+        // A shore flush with the dock, supporting the body after it leaves the car.
+        rows[9] = format!("{}{}", "0".repeat(124), "1".repeat(20));
+    }
     level.children.push(Node {
         name: "solids",
         attributes: vec![(
             "innerText",
-            Value::Text(format!("{}{}", "\n".repeat(14), "1".repeat(16)).into()),
+            Value::Text(
+                rows.join(
+                    "
+",
+                )
+                .into(),
+            ),
         )],
         children: vec![],
     });
@@ -4287,7 +4299,7 @@ fn golden_ridge_gondola_approach_keeps_normal_controls_until_the_strict_edge() {
 }
 
 #[test]
-fn golden_ridge_gondola_keeps_the_rider_through_both_legs_and_waits_at_the_dock() {
+fn golden_ridge_gondola_requires_both_walks_after_docking() {
     use strawberry_parity::room_run::{GondolaPhase, GripInput, LifecycleEvent};
 
     let m = golden_ridge_test_gondola(true);
@@ -4445,10 +4457,43 @@ fn golden_ridge_gondola_keeps_the_rider_through_both_legs_and_waits_at_the_dock(
     assert_eq!(run.gondola_phase(), GondolaPhase::FarDock);
     assert_eq!(run.actor.horizontal, docked_rider.horizontal);
     assert_eq!(run.actor.vertical.axis, docked_rider.vertical.axis);
-    assert!(!run.gondola_cue(), "no dismount or chapter clear");
     for _ in 0..30 {
         tick(&mut run);
     }
     assert_eq!(run.gondola_phase(), GondolaPhase::FarDock);
     assert_eq!(run.actor.horizontal, docked_rider.horizontal);
+    assert!(run.gondola_cue());
+    assert_eq!(run.gondola_phase(), GondolaPhase::Disembarking);
+    assert!(!run.gondola_cue(), "cannot skip the walk");
+
+    tick(&mut run);
+    assert_eq!(run.actor.horizontal, docked_rider.horizontal);
+    assert!(run.actor.horizontal_speed > 0.0);
+    for _ in 0..120 {
+        tick(&mut run);
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::OnShore);
+    let shore = run.actor.horizontal.position();
+    assert!((939..=943).contains(&shore), "{shore}");
+    assert_eq!(run.actor.vertical.axis, docked_rider.vertical.axis);
+    assert_eq!(run.actor.horizontal_speed, 0.0);
+    let floor = run.gondola_floor_marker();
+    for _ in 0..30 {
+        tick(&mut run);
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::OnShore);
+
+    assert!(run.gondola_cue());
+    assert_eq!(run.gondola_phase(), GondolaPhase::SteppingBack);
+    assert!(!run.gondola_cue(), "cannot skip the farewell step");
+    for _ in 0..24 {
+        tick(&mut run);
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::Finished);
+    let end = run.actor.horizontal.position();
+    assert!((933..shore).contains(&end), "{end}");
+    assert_eq!(run.actor.horizontal_speed, 0.0);
+    assert_eq!(run.actor.vertical.axis, docked_rider.vertical.axis);
+    assert_eq!(run.gondola_floor_marker(), floor);
+    assert!(!run.gondola_cue());
 }
