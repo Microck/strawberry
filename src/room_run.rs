@@ -29,7 +29,7 @@ use crate::{
     resort_pursuit::{self, Contact as RooftopContact, RooftopPursuit},
     resort_roof::{RooftopEndingRun, RooftopIntro},
     ridge_gate::RidgeGate,
-    ridge_gondola::GondolaApproach,
+    ridge_gondola::GondolaScene,
     ridge_mover::RidgeMover,
     room_collision::{coord, BridgeSimulation, DashBlock, DreamRect, RoomCollision, SolidRect},
     room_lock::{self, KeyInventory, RoomKey, RoomLock},
@@ -475,7 +475,7 @@ pub struct RoomRun {
     resort_triggers: Vec<TriggerStrip>,
     clouds: Vec<Cloud>,
     ridge_gates: Vec<RidgeGate>,
-    gondola_approach: Option<GondolaApproach>,
+    gondola: Option<GondolaScene>,
     ridge_movers: Vec<RidgeMover>,
     boosters: Vec<GreenBooster>,
     boost_hold: Option<usize>,
@@ -679,12 +679,12 @@ impl RoomRun {
             None
         };
         collision.switch_solid = switch_gate.as_ref().map(SwitchGate::solid);
-        let gondola_approach = if map.name == "4-GoldenRidge" && name == "lvl_d-10" {
-            GondolaApproach::load(room, bounds.left)?
+        let gondola = if map.name == "4-GoldenRidge" && name == "lvl_d-10" {
+            GondolaScene::load(room, bounds.left)?
         } else {
             None
         };
-        collision.gondola_solid = gondola_approach.map(GondolaApproach::floor);
+        collision.gondola_solid = gondola.map(GondolaScene::floor);
         Ok(Self {
             name: name.to_owned(),
             bounds,
@@ -726,7 +726,7 @@ impl RoomRun {
             resort_triggers: Vec::new(),
             clouds,
             ridge_gates,
-            gondola_approach,
+            gondola,
             ridge_movers,
             boosters: GreenBooster::load(room)?,
             boost_hold: None,
@@ -799,8 +799,8 @@ impl RoomRun {
     }
 
     pub fn gondola_phase(&self) -> GondolaPhase {
-        self.gondola_approach
-            .map_or_else(GondolaPhase::default, GondolaApproach::phase)
+        self.gondola
+            .map_or_else(GondolaPhase::default, GondolaScene::phase)
     }
 
     pub fn gondola_floor_marker(&self) -> Option<[i64; 4]> {
@@ -815,9 +815,36 @@ impl RoomRun {
         })
     }
 
-    fn step_gondola_approach(&mut self) -> Option<RoomTick> {
-        let scene = self.gondola_approach.as_mut()?;
+    /// Deliver the next pending Golden Ridge preview cue.
+    pub fn gondola_cue(&mut self) -> bool {
+        let origin = [self.bounds.left, self.bounds.top];
+        self.gondola
+            .as_mut()
+            .is_some_and(|scene| scene.cue(self.actor, origin, REFERENCE_DT))
+    }
+
+    fn step_gondola(&mut self) -> Option<RoomTick> {
+        let scene = self.gondola.as_mut()?;
         let mut actor = self.actor;
+        if scene.ride_locked() {
+            scene.advance_ride(
+                &mut actor,
+                [self.bounds.left, self.bounds.top],
+                REFERENCE_DT,
+            )?;
+            self.collision.gondola_solid = Some(scene.floor());
+            self.actor = actor;
+            return Some(RoomTick {
+                motion: LocomotionTick {
+                    before_move_grounded: true,
+                    jumped: false,
+                    blocked_x: false,
+                    blocked_y: false,
+                },
+                left_bounds: false,
+                side_exit: None,
+            });
+        }
         let blocks = |probe, x: i32, y: i32| {
             x.checked_sub(self.bounds.left)
                 .zip(y.checked_sub(self.bounds.top))
@@ -3552,8 +3579,8 @@ impl RoomRun {
             Recovery::Active => {
                 if self.gondola_phase() != GondolaPhase::Exploring {
                     let row = self
-                        .step_gondola_approach()
-                        .ok_or(TerrainError("invalid gondola approach motion"))?;
+                        .step_gondola()
+                        .ok_or(TerrainError("invalid gondola preview motion"))?;
                     return Ok((row, LifecycleEvent::Active));
                 }
                 if self.clutter_press.is_some() {
@@ -3653,7 +3680,7 @@ impl RoomRun {
                 let start_gondola = !handing_off
                     && !dash_frozen
                     && self
-                        .gondola_approach
+                        .gondola
                         .as_mut()
                         .is_some_and(|scene| scene.sample(self.actor));
                 let before_clouds = self.actor;
@@ -3808,7 +3835,7 @@ impl RoomRun {
                 .or_else(|| spike_death.map(|p| (SPIKE_RELOAD_TICKS, p.spawn)))
                 .or_else(|| fall_death.map(|p| (DEATH_RELOAD_TICKS, p.spawn)));
                 if let Some((ticks, spawn)) = death {
-                    if let Some(scene) = self.gondola_approach.as_mut() {
+                    if let Some(scene) = self.gondola.as_mut() {
                         scene.reset();
                     }
                     self.badeline_death = chaser_death;
@@ -3840,7 +3867,7 @@ impl RoomRun {
                 }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
                     if start_gondola {
-                        if let Some(scene) = self.gondola_approach.as_mut() {
+                        if let Some(scene) = self.gondola.as_mut() {
                             scene.start();
                             self.grip.current = None;
                             self.grip.crouched = false;

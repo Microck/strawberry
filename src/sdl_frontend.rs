@@ -1709,6 +1709,9 @@ pub fn play(
                 let suite_controls_before = room.resort_suite_locked();
                 let roof_controls_before = room.resort_rooftop_locked();
                 let gondola_before = room.gondola_phase();
+                if confirm {
+                    room.gondola_cue();
+                }
                 let ending_approach_before = room.resort_ending_approach_active();
                 let ending_fall_before = room.resort_ending_collapsing();
                 let ending_exit_before = room.resort_ending_exit_running();
@@ -1979,7 +1982,19 @@ pub fn play(
                         GondolaPhase::Exploring => title,
                         GondolaPhase::Approach => c"Strawberry debug | Gondola approach",
                         GondolaPhase::Waiting => {
-                            c"Strawberry debug | Gondola approach preview complete, R reset"
+                            c"Strawberry debug | Gondola parked, Enter to continue"
+                        }
+                        GondolaPhase::SteppingAside => c"Strawberry debug | Gondola stepping aside",
+                        GondolaPhase::Aside => {
+                            c"Strawberry debug | Gondola aside, Enter to continue"
+                        }
+                        GondolaPhase::Boarding => c"Strawberry debug | Gondola boarding",
+                        GondolaPhase::Departure => {
+                            c"Strawberry debug | Gondola ready, Enter to ride"
+                        }
+                        GondolaPhase::Riding => c"Strawberry debug | Gondola first ride",
+                        GondolaPhase::Center => {
+                            c"Strawberry debug | Gondola midpoint preview complete, R reset"
                         }
                     };
                     unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };

@@ -137,15 +137,26 @@ return the player to the starting platform after five updates to isolate the
 block's fall. The samples stop before block cleanup or player respawn;
 they do not verify the c-09 exit.
 
-## Golden Ridge gondola approach
+## Golden Ridge gondola
 
 The Linux preview loads the stationary gondola floor in the last room. The
 first scripted walk takes control beyond the station's approach threshold
-and stops on the car. It does not board or move the gondola, play the
-breathing sequence, or record a chapter clear.
+and stops on the car. Three Enter cues stand in for the unported dialogue
+and play the step aside, boarding, and first ride. The midpoint comes from
+the authored rail. The preview stops there without the breathing sequence,
+second leg, or a chapter clear.
 
 Six controlled original Linux 1.4.0.0 and Rust cases matched rounded player
 position, movement speed within 0.001 pixels per second, and entry control
 lock for 625 updates. These include first entry on foot, a stationary miss,
 three stationary triggers, and an airborne trigger and landing. The
 comparison ends at the first stopped walk, not at a dialogue or ride result.
+
+With those cues aligned to a staged original Linux 1.4.0.0 replay, all 597
+step-aside, boarding, and first-ride updates matched the car's whole-pixel
+position and the player's position and velocity within 0.001. The 543-update
+ride includes the initial swing and settling at midspan. This checks motion
+after each cue, not original dialogue timing or the complete chapter.
+
+An ordinary blank-save Linux campaign reached the midpoint with four prior
+preview clears, as did two separate Golden Ridge chapter-entry replays.

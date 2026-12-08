@@ -5,8 +5,9 @@ Engineering repository for a native Rust reimplementation of **Celeste
 then a complete base-game campaign. No part of the commercial game is included.
 The Linux campaign preview has been played from a blank save through the
 Celestial Resort results and into Golden Ridge, reaching
-the last room (`d-10`) with four preview clears. The first scripted gondola
-walk is playable; the ride and chapter clear are not implemented yet.
+the last room (`d-10`) with four preview clears. The gondola reaches its
+midpoint with Enter cues in place of dialogue. The breathing sequence,
+second leg, and chapter clear are not implemented yet.
 Play Golden Ridge on its own with
 `play-ridge-preview <content-dir>`.
 The Ridge preview can play its main and heavy-wind themes and background
