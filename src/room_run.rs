@@ -5449,22 +5449,33 @@ impl RoomRun {
             } else {
                 Direction::Right
             };
-            let push_from_wall = self.ordinary_dash.is_some()
+            let jump_from_grab = self.ordinary_dash.is_some()
                 && grip_input.held
                 && jump.pressed
-                && input.direction == away
+                && input.direction != Direction::Neutral
                 && has_wall
                 && collision.tile_blocks_posture(lx.checked_add(side)?, ly, false)
                 && self.zip_lift.boost() == [0.0; 2];
-            if push_from_wall {
-                // A jump away is a wall jump even while still holding grab.
+            if jump_from_grab {
                 grip.current = None;
-                grip.forced_move = 0.16;
-                grip.forced_direction = away;
-                actor.horizontal_speed = -130.0 * side as f32;
+                if input.direction == away {
+                    // The away input uses a regular wall jump and keeps stamina.
+                    grip.forced_move = 0.16;
+                    grip.forced_direction = away;
+                    actor.horizontal_speed = -130.0 * side as f32;
+                } else {
+                    if !grounded {
+                        grip.stamina -= 27.5;
+                    }
+                    actor.horizontal_speed += 40.0 * side as f32;
+                }
                 actor.vertical.start_wall_jump();
                 tick.jumped = true;
+                let launch_speed = actor.horizontal_speed;
                 (tick.blocked_x, tick.blocked_y) = actor.integrate_velocity(dt, blocked)?;
+                if input.direction != away && tick.blocked_x && grip.wall_retention.is_none() {
+                    grip.wall_retention = Some((launch_speed, 0.06));
+                }
             } else if can_hop || !has_wall || !grip_input.held || jump.pressed {
                 grip.current = None;
                 if can_hop {

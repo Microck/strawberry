@@ -2033,6 +2033,53 @@ fn jumping_away_from_an_attached_wall_keeps_stamina_and_forces_the_takeoff_direc
 }
 
 #[test]
+fn jumping_toward_a_wall_from_a_grab_spends_stamina_only_once() {
+    use strawberry_parity::{movement::Direction, room_run::GripInput};
+
+    for (side, column, toward) in [(1, 12, Direction::Right), (-1, 11, Direction::Left)] {
+        let mut m = dash_refill_room();
+        let tile = format!("{}1\n", "0".repeat(column));
+        m.root.children[0].children[0].children.push(Node {
+            name: "solids",
+            attributes: vec![("innerText", Value::Text(tile.repeat(20).into()))],
+            children: vec![],
+        });
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-4 * side, 105)).unwrap();
+        run.enable_ordinary_dash();
+        let grab = GripInput {
+            held: true,
+            ..GripInput::default()
+        };
+        run.step_with_dash(
+            RoomInput {
+                direction: toward,
+                jump_held: false,
+            },
+            grab,
+            false,
+        )
+        .unwrap();
+        assert!(run.attached());
+        let stamina = run.stamina();
+        let jump = RoomInput {
+            direction: toward,
+            jump_held: true,
+        };
+        let row = run.step_with_dash(jump, grab, false).unwrap();
+        assert!(row.motion.jumped && row.motion.blocked_x && !run.attached());
+        assert_eq!(run.actor.horizontal.position(), -4 * side);
+        assert_eq!(run.actor.vertical.axis.position(), 103);
+        assert_eq!(run.actor.vertical.speed, -105.0);
+        assert_eq!(run.stamina(), stamina - 27.5);
+
+        run.step_with_dash(jump, GripInput::default(), false)
+            .unwrap();
+        assert_eq!(run.stamina(), stamina - 27.5);
+        assert_eq!(run.actor.vertical.speed, -105.0);
+    }
+}
+
+#[test]
 fn toward_wall_grab_jump_keeps_takeoff_speed_around_a_cleared_corner() {
     use strawberry_parity::room_run::GripInput;
 
