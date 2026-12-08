@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use strawberry_parity::room_run::{ClutterColor, LobbyPhase, PhoneKind};
+use strawberry_parity::room_run::{BreathView, ClutterColor, LobbyPhase, PhoneKind};
 use strawberry_parity::{
     atlas::{Atlas, Sprite, Texture},
     climb::ClimbMotion,
@@ -807,6 +807,37 @@ impl Renderer {
     fn fill(&self, x: i32, y: i32, w: i32, h: i32) -> Result<(), String> {
         let rect = Rect { x, y, w, h };
         check(unsafe { SDL_RenderFillRect(self.0.as_ptr(), &rect) })
+    }
+
+    fn draw_gondola_breath(&self, view: BreathView) -> Result<(), String> {
+        let middle = WIDTH / 2;
+        let y = |offset: f32| HEIGHT / 2 - 7 + (offset * 0.145).round() as i32;
+        let top = y(view.target_center - view.target_half_height).clamp(17, 148);
+        let bottom = y(view.target_center + view.target_half_height).clamp(top, 148);
+        let feather = y(view.feather).clamp(20, 145);
+
+        self.color((19, 27, 45))?;
+        self.fill(middle - 39, 12, 78, 156)?;
+        self.color((45, 59, 81))?;
+        self.fill(middle - 25, 16, 50, 133)?;
+        self.fill(middle - 33, 155, 66, 5)?;
+        self.color((57, 118, 122))?;
+        self.fill(middle - 25, top, 50, bottom - top + 1)?;
+        self.color((118, 209, 195))?;
+        self.fill(middle - 25, top, 50, 1)?;
+        self.fill(middle - 25, bottom, 50, 1)?;
+        let progress = (66.0 * view.progress).round() as i32;
+        if progress > 0 {
+            self.fill(middle - 33, 155, progress, 5)?;
+        }
+
+        // Own geometric marker for the preview; no art or text assets required.
+        self.color((245, 215, 136))?;
+        self.fill(middle - 8, feather - 3, 14, 2)?;
+        self.fill(middle - 5, feather - 1, 13, 2)?;
+        self.fill(middle - 1, feather + 1, 8, 2)?;
+        self.color((255, 246, 211))?;
+        self.fill(middle - 7, feather - 1, 10, 1)
     }
 
     fn draw_resort_rain(&self, age: u16) -> Result<(), String> {
@@ -1994,7 +2025,13 @@ pub fn play(
                         }
                         GondolaPhase::Riding => c"Strawberry debug | Gondola first ride",
                         GondolaPhase::Center => {
-                            c"Strawberry debug | Gondola midpoint preview complete, R reset"
+                            c"Strawberry debug | Gondola midpoint, Enter to breathe"
+                        }
+                        GondolaPhase::Breathing => {
+                            c"Strawberry debug | Hold Space to rise, release to fall"
+                        }
+                        GondolaPhase::BreathComplete => {
+                            c"Strawberry debug | Breathing trial complete, R reset"
                         }
                     };
                     unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
@@ -2401,6 +2438,9 @@ pub fn play(
                 }
                 if let Some(age) = city_results_age {
                     renderer.draw_city_spotlight(&room, age)?;
+                }
+                if let Some(view) = room.gondola_breath_view() {
+                    renderer.draw_gondola_breath(view)?;
                 }
                 if let Some(age) = room.resort_exit_wipe_age() {
                     renderer.draw_spotlight_at(

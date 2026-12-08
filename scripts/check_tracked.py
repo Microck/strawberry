@@ -37,7 +37,7 @@ ALLOWED = {
     "src/resort_roof.rs",
     "src/resort_pursuit.rs",
     "src/cloud.rs", "src/booster.rs", "src/ridge_gate.rs", "src/ridge_mover.rs",
-    "src/ridge_gondola.rs",
+    "src/ridge_gondola.rs", "src/ridge_breath.rs",
     "docs/cloud-motion.md",
     "src/travel_platform.rs",
     "docs/travel-platform.md",

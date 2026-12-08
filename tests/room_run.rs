@@ -4364,14 +4364,44 @@ fn golden_ridge_first_gondola_ride_carries_to_the_map_midpoint_and_waits() {
         old_rider.horizontal.remainder()
     );
     assert_eq!(run.actor.vertical.axis.position(), 100);
-    assert!(
-        !run.gondola_cue(),
-        "no second leg or chapter clear in this preview"
-    );
     let parked = run.actor;
     for _ in 0..25 {
         tick(&mut run);
     }
+    assert_eq!(run.gondola_phase(), GondolaPhase::Center);
+    assert_eq!(run.actor.horizontal, parked.horizontal);
+    assert_eq!(run.actor.vertical.axis, parked.vertical.axis);
+
+    assert!(run.gondola_breath_view().is_none());
+    assert!(run.gondola_cue());
+    assert_eq!(run.gondola_phase(), GondolaPhase::Breathing);
+    assert!(!run.gondola_cue(), "no shortcut through the trial");
+    let initial = run.gondola_breath_view().unwrap();
+    tick(&mut run);
+    let first = run.gondola_breath_view().unwrap();
+    assert!(first.feather < initial.feather);
+    let mut previous = initial;
+    for _ in 0..6_000 {
+        let view = run.gondola_breath_view().unwrap();
+        let held = view.feather + (view.feather - previous.feather) * 13.0 > view.target_center;
+        let (_, ev) = run
+            .step_with_dash_lifecycle(
+                &m,
+                RoomInput::from_code(if held { b'5' } else { b'0' }).unwrap(),
+                GripInput::default(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(ev, LifecycleEvent::Active);
+        previous = view;
+        if run.gondola_phase() == GondolaPhase::BreathComplete {
+            break;
+        }
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::BreathComplete);
+    assert_eq!(run.gondola_breath_view().unwrap().progress, 1.0);
+    assert!(!run.gondola_cue(), "no second leg or chapter clear");
+    assert_eq!(run.gondola_floor_marker(), Some([432, 100, 496, 108]));
     assert_eq!(run.actor.horizontal, parked.horizontal);
     assert_eq!(run.actor.vertical.axis, parked.vertical.axis);
 }

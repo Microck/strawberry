@@ -1,9 +1,10 @@
-//! Golden Ridge's first gondola ride, with explicit cues for unported dialogue.
+//! Golden Ridge's gondola preview, with explicit cues for unported dialogue.
 
 use crate::{
     locomotion::NormalLocomotion,
     map::{Node, Value},
     movement::PixelAxis,
+    ridge_breath::{BreathTrial, BreathView},
     room_collision::{coord, SolidRect},
     terrain::TerrainError,
 };
@@ -21,6 +22,8 @@ pub enum GondolaPhase {
     Departure,
     Riding,
     Center,
+    Breathing,
+    BreathComplete,
 }
 
 #[derive(Clone, Copy)]
@@ -35,6 +38,7 @@ enum Beat {
     Departure,
     Riding(Ride),
     Center(Ride),
+    Breathing(Ride, BreathTrial),
 }
 
 #[derive(Clone, Copy)]
@@ -99,7 +103,7 @@ impl GondolaScene {
 
     pub(crate) fn floor(self) -> SolidRect {
         match self.beat {
-            Beat::Riding(ride) | Beat::Center(ride) => ride.floor(),
+            Beat::Riding(ride) | Beat::Center(ride) | Beat::Breathing(ride, _) => ride.floor(),
             _ => self.floor,
         }
     }
@@ -115,6 +119,8 @@ impl GondolaScene {
             Beat::Departure => GondolaPhase::Departure,
             Beat::Riding(_) => GondolaPhase::Riding,
             Beat::Center(_) => GondolaPhase::Center,
+            Beat::Breathing(_, trial) if trial.complete() => GondolaPhase::BreathComplete,
+            Beat::Breathing(_, _) => GondolaPhase::Breathing,
         }
     }
 
@@ -144,19 +150,31 @@ impl GondolaScene {
             Beat::Parked => Beat::SteppingAside { braking: false },
             Beat::Aside => Beat::Boarding,
             Beat::Departure => Beat::Riding(Ride::new(path, actor, origin, dt)),
+            Beat::Center(ride) => Beat::Breathing(ride, BreathTrial::new()),
             _ => return false,
         };
         true
     }
 
     pub(crate) fn ride_locked(self) -> bool {
-        matches!(self.beat, Beat::Riding(_) | Beat::Center(_))
+        matches!(
+            self.beat,
+            Beat::Riding(_) | Beat::Center(_) | Beat::Breathing(_, _)
+        )
+    }
+
+    pub(crate) fn breath_view(self) -> Option<BreathView> {
+        match self.beat {
+            Beat::Breathing(_, trial) => Some(trial.view()),
+            _ => None,
+        }
     }
 
     pub(crate) fn advance_ride(
         &mut self,
         actor: &mut NormalLocomotion,
         origin: [i32; 2],
+        jump_held: bool,
         dt: f32,
     ) -> Option<()> {
         if let Beat::Riding(mut ride) = self.beat {
@@ -166,6 +184,8 @@ impl GondolaScene {
             } else {
                 Beat::Riding(ride)
             };
+        } else if let Beat::Breathing(_, trial) = &mut self.beat {
+            trial.step(jump_held, dt);
         }
         Some(())
     }

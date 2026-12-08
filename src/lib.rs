@@ -293,6 +293,7 @@ mod resort_clutter;
 mod resort_lobby;
 mod resort_pursuit;
 mod resort_roof;
+mod ridge_breath;
 mod ridge_gate;
 mod ridge_gondola;
 mod ridge_mover;
