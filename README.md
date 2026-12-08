@@ -3,10 +3,10 @@
 Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
-Two Linux campaign replays from a blank save reached the Celestial Resort
-results, saved four preview clears, and entered Golden Ridge. A separate
-Golden Ridge replay reaches `b-08` from chapter entry
-(`play-ridge-preview <content-dir>`).
+The Linux campaign preview has been played from a blank save through the
+Celestial Resort results and into Golden Ridge room `b-08`, with four preview
+clears recorded. Play Golden Ridge on its own with
+`play-ridge-preview <content-dir>`.
 The Ridge preview can play its main theme with
 `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing `Content`).
 Room-specific layers, wind music, and the ending are not verified.
