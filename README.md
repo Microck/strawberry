@@ -6,7 +6,7 @@ then a complete base-game campaign. No part of the commercial game is included.
 The Linux campaign preview includes Prologue, Forsaken City, Old Site, and
 Celestial Resort. A chapter-start Resort replay recorded a preview clear;
 the blank-save run has reached its refill corridor. A separate Golden Ridge
-replay reaches `b-08b` from chapter entry (`play-ridge-preview <content-dir>`).
+replay reaches `b-08` from chapter entry (`play-ridge-preview <content-dir>`).
 Full original-game parity remains unverified.
 
 ## Port progress
