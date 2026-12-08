@@ -2157,6 +2157,87 @@ fn fresh_airborne_jump_exits_a_horizontal_dash_at_a_tile_wall() {
 }
 
 #[test]
+fn climb_fall_block_requires_grab_and_carries_side_riders() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::PixelAxis,
+        room_run::{GripInput, LifecycleEvent},
+    };
+
+    for (enabled, side, grab, release, delay) in [
+        (true, 1, true, false, 39),
+        (true, -1, true, false, 39),
+        (true, 1, true, true, 15),
+        (true, 1, false, false, 0),
+        (false, 1, true, false, 0),
+    ] {
+        let mut m = dash_refill_room();
+        let level = &mut m.root.children[0].children[0];
+        level.children[0].children = vec![Node {
+            name: "fallingBlock",
+            attributes: vec![
+                ("x", Value::Byte(48)),
+                ("y", Value::Byte(40)),
+                ("width", Value::Byte(32)),
+                ("height", Value::Byte(16)),
+                ("climbFall", Value::Bool(enabled)),
+            ],
+            children: vec![],
+        }];
+        level.children.push(Node {
+            name: "solids",
+            attributes: vec![(
+                "innerText",
+                Value::Text(format!("{}{}", "\n".repeat(14), "1".repeat(48)).into()),
+            )],
+            children: vec![],
+        });
+
+        let start_x = if side == 1 { -52 } else { -12 };
+        let draw = |run: &RoomRun| run.falling_rectangles().next().unwrap();
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(start_x, 58)).unwrap();
+        run.enable_ordinary_dash();
+        run.enable_falling_blocks(&m).unwrap();
+        let mut first_shift = None;
+        for tick in 0..45 {
+            if release && tick == 5 {
+                run.actor.horizontal = PixelAxis::new(-84);
+                run.actor.horizontal_speed = 0.0;
+                run.actor.vertical.axis = PixelAxis::new(108);
+                run.actor.vertical.speed = 0.0;
+            }
+            let grip = GripInput {
+                held: grab && (!release || tick < 5),
+                motion: ClimbMotion::Hold,
+            };
+            let code = if release && tick >= 5 {
+                b'0'
+            } else if side == 1 {
+                b'2'
+            } else {
+                b'4'
+            };
+            let (_, event) = run
+                .step_with_dash_lifecycle(&m, RoomInput::from_code(code).unwrap(), grip, false)
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+            let (body, warning) = draw(&run);
+            if tick == 0 {
+                assert_eq!(warning, enabled && grab);
+            }
+            if body[1] > 48 {
+                first_shift.get_or_insert(tick);
+                if grab && !release {
+                    assert!(run.attached());
+                    assert_eq!(i64::from(run.actor.vertical.axis.position()), body[1] + 10);
+                }
+            }
+        }
+        assert_eq!(first_shift, (delay != 0).then_some(delay));
+    }
+}
+
+#[test]
 fn falling_block_carries_a_top_rider_and_stops_on_tile_floor() {
     use strawberry_parity::room_run::{GripInput, LifecycleEvent};
 

@@ -120,3 +120,19 @@ the gate in the original and Rust; the miss kept it stationary. Both tests
 moved the player back to the authored safe platform after the first update
 to isolate the full movement from falls. This verifies the c-09 mechanism,
 not the room exit, a chapter clear, or general touch-switch parity.
+
+## Golden Ridge c-09 climb-triggered falling block
+
+A falling block marked `climbFall` can start its warning when the player
+grabs either side. Mere side contact does not start it. Contact can keep an
+already-triggered warning active briefly after release, and an attached
+climber descends with the block. The ordinary top-triggered test still
+checks the existing warning, carry, and landing behavior.
+
+Six controlled Linux 1.4.0.0 cases matched the Rust player's rounded position,
+climb state, and the block's rounded position for 343 total updates. They
+include holding the left side, short grabs on each side, a lower grab,
+releasing without moving away, and a no-grab control. Three short-grab probes
+return the player to the starting platform after five updates to isolate the
+block's fall. The samples stop before block cleanup or player respawn;
+they do not verify the c-09 exit.

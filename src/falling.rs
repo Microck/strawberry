@@ -1,7 +1,7 @@
-//! Ordinary top-triggered falling blocks and their vertical collision clock.
+//! Falling block contacts and their vertical collision clock.
 
 use crate::{
-    map::Node,
+    map::{Node, Value},
     movement::PixelAxis,
     room_collision::{coord, SolidRect},
     terrain::{RoomTerrain, TerrainError},
@@ -25,6 +25,7 @@ pub(crate) struct FallingBlock {
     x: [i32; 2],
     y: PixelAxis,
     height: i32,
+    climb_fall: bool,
     speed: f32,
     phase: Phase,
 }
@@ -52,6 +53,10 @@ impl FallingBlock {
                     x: [left, right],
                     y: PixelAxis::new(top),
                     height,
+                    climb_fall: n
+                        .attributes
+                        .iter()
+                        .any(|(key, value)| *key == "climbFall" && *value == Value::Bool(true)),
                     speed: 0.0,
                     phase: Phase::Ready,
                 })
@@ -72,6 +77,10 @@ impl FallingBlock {
         })
     }
 
+    pub(crate) fn climb_fall(self) -> bool {
+        self.climb_fall
+    }
+
     pub(crate) fn warning(self) -> bool {
         matches!(self.phase, Phase::Warning(_))
     }
@@ -80,15 +89,16 @@ impl FallingBlock {
     /// integer displacement, independent of the block's subpixel accumulator.
     pub(crate) fn advance(
         &mut self,
-        ridden: bool,
+        start_warning: bool,
+        keep_warning: bool,
         terrain: &RoomTerrain,
         room_bottom: i32,
         dt: f32,
     ) -> Option<i32> {
         self.phase = match self.phase {
-            Phase::Ready if ridden => Phase::Warning(0),
+            Phase::Ready if start_warning => Phase::Warning(0),
             Phase::Warning(age)
-                if age + 1 >= MAX_WARNING || (age + 1 >= MIN_WARNING && !ridden) =>
+                if age + 1 >= MAX_WARNING || (age + 1 >= MIN_WARNING && !keep_warning) =>
             {
                 Phase::Falling
             }
