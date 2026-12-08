@@ -9,6 +9,9 @@ the blank-save run has reached its refill corridor. A separate Golden Ridge
 replay reaches `b-08` from chapter entry (`play-ridge-preview <content-dir>`).
 Full original-game parity remains unverified.
 
+SDL previews default to hold-to-grab. Add `--grab-mode toggle` to latch
+grab on press, or `--grab-mode invert` to grab while Shift is released.
+
 ## Port progress
 
 ![Strawberry function treemap. Tile area is source lines. Green: reference-tested. Blue: in progress. Gray: not assessed.](docs/port-progress.svg)

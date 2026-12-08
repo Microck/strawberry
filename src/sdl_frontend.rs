@@ -1166,6 +1166,58 @@ impl Renderer {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum GrabMode {
+    #[default]
+    Hold,
+    Invert,
+    Toggle,
+}
+
+impl GrabMode {
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "hold" => Some(Self::Hold),
+            "invert" => Some(Self::Invert),
+            "toggle" => Some(Self::Toggle),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct GrabControl {
+    mode: GrabMode,
+    last_keys: [bool; 2],
+    latched: bool,
+}
+
+impl GrabControl {
+    fn active(&self, keys: [bool; 2]) -> bool {
+        let held = keys[0] || keys[1];
+        match self.mode {
+            GrabMode::Hold => held,
+            GrabMode::Invert => !held,
+            GrabMode::Toggle => self.latched,
+        }
+    }
+
+    fn finish_tick(&mut self, keys: [bool; 2]) {
+        // The player sees the old latch this tick. Either binding can register
+        // a press, but two presses in the same tick flip the latch only once.
+        if self.mode == GrabMode::Toggle
+            && ((keys[0] && !self.last_keys[0]) || (keys[1] && !self.last_keys[1]))
+        {
+            self.latched = !self.latched;
+        }
+        self.last_keys = keys;
+    }
+
+    fn reset(&mut self) {
+        self.latched = false;
+    }
+}
+
 #[derive(Default)]
 struct Keys {
     left: bool,
@@ -1210,9 +1262,9 @@ impl Keys {
             jump_held: self.jump,
         }
     }
-    fn grip(&self) -> GripInput {
+    fn grip(&self, held: bool) -> GripInput {
         GripInput {
-            held: self.left_shift || self.right_shift,
+            held,
             motion: match (self.up, self.down) {
                 (true, false) => ClimbMotion::Up,
                 (false, true) => ClimbMotion::Down,
@@ -1327,6 +1379,7 @@ pub(super) struct PreviewExit {
 
 pub(super) struct PlayConfig<'a> {
     pub(super) campaign: bool,
+    pub(super) grab_mode: GrabMode,
     pub(super) atlas_dir: Option<&'a Path>,
     pub(super) graphics_dir: Option<&'a Path>,
     pub(super) story_content: Option<SceneContent<'a>>,
@@ -1341,6 +1394,7 @@ pub fn play(
 ) -> Result<PreviewExit, String> {
     let PlayConfig {
         campaign,
+        grab_mode,
         atlas_dir,
         graphics_dir,
         story_content,
@@ -1441,6 +1495,10 @@ pub fn play(
     let mut animation = Animation::default();
     let mut terrain = picture(&room)?;
     let mut keys = Keys::default();
+    let mut grab = GrabControl {
+        mode: grab_mode,
+        ..GrabControl::default()
+    };
     let mut ended = false;
     let mut exit = PreviewExit::default();
     let mut player_visible = true;
@@ -1506,6 +1564,7 @@ pub fn play(
                         SCAN_RIGHT_SHIFT => keys.right_shift = held,
                         SCAN_R if held && bytes[13] == 0 => {
                             room = load()?;
+                            grab.reset();
                             terrain = picture(&room)?;
                             animation = Animation::default();
                             ended = false;
@@ -1550,6 +1609,8 @@ pub fn play(
             let dash_edge = std::mem::take(&mut keys.dash_edge);
             let crouch_dash_edge = std::mem::take(&mut keys.crouch_dash_edge);
             let input = keys.input();
+            let raw_grab = [keys.left_shift, keys.right_shift];
+            let grip = keys.grip(grab.active(raw_grab));
             if !ended && dash_active {
                 let landed = room
                     .step_bridge_tutorial_dash()
@@ -1656,7 +1717,7 @@ pub fn play(
                     room.step_with_dash_buttons_lifecycle(
                         map,
                         input,
-                        keys.grip(),
+                        grip,
                         DashButtons {
                             ordinary: DashInput {
                                 pressed: dash_edge,
@@ -1671,11 +1732,11 @@ pub fn play(
                     .map_err(|e| e.to_string())?
                 } else if room.has_fall_lifecycle() {
                     let (row, phase, dt) = if scene.is_some() {
-                        room.step_prologue_bridge(map, input, keys.grip())
+                        room.step_prologue_bridge(map, input, grip)
                             .map_err(|e| e.to_string())?
                     } else {
                         let (row, phase) = room
-                            .step_playable_lifecycle(map, input, keys.grip())
+                            .step_playable_lifecycle(map, input, grip)
                             .map_err(|e| e.to_string())?;
                         (row, phase, REFERENCE_DT)
                     };
@@ -1687,13 +1748,13 @@ pub fn play(
                     (row, phase)
                 } else if let Some(scene) = &mut scene {
                     let row = room
-                        .step_with_story(input, keys.grip())
+                        .step_with_story(input, grip)
                         .ok_or("invalid story room motion")?;
                     scene.advance(&mut room, confirm)?;
                     (row, LifecycleEvent::Active)
                 } else {
                     (
-                        room.step_with_grip(input, keys.grip())
+                        room.step_with_grip(input, grip)
                             .ok_or("invalid room motion")?,
                         LifecycleEvent::Active,
                     )
@@ -1732,6 +1793,7 @@ pub fn play(
                         SDL_SetWindowTitle(window.0.as_ptr(), death.as_ptr());
                     },
                     LifecycleEvent::Spawned => {
+                        grab.reset();
                         animation = Animation::default();
                         unsafe {
                             SDL_SetWindowTitle(
@@ -2312,6 +2374,7 @@ pub fn play(
                     )?;
                 }
             }
+            grab.finish_tick(raw_grab);
             unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
             let audio_error = audio.as_mut().and_then(|audio| {
                 audio
@@ -2398,6 +2461,70 @@ mod tests {
         assert!(std::mem::take(&mut keys.confirm_edge));
         keys.set_confirm(true, true);
         assert!(!keys.confirm_edge);
+    }
+
+    #[test]
+    fn grab_modes_use_raw_levels_or_the_preceding_ticks_toggle() {
+        let keys = [
+            true, true, true, false, false, true, false, true, true, false,
+        ];
+        for (mode, expected) in [
+            (
+                GrabMode::Hold,
+                [
+                    true, true, true, false, false, true, false, true, true, false,
+                ],
+            ),
+            (
+                GrabMode::Invert,
+                [
+                    false, false, false, true, true, false, true, false, false, true,
+                ],
+            ),
+            (
+                GrabMode::Toggle,
+                [
+                    false, true, true, true, true, true, false, false, true, true,
+                ],
+            ),
+        ] {
+            let mut grab = GrabControl {
+                mode,
+                ..GrabControl::default()
+            };
+            for (down, active) in keys.into_iter().zip(expected) {
+                let input = [down, false];
+                assert_eq!(grab.active(input), active);
+                grab.finish_tick(input);
+            }
+        }
+    }
+
+    #[test]
+    fn either_grab_binding_can_flip_once_and_respawn_only_clears_the_latch() {
+        let mut grab = GrabControl {
+            mode: GrabMode::Toggle,
+            ..GrabControl::default()
+        };
+        grab.finish_tick([true, true]);
+        assert!(grab.active([true, false]));
+        grab.finish_tick([true, false]);
+        assert!(grab.active([true, true]));
+        grab.finish_tick([true, true]);
+        assert!(!grab.active([true, true]));
+        grab.finish_tick([false, false]);
+        grab.finish_tick([false, true]);
+        assert!(grab.active([false, true]));
+
+        grab.reset();
+        grab.finish_tick([false, true]);
+        assert!(
+            !grab.active([false, true]),
+            "still-held key is not another edge"
+        );
+        grab.finish_tick([false, false]);
+        grab.finish_tick([true, false]);
+        assert!(grab.active([true, false]));
     }
 
     #[test]

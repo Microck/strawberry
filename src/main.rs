@@ -309,10 +309,24 @@ mod campaign;
 mod sdl_frontend;
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
-const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>] [--story-content <content-dir> | --ordinary-dash [--city-content <content-dir>] [--dormant-dream-blocks | --dream-dash]]";
+const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>] [--story-content <content-dir> | --ordinary-dash [--city-content <content-dir>] [--dormant-dream-blocks | --dream-dash]] [--grab-mode <hold|invert|toggle>]";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+const GRAB_MODE_USAGE: &str = "[--grab-mode <hold|invert|toggle>]";
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+const CAMPAIGN_USAGE: &str =
+    "play-campaign-preview <content-dir> <save.strawberry> [--chapter-select]";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn read_grab_mode(
+    args: &mut impl Iterator<Item = std::ffi::OsString>,
+) -> Option<sdl_frontend::GrabMode> {
+    sdl_frontend::GrabMode::parse(args.next()?.to_str()?)
+}
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 struct PreviewOptions<'a> {
+    grab_mode: sdl_frontend::GrabMode,
     story: Option<&'a Path>,
     city_story: Option<&'a Path>,
     old_site_story: Option<&'a Path>,
@@ -347,6 +361,7 @@ fn play_room(
         (None, None, None, None, false);
     let mut dormant_dreams = false;
     let mut dream_dash = false;
+    let mut grab_mode = None;
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--atlas-dir") if atlas.is_none() && graphics.is_none() => {
@@ -366,6 +381,9 @@ fn play_room(
                 dormant_dreams = true
             }
             Some("--dream-dash") if !dormant_dreams && !dream_dash => dream_dash = true,
+            Some("--grab-mode") if grab_mode.is_none() => {
+                grab_mode = Some(read_grab_mode(&mut args).ok_or_else(usage)?)
+            }
             _ => return Err(usage()),
         }
     }
@@ -397,6 +415,7 @@ fn play_room(
         atlas.as_deref().map(Path::new),
         graphics.as_deref().map(Path::new),
         PreviewOptions {
+            grab_mode: grab_mode.unwrap_or_default(),
             story: story.as_deref().map(Path::new),
             city_story: city_story.as_deref().map(Path::new),
             old_site_story: None,
@@ -460,13 +479,22 @@ fn play_chapter_preview(
     chapter: PreviewChapter,
 ) -> Result<ExitCode, String> {
     let mut args = args;
-    let (Some(content), None) = (args.next(), args.next()) else {
-        return Err(format!(
-            "usage: strawberry-parity {} <content-dir>",
+    let usage = || {
+        format!(
+            "usage: strawberry-parity {} <content-dir> {GRAB_MODE_USAGE}",
             chapter.command()
-        ));
+        )
     };
-    play_chapter(Path::new(&content), chapter, false).map(|_| ExitCode::SUCCESS)
+    let content = args.next().ok_or_else(usage)?;
+    let grab_mode = match args.next() {
+        None => sdl_frontend::GrabMode::default(),
+        Some(flag) if flag == "--grab-mode" => read_grab_mode(&mut args).ok_or_else(usage)?,
+        _ => return Err(usage()),
+    };
+    if args.next().is_some() {
+        return Err(usage());
+    }
+    play_chapter(Path::new(&content), chapter, false, grab_mode).map(|_| ExitCode::SUCCESS)
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -474,6 +502,7 @@ fn play_chapter(
     content: &Path,
     chapter: PreviewChapter,
     campaign: bool,
+    grab_mode: sdl_frontend::GrabMode,
 ) -> Result<sdl_frontend::PreviewExit, String> {
     use strawberry_parity::{
         locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
@@ -506,6 +535,7 @@ fn play_chapter(
         None,
         Some(&content.join("Graphics")),
         PreviewOptions {
+            grab_mode,
             story: prologue.then_some(content),
             city_story: matches!(chapter, PreviewChapter::ForsakenCity).then_some(content),
             old_site_story: matches!(chapter, PreviewChapter::OldSite).then_some(content),
@@ -524,14 +554,21 @@ fn play_chapter(
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn play_campaign(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode, String> {
     let mut args = args;
+    let usage = || format!("usage: strawberry-parity {CAMPAIGN_USAGE} {GRAB_MODE_USAGE}");
     let (Some(content), Some(save)) = (args.next(), args.next()) else {
-        return Err("usage: strawberry-parity play-campaign-preview <content-dir> <save.strawberry> [--chapter-select]".into());
+        return Err(usage());
     };
-    let choose = match (args.next(), args.next()) {
-        (None, None) => false,
-        (Some(flag), None) if flag == "--chapter-select" => true,
-        _ => return Err("usage: strawberry-parity play-campaign-preview <content-dir> <save.strawberry> [--chapter-select]".into()),
-    };
+    let (mut choose, mut grab_mode) = (false, None);
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--chapter-select") if !choose => choose = true,
+            Some("--grab-mode") if grab_mode.is_none() => {
+                grab_mode = Some(read_grab_mode(&mut args).ok_or_else(usage)?)
+            }
+            _ => return Err(usage()),
+        }
+    }
+    let grab_mode = grab_mode.unwrap_or_default();
     let (content, save) = (Path::new(&content), Path::new(&save));
     let mut progress = campaign::CampaignProgress::load(save)
         .map_err(|error| format!("read preview save: {error}"))?;
@@ -542,7 +579,7 @@ fn play_campaign(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitC
     };
     while let Some(index) = next {
         let chapter = PreviewChapter::ALL[usize::from(index)];
-        let result = play_chapter(content, chapter, true)?;
+        let result = play_chapter(content, chapter, true, grab_mode)?;
         let new_clear = result.completed && progress.record(index);
         if new_clear {
             progress
@@ -572,6 +609,7 @@ fn play_viewport(
         map,
         sdl_frontend::PlayConfig {
             campaign: options.campaign,
+            grab_mode: options.grab_mode,
             atlas_dir: atlas,
             graphics_dir: graphics,
             story_content: options
@@ -706,10 +744,10 @@ fn run() -> Result<ExitCode, String> {
             {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
-                println!("usage: strawberry-parity play-campaign-preview <content-dir> <save.strawberry> [--chapter-select]");
+                println!("usage: strawberry-parity {CAMPAIGN_USAGE} {GRAB_MODE_USAGE}");
                 for chapter in PreviewChapter::ALL {
                     println!(
-                        "usage: strawberry-parity {} <content-dir>",
+                        "usage: strawberry-parity {} <content-dir> {GRAB_MODE_USAGE}",
                         chapter.command()
                     );
                 }
