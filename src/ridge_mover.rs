@@ -92,6 +92,10 @@ impl RidgeMover {
         }
     }
 
+    pub(crate) fn home(self) -> SolidRect {
+        self.home
+    }
+
     pub(crate) fn solid(self) -> Option<SolidRect> {
         (!matches!(self.phase, Phase::Absent(_)))
             .then(|| self.at(self.offset.map(PixelAxis::position)))
