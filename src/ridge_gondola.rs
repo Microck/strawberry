@@ -24,6 +24,9 @@ pub enum GondolaPhase {
     Center,
     Breathing,
     BreathComplete,
+    RidingFar,
+    Docking,
+    FarDock,
 }
 
 #[derive(Clone, Copy)]
@@ -39,6 +42,9 @@ enum Beat {
     Riding(Ride),
     Center(Ride),
     Breathing(Ride, BreathTrial),
+    RidingFar(Ride, f32),
+    Docking(Ride, u8),
+    FarDock(Ride),
 }
 
 #[derive(Clone, Copy)]
@@ -103,7 +109,12 @@ impl GondolaScene {
 
     pub(crate) fn floor(self) -> SolidRect {
         match self.beat {
-            Beat::Riding(ride) | Beat::Center(ride) | Beat::Breathing(ride, _) => ride.floor(),
+            Beat::Riding(ride)
+            | Beat::Center(ride)
+            | Beat::Breathing(ride, _)
+            | Beat::RidingFar(ride, _)
+            | Beat::Docking(ride, _)
+            | Beat::FarDock(ride) => ride.floor(),
             _ => self.floor,
         }
     }
@@ -121,6 +132,9 @@ impl GondolaScene {
             Beat::Center(_) => GondolaPhase::Center,
             Beat::Breathing(_, trial) if trial.complete() => GondolaPhase::BreathComplete,
             Beat::Breathing(_, _) => GondolaPhase::Breathing,
+            Beat::RidingFar(_, _) => GondolaPhase::RidingFar,
+            Beat::Docking(_, _) => GondolaPhase::Docking,
+            Beat::FarDock(_) => GondolaPhase::FarDock,
         }
     }
 
@@ -151,6 +165,13 @@ impl GondolaScene {
             Beat::Aside => Beat::Boarding,
             Beat::Departure => Beat::Riding(Ride::new(path, actor, origin, dt)),
             Beat::Center(ride) => Beat::Breathing(ride, BreathTrial::new()),
+            Beat::Breathing(mut ride, trial) if trial.complete() => {
+                // The resumed seated pose sits three pixels left of the
+                // boarding pose. Retain the passenger's subpixel carry.
+                ride.rider_offset -= 3.0;
+                ride.swing = Swing::UPRIGHT;
+                Beat::RidingFar(ride, 0.5)
+            }
             _ => return false,
         };
         true
@@ -159,7 +180,12 @@ impl GondolaScene {
     pub(crate) fn ride_locked(self) -> bool {
         matches!(
             self.beat,
-            Beat::Riding(_) | Beat::Center(_) | Beat::Breathing(_, _)
+            Beat::Riding(_)
+                | Beat::Center(_)
+                | Beat::Breathing(_, _)
+                | Beat::RidingFar(_, _)
+                | Beat::Docking(_, _)
+                | Beat::FarDock(_)
         )
     }
 
@@ -177,16 +203,43 @@ impl GondolaScene {
         jump_held: bool,
         dt: f32,
     ) -> Option<()> {
-        if let Beat::Riding(mut ride) = self.beat {
-            let at_center = ride.advance(actor, origin, dt)?;
-            self.beat = if at_center {
-                Beat::Center(ride)
-            } else {
-                Beat::Riding(ride)
-            };
-        } else if let Beat::Breathing(_, trial) = &mut self.beat {
-            trial.step(jump_held, dt);
-        }
+        self.beat = match self.beat {
+            Beat::Riding(mut ride) => {
+                if ride.advance(actor, origin, dt)? {
+                    Beat::Center(ride)
+                } else {
+                    Beat::Riding(ride)
+                }
+            }
+            Beat::Breathing(ride, mut trial) => {
+                trial.step(jump_held, dt);
+                Beat::Breathing(ride, trial)
+            }
+            Beat::RidingFar(mut ride, mut amount) => {
+                ride.advance_far(actor, origin, &mut amount, dt)?;
+                if amount == 1.0 {
+                    ride.swing.velocity = 0.5;
+                    ride.swing.advance(dt);
+                    Beat::Docking(ride, 0)
+                } else {
+                    Beat::RidingFar(ride, amount)
+                }
+            }
+            Beat::Docking(mut ride, age) => {
+                // The far-dock scene resets the residual oscillation on the
+                // handoff to disembarking, which isn't playable yet.
+                if age == 33 {
+                    ride.swing = Swing::UPRIGHT;
+                    ride.place_rider(actor, origin)?;
+                    Beat::FarDock(ride)
+                } else {
+                    ride.place_rider(actor, origin)?;
+                    ride.swing.advance(dt);
+                    Beat::Docking(ride, age + 1)
+                }
+            }
+            unchanged => unchanged,
+        };
         Some(())
     }
 
@@ -292,6 +345,11 @@ struct Swing {
 }
 
 impl Swing {
+    const UPRIGHT: Self = Self {
+        angle: 0.0,
+        velocity: 0.0,
+    };
+
     fn advance(&mut self, dt: f32) {
         let outward = self.angle * self.velocity > 0.0;
         let outside = self.angle.abs() > 0.25;
@@ -365,6 +423,41 @@ impl Ride {
             self.car[i] =
                 self.path.start[i].checked_add((self.path.half_span[i] * along).floor() as i32)?;
         }
+        self.place_rider(actor, origin)?;
+        // The carried pose uses the angle from the previous swing update.
+        self.swing.advance(dt);
+        Some(self.distance == self.path.half_length)
+    }
+
+    fn advance_far(
+        &mut self,
+        actor: &mut NormalLocomotion,
+        origin: [i32; 2],
+        amount: &mut f32,
+        dt: f32,
+    ) -> Option<()> {
+        // Keep the f32 accumulator in the second half of the full rail.
+        // Resetting distance at the midpoint changes some pixel boundaries.
+        *amount = (*amount + (64.0 / (2.0 * self.path.half_length)) * dt).min(1.0);
+        for (i, room_origin) in origin.into_iter().enumerate() {
+            let from = room_origin.checked_add(self.path.start[i])? as f32;
+            let position = (from + 2.0 * self.path.half_span[i] * *amount).floor();
+            if !(-2_147_483_648.0..2_147_483_648.0).contains(&position) {
+                return None;
+            }
+            let local = (position as i32).checked_sub(room_origin)?;
+            if i == 0 {
+                local.checked_sub(32)?;
+                local.checked_add(32)?;
+            } else {
+                local.checked_add(8)?;
+            }
+            self.car[i] = local;
+        }
+        self.place_rider(actor, origin)
+    }
+
+    fn place_rider(&self, actor: &mut NormalLocomotion, origin: [i32; 2]) -> Option<()> {
         let (sin, cos) = self.swing.angle.sin_cos();
         // The rider rotates around the hanger, 52 px above the parked floor.
         let [x, y] = [
@@ -385,8 +478,6 @@ impl Ride {
         actor.vertical.axis = axis(y, self.carried_remainder[1])?;
         actor.horizontal_speed = 0.0;
         actor.vertical.speed = 0.0;
-        // The carried pose uses the angle from the previous swing update.
-        self.swing.advance(dt);
-        Some(self.distance == self.path.half_length)
+        Some(())
     }
 }

@@ -146,8 +146,9 @@ and play the step aside, boarding, and first ride. The midpoint comes from
 the authored rail. A fourth Enter cue at midspan starts the active breathing
 preview with a centered feather. Hold Space to rise, release to fall, and
 keep the feather in the moving band until the meter is full. The car and
-passenger stay parked during the trial, and Enter cannot skip it. The
-original tutorial, fade, second leg, and chapter clear are not implemented.
+passenger stay parked during the trial, and Enter cannot skip it. Afterward,
+another Enter cue resumes the ride to the far dock. The original tutorial,
+fade, disembark, and chapter clear are not implemented.
 
 Six controlled original Linux 1.4.0.0 and Rust cases matched rounded player
 position, movement speed within 0.001 pixels per second, and entry control
@@ -175,5 +176,16 @@ preview from its centered default.
 The ordinary blank-save Linux SDL campaign filled the meter, keeping the
 four prior preview clears. Two ordinary chapter-entry replays also filled
 it, one after holding the feather outside the band before correcting.
-None recorded a Golden Ridge clear. The preview uses a geometric display,
-not the original presentation, and does not resume the rail ride.
+None recorded a Golden Ridge clear. The trial uses a geometric display,
+not the original presentation.
+
+With the restart cue aligned, two separate staged original Linux 1.4.0.0
+replays each matched 573 consecutive second-leg and dock updates, including
+the dock swing and its upright handoff. The car's whole-pixel position and
+player speed were exact; player position differed by less than 0.001
+pixels. This checks the carried pose and stops before walking onto
+land, the ending dialogue, or results.
+
+The blank-save Linux campaign and two chapter-entry replays reached the
+resting far-dock pose. The campaign still recorded four preview clears. The
+ending dialogue, results, and Golden Ridge clear remain unverified in Rust.

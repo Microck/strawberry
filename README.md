@@ -7,9 +7,10 @@ The Linux campaign preview has been played from a blank save through the
 Celestial Resort results and into Golden Ridge, reaching
 the last room (`d-10`) with four preview clears. The gondola reaches its
 midpoint with Enter cues in place of dialogue. Press Enter there to try the
-active breathing trial: hold Space to rise and let go to fall. A blank-save
-replay filled the meter, with four prior preview clears. The original
-tutorial, second leg, and Golden Ridge clear are not implemented yet.
+active breathing trial: hold Space to rise and let go to fall. Once the meter
+fills, Enter resumes the ride. A blank-save replay reached the far dock with
+four prior preview clears. The original tutorial and the walk off the dock
+are not implemented yet, so Golden Ridge is not cleared.
 Play Golden Ridge on its own with
 `play-ridge-preview <content-dir>`.
 The Ridge preview can play its main and heavy-wind themes and background

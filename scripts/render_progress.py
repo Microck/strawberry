@@ -31,7 +31,7 @@ CHECKED = {
     "resort_clutter": ("debug-viewport", "step"),
     "resort_roof": ("debug-viewport", "cue drive"),
     "ridge_breath": ("room-replay", "step"),
-    "ridge_gondola": ("room-replay", "advance walk_to"),
+    "ridge_gondola": ("room-replay", "advance advance_far place_rider walk_to"),
     "room_collision": ("one-way-terrain", "from_room blocks_posture append_intact_bridge"),
     "room_run": ("room-replay", "step_with_grip side_exit side_neighbor enter_side_room step_with_lifecycle advance_lifecycle step_up_handoff step_down_handoff step_dream_flight step_dream_mirror advance_dream_paths nearest_spawn"),
     "spikes": ("ordinary-dash", "touches"),
