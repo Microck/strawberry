@@ -3546,7 +3546,7 @@ impl RoomRun {
                     && row.side_exit.is_none()
                     && !self.ridge_movers.is_empty()
                 {
-                    ridge_crushed |= self.advance_ridge_movers()?;
+                    ridge_crushed |= self.advance_ridge_movers(input.direction, grip.motion)?;
                     row.left_bounds = !self.in_bounds();
                     row.side_exit = self.side_exit();
                     self.ended = row.left_bounds || row.side_exit.is_some();
@@ -4021,7 +4021,11 @@ impl RoomRun {
             })
     }
 
-    fn advance_ridge_movers(&mut self) -> Result<bool, TerrainError> {
+    fn advance_ridge_movers(
+        &mut self,
+        horizontal: Direction,
+        vertical: ClimbMotion,
+    ) -> Result<bool, TerrainError> {
         const BAD: TerrainError = TerrainError("arrow block coordinate overflow");
         let crouched = self.grip.crouched;
         let height = self.collider_height();
@@ -4055,67 +4059,103 @@ impl RoomRun {
                         && player.top < r.bottom
                 });
             self.collision.ridge_mover_solids[i] = None;
-            mover
+            let steering = if mover.vertical() {
+                on_side.then_some(match horizontal {
+                    Direction::Left => -1,
+                    Direction::Neutral => 0,
+                    Direction::Right => 1,
+                })
+            } else {
+                on_top.then_some(match vertical {
+                    ClimbMotion::Up => -1,
+                    ClimbMotion::Hold => 0,
+                    ClimbMotion::Down => 1,
+                })
+            };
+            let corner = mover
                 .step(
                     on_top || on_side,
+                    steering,
                     REFERENCE_DT,
                     |r| self.collision.solid_overlaps(r),
                     player,
+                    |before, after| {
+                        let Some(start) = from else {
+                            return false;
+                        };
+                        let guard = if before.top != after.top {
+                            on_top && after.top < before.top
+                        } else {
+                            on_side
+                                && ((x < before.left && after.left < before.left)
+                                    || (x > before.left && after.left > before.left))
+                        };
+                        guard
+                            && self.collision.solid_overlaps(SolidRect {
+                                left: player.left + (after.left - start.left),
+                                top: player.top + (after.top - start.top),
+                                right: player.right + (after.left - start.left),
+                                bottom: player.bottom + (after.top - start.top),
+                            })
+                    },
                 )
                 .ok_or(BAD)?;
             let to = mover.solid();
-            if let (Some(a), Some(b)) = (from, to) {
+            let rider = on_top || on_side;
+            let (mut x, mut y) = (x, y);
+            for (a, b) in [from.zip(corner.or(to)), corner.zip(to)]
+                .into_iter()
+                .flatten()
+            {
                 let dx = b.left - a.left;
                 let dy = b.top - a.top;
-                if dx != 0 || dy != 0 {
-                    let overlaps = b.overlaps(player.left, player.top, player.right, player.bottom);
-                    let push = if on_top || on_side {
-                        (dx, dy)
-                    } else if !overlaps {
-                        (0, 0)
-                    } else if dx < 0 {
-                        (b.left - player.right, 0)
-                    } else if dx > 0 {
-                        (b.right - player.left, 0)
-                    } else if dy < 0 {
-                        (0, b.top - player.bottom)
-                    } else {
-                        (0, b.bottom - player.top)
-                    };
-                    let carried_x =
-                        carry_solid_rider(&mut self.actor.horizontal, x, push.0, |next| {
-                            self.collision.blocks_posture(
-                                CollisionProbe::Horizontal,
-                                next,
-                                y,
-                                crouched,
-                            )
-                        })
-                        .ok_or(BAD)?;
-                    let carried_y =
-                        carry_solid_rider(&mut self.actor.vertical.axis, y, push.1, |next| {
-                            let probe = if push.1 < 0 {
-                                CollisionProbe::Up
-                            } else {
-                                CollisionProbe::Down
-                            };
-                            self.collision
-                                .blocks_posture(probe, carried_x, next, crouched)
-                        })
-                        .ok_or(BAD)?;
-                    player.left += carried_x - x;
-                    player.right += carried_x - x;
-                    player.top += carried_y - y;
-                    player.bottom += carried_y - y;
-                    crushed |= b.overlaps(player.left, player.top, player.right, player.bottom);
-                    if on_top || on_side {
-                        self.zip_lift.renew(
-                            [a.left as f32, a.top as f32],
-                            [b.left as f32, b.top as f32],
-                            dy != 0,
-                        );
-                    }
+                if dx == 0 && dy == 0 {
+                    continue;
                 }
+                let overlaps = b.overlaps(player.left, player.top, player.right, player.bottom);
+                let [push_x, push_y] = if rider {
+                    [dx, dy]
+                } else if !overlaps {
+                    [0, 0]
+                } else if dx < 0 {
+                    [b.left - player.right, 0]
+                } else if dx > 0 {
+                    [b.right - player.left, 0]
+                } else if dy < 0 {
+                    [0, b.top - player.bottom]
+                } else {
+                    [0, b.bottom - player.top]
+                };
+                let carried_x = carry_solid_rider(&mut self.actor.horizontal, x, push_x, |next| {
+                    self.collision
+                        .blocks_posture(CollisionProbe::Horizontal, next, y, crouched)
+                })
+                .ok_or(BAD)?;
+                let carried_y =
+                    carry_solid_rider(&mut self.actor.vertical.axis, y, push_y, |next| {
+                        let probe = if push_y < 0 {
+                            CollisionProbe::Up
+                        } else {
+                            CollisionProbe::Down
+                        };
+                        self.collision
+                            .blocks_posture(probe, carried_x, next, crouched)
+                    })
+                    .ok_or(BAD)?;
+                player.left += carried_x - x;
+                player.right += carried_x - x;
+                player.top += carried_y - y;
+                player.bottom += carried_y - y;
+                x = carried_x;
+                y = carried_y;
+                crushed |= b.overlaps(player.left, player.top, player.right, player.bottom);
+            }
+            if let Some((a, b)) = from.zip(to).filter(|(a, b)| rider && a != b) {
+                self.zip_lift.renew(
+                    [a.left as f32, a.top as f32],
+                    [b.left as f32, b.top as f32],
+                    a.top != b.top,
+                );
             }
             self.collision.ridge_mover_solids[i] = to;
         }
