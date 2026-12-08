@@ -98,6 +98,7 @@ pub(super) enum Track {
     ResortIntro,
     RidgeMain,
     RidgeWind,
+    RidgeAmbience,
     ResortExplore,
     ResortOshiro,
     OldSiteBeginning,
@@ -116,6 +117,7 @@ impl Track {
             Self::City => c"event:/music/lvl1/main",
             Self::RidgeMain => c"event:/music/lvl4/main",
             Self::RidgeWind => c"event:/music/lvl4/heavy_winds",
+            Self::RidgeAmbience => c"event:/env/amb/04_main",
             Self::ResortIntro => c"event:/music/lvl3/intro",
             Self::ResortExplore => c"event:/music/lvl3/explore",
             Self::ResortOshiro => c"event:/music/lvl3/oshiro_theme",
@@ -181,6 +183,12 @@ impl<'a> RidgeMusic<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Voice {
+    Music,
+    Ambience,
+}
+
 pub(super) struct GameAudio {
     studio: NonNull<c_void>,
     update: unsafe extern "C" fn(Handle) -> c_int,
@@ -188,7 +196,8 @@ pub(super) struct GameAudio {
     descriptions: [Handle; Cue::EVENTS.len()],
     get_event: unsafe extern "C" fn(Handle, *const c_char, *mut Handle) -> c_int,
     stop: unsafe extern "C" fn(Handle, c_int) -> c_int,
-    playing: Option<(Track, NonNull<c_void>)>,
+    music: Option<(Track, NonNull<c_void>)>,
+    ambience: Option<(Track, NonNull<c_void>)>,
     create: unsafe extern "C" fn(Handle, *mut Handle) -> c_int,
     start: unsafe extern "C" fn(Handle) -> c_int,
     release_event: unsafe extern "C" fn(Handle) -> c_int,
@@ -297,7 +306,8 @@ impl GameAudio {
             descriptions: [ptr::null_mut(); Cue::EVENTS.len()],
             get_event,
             stop,
-            playing: None,
+            music: None,
+            ambience: None,
             create,
             start,
             release_event,
@@ -367,7 +377,19 @@ impl GameAudio {
     }
 
     pub(super) fn set_track(&mut self, track: Option<Track>) -> Result<(), String> {
-        if self.playing.map(|(current, _)| current) == track {
+        self.set_voice(Voice::Music, track)
+    }
+
+    pub(super) fn set_ridge_ambience(&mut self, enabled: bool) -> Result<(), String> {
+        self.set_voice(Voice::Ambience, enabled.then_some(Track::RidgeAmbience))
+    }
+
+    fn set_voice(&mut self, voice: Voice, track: Option<Track>) -> Result<(), String> {
+        let playing = match voice {
+            Voice::Music => &mut self.music,
+            Voice::Ambience => &mut self.ambience,
+        };
+        if playing.map(|(current, _)| current) == track {
             return Ok(());
         }
         let next = if let Some(track) = track {
@@ -380,18 +402,18 @@ impl GameAudio {
                         &mut description,
                     )
                 },
-                "look up local music",
+                "look up local track",
             )?;
             if description.is_null() {
-                return Err("missing local music description".to_owned());
+                return Err("missing local track description".to_owned());
             }
             let mut raw = ptr::null_mut();
             check(
                 unsafe { (self.create)(description, &mut raw) },
-                "create local music",
+                "create local track",
             )?;
-            let next = NonNull::new(raw).ok_or("missing local music instance")?;
-            if let Err(error) = check(unsafe { (self.start)(raw) }, "start local music") {
+            let next = NonNull::new(raw).ok_or("missing local track instance")?;
+            if let Err(error) = check(unsafe { (self.start)(raw) }, "start local track") {
                 unsafe {
                     (self.release_event)(raw);
                 }
@@ -401,15 +423,15 @@ impl GameAudio {
         } else {
             None
         };
-        let old = std::mem::replace(&mut self.playing, next);
+        let old = std::mem::replace(playing, next);
         if let Some((_, instance)) = old {
             let stopped = check(
                 unsafe { (self.stop)(instance.as_ptr(), 0) },
-                "stop previous music",
+                "stop previous track",
             );
             let released = check(
                 unsafe { (self.release_event)(instance.as_ptr()) },
-                "release previous music",
+                "release previous track",
             );
             stopped.and(released)
         } else {
