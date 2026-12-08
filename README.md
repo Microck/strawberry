@@ -4,10 +4,10 @@ Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
 The Linux campaign preview includes Prologue, Forsaken City, Old Site, and
-Celestial Resort. A continuous Resort replay reaches the results and records
-a clear in the preview save. That unlocks Golden Ridge’s opening rooms,
-also available with `play-ridge-preview <content-dir>`. Full original-game
-parity remains unverified.
+Celestial Resort. A chapter-start Resort replay recorded a preview clear;
+the blank-save run has reached its refill corridor. A separate Golden Ridge
+replay reaches `b-08b` from chapter entry (`play-ridge-preview <content-dir>`).
+Full original-game parity remains unverified.
 
 ## Port progress
 
