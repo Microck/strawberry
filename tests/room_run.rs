@@ -4663,3 +4663,115 @@ fn mirror_swap_blocks_launch_together_and_carry_the_rider_there_and_back() {
     assert_eq!(run.actor.horizontal.position(), 12);
     assert_eq!(run.actor.vertical.axis.position(), 72);
 }
+
+fn mirror_phone_fixture() -> Map<'static> {
+    let mut m = map();
+    m.name = "5-MirrorTemple";
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[0].1 = Value::Text("lvl_a-00c".into());
+    level.children.push(Node {
+        name: "triggers",
+        attributes: vec![],
+        children: vec![Node {
+            name: "interactTrigger",
+            attributes: vec![
+                ("event", Value::Text("ch5_theo_phone".into())),
+                ("x", Value::Int(4)),
+                ("y", Value::Int(4)),
+                ("width", Value::Int(24)),
+                ("height", Value::Int(12)),
+            ],
+            children: vec![],
+        }],
+    });
+    m
+}
+
+#[test]
+fn mirror_phone_locks_moves_then_releases_without_changing_collider() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+    let m = mirror_phone_fixture();
+    for (x, facing) in [(-7, Direction::Left), (-25, Direction::Right)] {
+        let mut run = RoomRun::load(&m, "lvl_a-00c", checkpoint(x, 24)).unwrap();
+        assert!(!run.begin_mirror_phone());
+        run.enable_ordinary_dash();
+        assert!(run.begin_mirror_phone());
+        assert_eq!(run.mirror_phone_facing(), Some(facing));
+        assert!(!run.mirror_phone_cue(1));
+        assert!(!run.mirror_phone_finish());
+        let tick = |run: &mut RoomRun, dash, controls_locked| {
+            let (row, life) = run
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput::from_code(b'3').unwrap(),
+                    GripInput::default(),
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: dash,
+                            held: dash,
+                        },
+                        ..DashButtons::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(life, LifecycleEvent::Active);
+            assert!(!row.motion.jumped && row.side_exit.is_none());
+            if controls_locked {
+                assert!(row.motion.before_move_grounded);
+            }
+        };
+        for _ in 0..15 {
+            tick(&mut run, true, true);
+            assert_eq!(run.actor.horizontal.position(), x);
+            assert_eq!(run.actor.horizontal_speed, 0.0);
+        }
+        assert!(run.mirror_phone_cue(0));
+        tick(&mut run, true, true);
+        assert_eq!(run.actor.horizontal.position(), x); // old speed moves first
+        assert!(run.actor.horizontal_speed != 0.0);
+        for _ in 0..60 {
+            tick(&mut run, true, true);
+        }
+        assert!(run.mirror_phone_ducking());
+        assert!(!run.mirror_phone_picking_up());
+        assert!((run.actor.horizontal.position() + 16).abs() <= 1);
+        assert_eq!(run.actor.vertical.axis.position(), 24);
+        assert_eq!(run.collider_height(), 11);
+        assert!(run.mirror_phone_cue(1));
+        assert!(!run.mirror_phone_ducking());
+        assert!(run.mirror_phone_finish());
+        assert_eq!(run.mirror_phone_facing(), None);
+        assert!(!run.begin_mirror_phone());
+        let x = run.actor.horizontal.position();
+        for _ in 0..5 {
+            tick(&mut run, false, false);
+        }
+        assert!(run.actor.horizontal.position() > x);
+    }
+}
+
+#[test]
+fn mirror_phone_rejects_air_outside_trigger_unrelated_map_and_duplicate_geometry() {
+    let mut m = mirror_phone_fixture();
+    for (x, y) in [(-1, 24), (-16, 20)] {
+        let mut run = RoomRun::load(&m, "lvl_a-00c", checkpoint(x, y)).unwrap();
+        run.enable_ordinary_dash();
+        assert!(!run.begin_mirror_phone());
+    }
+    m.name = "not-temple";
+    let mut run = RoomRun::load(&m, "lvl_a-00c", checkpoint(-7, 24)).unwrap();
+    run.enable_ordinary_dash();
+    assert!(!run.begin_mirror_phone());
+    m.name = "5-MirrorTemple";
+    let children = &mut m.root.children[0].children[0].children[1].children;
+    let duplicate = Node {
+        name: children[0].name,
+        attributes: vec![("event", Value::Text("ch5_theo_phone".into()))],
+        children: vec![],
+    };
+    children.push(duplicate);
+    assert!(RoomRun::load(&m, "lvl_a-00c", checkpoint(-7, 24)).is_err());
+}
