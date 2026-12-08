@@ -239,3 +239,23 @@ A blank-save Linux campaign and a separate chapter-entry replay traversed
 the first corridor, stood on the first swap block and rode it up. The
 campaign still records five preview clears. The higher phone interaction
 and the rest of Mirror Temple remain unverified.
+
+
+### First Mirror Temple red-booster passage
+
+After the upper phone, exit east and ride the red booster across the first
+chamber. The booster holds the player before launch; an early dash press
+releases it sooner. Aim resolves once at launch. In this room a rightward
+red dash depresses the switch, then the separate gate finishes opening.
+The authored persistent switch stays pressed across same-chapter room
+handoffs and death reloads. Ordinary dash-switch activation, other Temple
+boosters and gates, art/audio, and the chapter clear are not covered here.
+
+Controlled references used the owner-provided Linux 1.4.0.0 build: neutral
+automatic launch crosses the room at 240 px/s, presses the switch for one
+blocked update without losing speed, then stops at the wall. A separate
+early release samples diagonal aim after its startup and hits the opposite
+wall. The observed gate collider dropped from full height to zero 23 updates after
+switch contact. A staged ordinary jump-and-run through
+the opened gate reached the next room. These staged comparisons do not
+establish original full-campaign input parity.

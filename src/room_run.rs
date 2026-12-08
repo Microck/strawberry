@@ -50,8 +50,12 @@ pub use crate::{
     resort_lobby::{LobbyPhase, LobbyVisual},
 };
 
+#[path = "room_booster.rs"]
+mod room_booster;
 #[path = "room_swap.rs"]
 mod room_swap;
+#[path = "room_temple_gate.rs"]
+mod room_temple_gate;
 #[path = "room_temple_phone.rs"]
 mod room_temple_phone;
 
@@ -489,6 +493,9 @@ pub struct RoomRun {
     swap_blocks: Vec<SwapBlock>,
     boosters: Vec<GreenBooster>,
     boost_hold: Option<usize>,
+    red_booster: Option<room_booster::RedBooster>,
+    temple_gate: Option<room_temple_gate::TemplePassage>,
+    temple_switch_pressed: bool,
     boost_auto_pause: bool,
     travel_platforms: Vec<TravelPlatform>,
     wind: Wind,
@@ -663,6 +670,14 @@ impl RoomRun {
             return Err(TerrainError("checkpoint is outside room"));
         }
         let mut collision = RoomCollision::from_room(room)?;
+        let temple_gate = if map.name == "5-MirrorTemple" && name == "lvl_a-00" {
+            room_temple_gate::TemplePassage::load(room)?
+        } else {
+            None
+        };
+        if let Some(gate) = &temple_gate {
+            collision.temple_passage_solids = gate.solids();
+        }
         let clouds = collision.load_clouds(room)?;
         let travel_platforms = collision.load_travel_platforms(room)?;
         let wind = Wind::from_room(room)?;
@@ -757,7 +772,14 @@ impl RoomRun {
             swap_blocks,
             boosters: GreenBooster::load(room)?,
             boost_hold: None,
+            red_booster: if map.name == "5-MirrorTemple" && name == "lvl_a-00" {
+                room_booster::RedBooster::load(room)?
+            } else {
+                None
+            },
             boost_auto_pause: false,
+            temple_gate,
+            temple_switch_pressed: false,
             travel_platforms,
             wind,
             resort_buttons: Vec::new(),
@@ -2070,94 +2092,6 @@ impl RoomRun {
             }
             pickup.advance();
         }
-    }
-
-    pub fn green_booster_markers(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
-        self.boosters.iter().filter_map(|bubble| bubble.marker())
-    }
-
-    fn observe_green_boosters(&mut self) {
-        if self.boosters.is_empty() {
-            return;
-        }
-        let Some(mut control) = self.ordinary_dash else {
-            return;
-        };
-        let height = self.collider_height();
-        for bubble in &mut self.boosters {
-            bubble.advance(control.active.is_some());
-        }
-        if self.boost_hold.is_some() {
-            return;
-        }
-        for (index, bubble) in self.boosters.iter_mut().enumerate() {
-            if bubble.observe(self.actor, height) {
-                self.boost_hold = Some(index);
-                self.actor.horizontal_speed = 0.0;
-                self.actor.vertical.speed = 0.0;
-                self.grip.current = None;
-                self.grip.stamina = 110.0;
-                self.grip.crouched = false;
-                control.active = None;
-                control.charged = true;
-                control.cooldown = 0.0;
-                control.refill_delay = 0.0;
-                control.button_buffer = 0.0;
-                self.ordinary_dash = Some(control);
-                return;
-            }
-        }
-    }
-
-    fn move_booster_pose(
-        &mut self,
-        anchor: [i32; 2],
-        stick: [f32; 2],
-        release: bool,
-    ) -> Option<()> {
-        let [x, y] = [self.actor.horizontal, self.actor.vertical.axis];
-        let current = [
-            x.position() as f32 + x.remainder(),
-            y.position() as f32 + y.remainder(),
-        ];
-        // A standing player hangs from its collider center. Release floors
-        // the centered destination before starting the ordinary dash.
-        let feet = anchor[1] as f32 + if release { 7.0 } else { 7.5 };
-        let target = [anchor[0] as f32 + stick[0], feet + stick[1]];
-        let [dx, dy] = [target[0] - current[0], target[1] - current[1]];
-        let length = dx.hypot(dy);
-        let factor = if release || length <= 80.0 * REFERENCE_DT {
-            1.0
-        } else {
-            80.0 * REFERENCE_DT / length
-        };
-        let bounds = self.bounds;
-        let blocks = |probe, x: i32, y: i32| {
-            x.checked_sub(bounds.left)
-                .zip(y.checked_sub(bounds.top))
-                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
-        };
-        self.actor
-            .horizontal
-            .advance_until_blocked(dx * factor, |x| {
-                blocks(CollisionProbe::Horizontal, x, y.position())
-            })?;
-        let x = self.actor.horizontal.position();
-        self.actor
-            .vertical
-            .axis
-            .advance_until_blocked(dy * factor, |y| {
-                blocks(
-                    if dy <= 0.0 {
-                        CollisionProbe::Up
-                    } else {
-                        CollisionProbe::Down
-                    },
-                    x,
-                    y,
-                )
-            })?;
-        Some(())
     }
 
     pub fn enable_floor_springs(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
@@ -3761,7 +3695,8 @@ impl RoomRun {
                 }
                 let dash_frozen = self
                     .ordinary_dash
-                    .is_some_and(DashControl::freezes_world_next);
+                    .is_some_and(DashControl::freezes_world_next)
+                    || self.red_booster_freezing();
                 self.zip_lift.age();
                 let mut moving_solid_crush =
                     !handing_off && !dash_frozen && self.advance_ridge_gates()?;
@@ -3770,6 +3705,7 @@ impl RoomRun {
                     // player's update, including on the tick they leave.
                     self.advance_resort_shelves()?;
                     self.advance_travel_platforms()?;
+                    self.advance_temple_gate();
                     self.advance_wind()?;
                     let height = self.collider_height();
                     for strip in &mut self.resort_triggers {
@@ -3972,7 +3908,7 @@ impl RoomRun {
                     self.bounce_from_floor_spring()?;
                     if !dash_frozen {
                         self.advance_dash_refills();
-                        self.observe_green_boosters();
+                        self.observe_boosters();
                         self.advance_resort_locks();
                     }
                 }
@@ -4058,6 +3994,7 @@ impl RoomRun {
                     fresh.enable_city_ending(map)?;
                 }
                 fresh.restore_dash_blocks_from(self, map)?;
+                fresh.inherit_temple_gate(self);
                 if self.dash_refills.is_some() {
                     fresh.enable_dash_refills(map)?;
                 }
@@ -5168,48 +5105,11 @@ impl RoomRun {
         if control.dream_flight.is_some() || control.dream_hitstop > 0 {
             return self.step_dream_flight(control, input);
         }
+        if self.red_booster_driving() {
+            return self.step_red_booster(input, grip, pressed, buttons);
+        }
         if let Some(index) = self.boost_hold {
-            let dash_edge =
-                pressed || buttons.is_some_and(|b| b.crouch.pressed || b.ordinary.pressed);
-            let bubble = self.boosters.get_mut(index)?;
-            let release = bubble.step_hold(dash_edge);
-            let anchor = bubble.anchor;
-            let x: f32 = match input.direction {
-                Direction::Left => -1.0,
-                Direction::Neutral => 0.0,
-                Direction::Right => 1.0,
-            };
-            let y: f32 = match grip.motion {
-                ClimbMotion::Up => -1.0,
-                ClimbMotion::Hold => 0.0,
-                ClimbMotion::Down => 1.0,
-            };
-            let scale = 3.0 / x.hypot(y).max(1.0);
-            let aim = if release {
-                [0.0, 0.0]
-            } else {
-                [x * scale, y * scale]
-            };
-            self.move_booster_pose(anchor, aim, release)?;
-            if release {
-                self.boost_hold = None;
-                let row = self.step_dash_button(input, grip, true, buttons)?;
-                self.ordinary_dash.as_mut()?.charged = true;
-                // The timed release is scheduled after the normal player update.
-                self.boost_auto_pause = !dash_edge;
-                return Some(row);
-            }
-            self.previous_jump_held = input.jump_held;
-            return Some(RoomTick {
-                motion: LocomotionTick {
-                    before_move_grounded: false,
-                    jumped: false,
-                    blocked_x: false,
-                    blocked_y: false,
-                },
-                left_bounds: false,
-                side_exit: None,
-            });
+            return self.step_green_booster(index, input, grip, pressed, buttons);
         }
         if let Some(buttons) = buttons {
             if buttons.crouch.pressed || buttons.ordinary.pressed {
@@ -6186,6 +6086,7 @@ impl RoomRun {
         let mut next = Self::load(map, name, actor)?;
         next.wind.inherit(&self.wind);
         next.mirror_phone_done = self.mirror_phone_done;
+        next.inherit_temple_gate(self);
         self.inherit_old_site_story(&mut next, map)?;
         self.inherit_resort_locks(&mut next, map)?;
         next.restore_dash_blocks_from(self, map)?;
@@ -6291,6 +6192,7 @@ impl RoomRun {
         let mut next = Self::load(map, name, actor)?;
         next.wind.inherit(&self.wind);
         next.mirror_phone_done = self.mirror_phone_done;
+        next.inherit_temple_gate(self);
         self.inherit_old_site_story(&mut next, map)?;
         self.inherit_resort_locks(&mut next, map)?;
         next.restore_dash_blocks_from(self, map)?;
@@ -6377,6 +6279,7 @@ impl RoomRun {
         let mut next = Self::load(map, name, landing)?;
         next.wind.inherit(&self.wind);
         next.mirror_phone_done = self.mirror_phone_done;
+        next.inherit_temple_gate(self);
         self.inherit_old_site_story(&mut next, map)?;
         self.inherit_resort_locks(&mut next, map)?;
         next.restore_dash_blocks_from(self, map)?;

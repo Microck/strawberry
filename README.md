@@ -4,8 +4,9 @@ Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
 A blank-save Linux campaign preview saved five clears and reached the
-upper phone landing in Mirror Temple. Ride the first swap block, press X
-at the phone and Enter to advance the dialogue. Mirror Temple is not cleared.
+second red-booster room in Mirror Temple. The upper phone dialogue, first
+red-booster ride, and the linked switch gate are playable. Mirror Temple
+is not cleared.
 In Golden Ridge, Enter stands in for gondola dialogue. Hold Space to rise
 and release to fall during the breathing trial; the original tutorial is
 not implemented. Run either chapter on its own with
