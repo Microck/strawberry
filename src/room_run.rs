@@ -147,6 +147,13 @@ impl GripInput {
 }
 
 #[derive(Clone, Copy)]
+struct WallBoost {
+    away: Direction,
+    remaining: f32,
+    sampled_away: bool,
+}
+
+#[derive(Clone, Copy)]
 struct GripState {
     current: Option<AttachedClimb>,
     stamina: f32,
@@ -155,6 +162,7 @@ struct GripState {
     forced_move: f32,
     forced_direction: Direction,
     wall_retention: Option<(f32, f32)>,
+    wall_boost: Option<WallBoost>,
     crouched: bool,
     slide_remaining: f32,
     was_sliding: bool,
@@ -170,9 +178,36 @@ impl Default for GripState {
             forced_move: 0.0,
             forced_direction: Direction::Neutral,
             wall_retention: None,
+            wall_boost: None,
             crouched: false,
             slide_remaining: 1.2,
             was_sliding: false,
+        }
+    }
+}
+
+impl GripState {
+    fn advance_wall_boost(&mut self, actor: &mut NormalLocomotion, input: Direction, dt: f32) {
+        let Some(mut boost) = self.wall_boost.take() else {
+            return;
+        };
+        // The boost observes the preceding update's horizontal input.
+        if boost.sampled_away {
+            actor.horizontal_speed = if boost.away == Direction::Left {
+                -130.0
+            } else {
+                130.0
+            };
+            self.stamina += 27.5;
+        } else {
+            boost.remaining -= dt;
+            let direction = if self.forced_move > 0.0 {
+                self.forced_direction
+            } else {
+                input
+            };
+            boost.sampled_away = direction == boost.away;
+            self.wall_boost = (boost.remaining > 0.0).then_some(boost);
         }
     }
 }
@@ -4946,6 +4981,10 @@ impl RoomRun {
         };
         let dash_frozen = control.active.is_some_and(|dash| dash.freezes_world_next());
         if !dash_frozen {
+            if control.active.is_some() {
+                self.grip
+                    .advance_wall_boost(&mut actor, input.direction, REFERENCE_DT);
+            }
             control.resort_down_attack = (control.resort_down_attack - REFERENCE_DT).max(0.0);
         }
         let grounded_jump = control
@@ -5292,6 +5331,8 @@ impl RoomRun {
                 && self.grip.current.is_none()
                 && (crouch_dash || !crouched || grounded && grip.motion != ClimbMotion::Up)
             {
+                self.grip
+                    .advance_wall_boost(&mut actor, input.direction, REFERENCE_DT);
                 let facing = if self.grip.facing < 0 {
                     Direction::Left
                 } else {
@@ -5346,6 +5387,9 @@ impl RoomRun {
                 self.ordinary_dash = Some(control);
                 return Some(row);
             }
+        }
+        if motion.jumped {
+            self.grip.wall_boost = None;
         }
         // A wall jump or climb hop can leave horizontal input locked.
         // Dash simulation ages that lock, but its three raw hitstop ticks do not.
@@ -5408,6 +5452,7 @@ impl RoomRun {
             pressed: jump_buffer.map_or(rising, |remaining| remaining > 0.0),
             held: input.jump_held || (self.automatic_jump && !grounded),
         };
+        grip.advance_wall_boost(&mut actor, input.direction, dt);
         if grip.was_sliding {
             grip.slide_remaining = (grip.slide_remaining - dt).max(0.0);
             grip.was_sliding = false;
@@ -5422,6 +5467,7 @@ impl RoomRun {
             blocked_x: false,
             blocked_y: false,
         };
+        let mut next_wall_boost = None;
         if let Some(mut climbing) = grip.current {
             let side = grip.facing;
             let wall_x = x.checked_add(side)?;
@@ -5452,7 +5498,6 @@ impl RoomRun {
             let jump_from_grab = self.ordinary_dash.is_some()
                 && grip_input.held
                 && jump.pressed
-                && input.direction != Direction::Neutral
                 && has_wall
                 && collision.tile_blocks_posture(lx.checked_add(side)?, ly, false)
                 && self.zip_lift.boost() == [0.0; 2];
@@ -5467,7 +5512,15 @@ impl RoomRun {
                     if !grounded {
                         grip.stamina -= 27.5;
                     }
-                    actor.horizontal_speed += 40.0 * side as f32;
+                    if input.direction == Direction::Neutral {
+                        next_wall_boost = Some(WallBoost {
+                            away,
+                            remaining: 0.2,
+                            sampled_away: false,
+                        });
+                    } else {
+                        actor.horizontal_speed += 40.0 * side as f32;
+                    }
                 }
                 actor.vertical.start_wall_jump();
                 tick.jumped = true;
@@ -5561,6 +5614,7 @@ impl RoomRun {
                 climbing.axis = actor.vertical.axis;
                 climbing.speed = actor.vertical.speed;
                 grip.current = Some(climbing);
+                grip.wall_boost = None;
                 grip.slide_remaining = 1.2;
             } else {
                 let down = grip_input.motion == ClimbMotion::Down;
@@ -5701,6 +5755,7 @@ impl RoomRun {
             }
         }
         if tick.jumped {
+            grip.wall_boost = next_wall_boost;
             grip.slide_remaining = 1.2;
             if jump_buffer.is_some() {
                 jump_buffer = Some(0.0);
