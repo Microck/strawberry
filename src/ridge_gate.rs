@@ -1,7 +1,7 @@
 //! Solids that close behind a player entering a Golden Ridge junction.
 
 use crate::{
-    map::Node,
+    map::{Node, Value},
     room_collision::{coord, SolidRect},
     terrain::TerrainError,
 };
@@ -27,6 +27,14 @@ impl RidgeGate {
             .filter(|n| n.name == "entities")
             .flat_map(|n| &n.children)
             .filter(|n| n.name == "ridgeGate")
+            // The preview has no recorded berries or used keys. A gate
+            // that requires either is absent until that inventory exists.
+            .filter(|n| {
+                !n.attributes.iter().any(|(key, value)| {
+                    matches!(*key, "strawberries" | "keys")
+                        && !matches!(value, Value::Text(ids) if ids.is_empty())
+                })
+            })
             .map(|n| {
                 let w = coord(n, "width")
                     .filter(|w| (1..=16_384).contains(w))
