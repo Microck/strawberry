@@ -1344,7 +1344,9 @@ fn scene_track(content: Option<&SceneContent<'_>>, room: &RoomRun) -> Option<loc
             Some(Track::ResortOshiro)
         }
         SceneContent::Resort(_) => Some(Track::ResortIntro),
-        SceneContent::Ridge => None,
+        // The last section has its own wind music and an explicit end cue.
+        SceneContent::Ridge if room.name.starts_with("lvl_d-") => None,
+        SceneContent::Ridge => Some(Track::RidgeMain),
         SceneContent::Prologue(_) => Some(Track::Prologue),
         SceneContent::Campfire(_) => Some(Track::City),
         SceneContent::OldSite(_) if room.name.starts_with("lvl_end_") => Some(Track::OldSiteAwake),

@@ -96,6 +96,7 @@ pub(super) enum Track {
     Prologue,
     City,
     ResortIntro,
+    RidgeMain,
     ResortExplore,
     ResortOshiro,
     OldSiteBeginning,
@@ -112,6 +113,7 @@ impl Track {
         match self {
             Self::Prologue => c"event:/music/lvl0/intro",
             Self::City => c"event:/music/lvl1/main",
+            Self::RidgeMain => c"event:/music/lvl4/main",
             Self::ResortIntro => c"event:/music/lvl3/intro",
             Self::ResortExplore => c"event:/music/lvl3/explore",
             Self::ResortOshiro => c"event:/music/lvl3/oshiro_theme",
