@@ -992,6 +992,7 @@ impl Renderer {
             }))
             .chain(room.spring_rectangles().map(|r| (r, (90, 225, 133))))
             .chain(room.ridge_gate_rectangles().map(|r| (r, (138, 150, 182))))
+            .chain(room.gondola_floor_marker().map(|r| (r, (138, 150, 182))))
             .chain(room.ridge_mover_rectangles().map(|r| (r, (93, 186, 132))))
             .chain(room.green_booster_markers().map(|r| (r, (75, 181, 123))))
             .chain(room.zip_rectangles().map(|r| (r, (227, 164, 95))))
@@ -1707,6 +1708,7 @@ pub fn play(
                 let clutter_controls_before = room.resort_clutter_controls_locked();
                 let suite_controls_before = room.resort_suite_locked();
                 let roof_controls_before = room.resort_rooftop_locked();
+                let gondola_before = room.gondola_phase();
                 let ending_approach_before = room.resort_ending_approach_active();
                 let ending_fall_before = room.resort_ending_collapsing();
                 let ending_exit_before = room.resort_ending_exit_running();
@@ -1969,6 +1971,18 @@ pub fn play(
                             c"Strawberry debug | Resort suite controls restored".as_ptr(),
                         )
                     };
+                }
+                let gondola_after = room.gondola_phase();
+                if gondola_before != gondola_after {
+                    use strawberry_parity::room_run::GondolaPhase;
+                    let status = match gondola_after {
+                        GondolaPhase::Exploring => title,
+                        GondolaPhase::Approach => c"Strawberry debug | Gondola approach",
+                        GondolaPhase::Waiting => {
+                            c"Strawberry debug | Gondola approach preview complete, R reset"
+                        }
+                    };
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                 }
                 if room.resort_rooftop_dialogue() {
                     let kind = DialogueKind::ResortRooftop;
