@@ -293,6 +293,7 @@ mod resort_clutter;
 mod resort_lobby;
 mod resort_pursuit;
 mod resort_roof;
+mod ridge_gate;
 pub mod room_collision;
 mod room_lock;
 pub mod room_run;

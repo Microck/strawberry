@@ -991,6 +991,7 @@ impl Renderer {
                 (r, color)
             }))
             .chain(room.spring_rectangles().map(|r| (r, (90, 225, 133))))
+            .chain(room.ridge_gate_rectangles().map(|r| (r, (138, 150, 182))))
             .chain(room.green_booster_markers().map(|r| (r, (75, 181, 123))))
             .chain(room.zip_rectangles().map(|r| (r, (227, 164, 95))))
             .chain(room.falling_rectangles().map(|(r, warning)| {

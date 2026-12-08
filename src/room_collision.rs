@@ -121,6 +121,7 @@ pub struct RoomCollision {
     pub(crate) zip_solids: Vec<Option<SolidRect>>,
     pub(crate) switch_solid: Option<SolidRect>,
     pub(crate) lock_solids: Vec<Option<SolidRect>>,
+    pub(crate) ridge_solids: Vec<Option<SolidRect>>,
     pub(crate) lobby_solid: Option<SolidRect>,
     pub(crate) clutter_solids: Vec<SolidRect>,
     pub(crate) falling_solids: Vec<Option<SolidRect>>,
@@ -274,6 +275,7 @@ impl RoomCollision {
             falling_solids: Vec::new(),
             switch_solid: None,
             lock_solids: Vec::new(),
+            ridge_solids: Vec::new(),
             lobby_solid: None,
             clutter_solids: Vec::new(),
             crumbles: None,
@@ -607,6 +609,7 @@ impl RoomCollision {
                 .chain(&self.falling_solids)
                 .chain([&self.switch_solid, &self.lobby_solid])
                 .chain(&self.lock_solids)
+                .chain(&self.ridge_solids)
                 .flatten()
                 .any(|solid| solid.overlaps(left, top, right, bottom))
             || self
