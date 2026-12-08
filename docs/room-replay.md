@@ -143,8 +143,11 @@ The Linux preview loads the stationary gondola floor in the last room. The
 first scripted walk takes control beyond the station's approach threshold
 and stops on the car. Three Enter cues stand in for the unported dialogue
 and play the step aside, boarding, and first ride. The midpoint comes from
-the authored rail. The preview stops there without the breathing sequence,
-second leg, or a chapter clear.
+the authored rail. A fourth Enter cue at midspan starts the active breathing
+preview with a centered feather. Hold Space to rise, release to fall, and
+keep the feather in the moving band until the meter is full. The car and
+passenger stay parked during the trial, and Enter cannot skip it. The
+original tutorial, fade, second leg, and chapter clear are not implemented.
 
 Six controlled original Linux 1.4.0.0 and Rust cases matched rounded player
 position, movement speed within 0.001 pixels per second, and entry control
@@ -160,3 +163,17 @@ after each cue, not original dialogue timing or the complete chapter.
 
 An ordinary blank-save Linux campaign reached the midpoint with four prior
 preview clears, as did two separate Golden Ridge chapter-entry replays.
+
+With one observed initial active-state snapshot per run, the Rust trial
+matched 5,025 active updates across a staged original success and a separate
+extended miss and recovery. Feather position and speed, thrust, target
+height, dwell, and score matched exactly; target center differed by at most
+0.000031 pixels. Subsequent inputs were just the held button and update step.
+That comparison does not include the tutorial, fade, or starting the Rust
+preview from its centered default.
+
+The ordinary blank-save Linux SDL campaign filled the meter, keeping the
+four prior preview clears. Two ordinary chapter-entry replays also filled
+it, one after holding the feather outside the band before correcting.
+None recorded a Golden Ridge clear. The preview uses a geometric display,
+not the original presentation, and does not resume the rail ride.

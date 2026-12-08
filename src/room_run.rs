@@ -1,5 +1,5 @@
 //! Runtime for one authored room, with explicit checkpoints and exit boundaries.
-pub use crate::ridge_gondola::GondolaPhase;
+pub use crate::{ridge_breath::BreathView, ridge_gondola::GondolaPhase};
 
 use std::{
     cell::Cell,
@@ -815,6 +815,10 @@ impl RoomRun {
         })
     }
 
+    pub fn gondola_breath_view(&self) -> Option<BreathView> {
+        self.gondola.and_then(GondolaScene::breath_view)
+    }
+
     /// Deliver the next pending Golden Ridge preview cue.
     pub fn gondola_cue(&mut self) -> bool {
         let origin = [self.bounds.left, self.bounds.top];
@@ -823,13 +827,14 @@ impl RoomRun {
             .is_some_and(|scene| scene.cue(self.actor, origin, REFERENCE_DT))
     }
 
-    fn step_gondola(&mut self) -> Option<RoomTick> {
+    fn step_gondola(&mut self, input: RoomInput) -> Option<RoomTick> {
         let scene = self.gondola.as_mut()?;
         let mut actor = self.actor;
         if scene.ride_locked() {
             scene.advance_ride(
                 &mut actor,
                 [self.bounds.left, self.bounds.top],
+                input.jump_held,
                 REFERENCE_DT,
             )?;
             self.collision.gondola_solid = Some(scene.floor());
@@ -3579,7 +3584,7 @@ impl RoomRun {
             Recovery::Active => {
                 if self.gondola_phase() != GondolaPhase::Exploring {
                     let row = self
-                        .step_gondola()
+                        .step_gondola(input)
                         .ok_or(TerrainError("invalid gondola preview motion"))?;
                     return Ok((row, LifecycleEvent::Active));
                 }
