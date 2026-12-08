@@ -27,6 +27,7 @@ use crate::{
     resort_lobby::{Hallway, Lobby, Suite},
     resort_pursuit::{self, Contact as RooftopContact, RooftopPursuit},
     resort_roof::{RooftopEndingRun, RooftopIntro},
+    ridge_gate::RidgeGate,
     room_collision::{coord, BridgeSimulation, DashBlock, DreamRect, RoomCollision, SolidRect},
     room_lock::{self, KeyInventory, RoomKey, RoomLock},
     spikes::{SpikeField, TriggerStrip},
@@ -435,6 +436,7 @@ pub struct RoomRun {
     resort_shelves: Vec<SinkingShelf>,
     resort_triggers: Vec<TriggerStrip>,
     clouds: Vec<Cloud>,
+    ridge_gates: Vec<RidgeGate>,
     boosters: Vec<GreenBooster>,
     boost_hold: Option<usize>,
     boost_auto_pause: bool,
@@ -614,6 +616,21 @@ impl RoomRun {
         let clouds = collision.load_clouds(room)?;
         let travel_platforms = collision.load_travel_platforms(room)?;
         let wind = Wind::from_room(room)?;
+        let entry_hitbox = actor
+            .horizontal
+            .position()
+            .checked_sub(bounds.left)
+            .zip(actor.vertical.axis.position().checked_sub(bounds.top))
+            .and_then(|(x, y)| {
+                Some(SolidRect {
+                    left: x.checked_sub(4)?,
+                    top: y.checked_sub(11)?,
+                    right: x.checked_add(4)?,
+                    bottom: y,
+                })
+            });
+        let ridge_gates = RidgeGate::load(room, entry_hitbox)?;
+        collision.ridge_solids = ridge_gates.iter().map(|gate| gate.solid()).collect();
         Ok(Self {
             name: name.to_owned(),
             bounds,
@@ -654,6 +671,7 @@ impl RoomRun {
             resort_shelves: Vec::new(),
             resort_triggers: Vec::new(),
             clouds,
+            ridge_gates,
             boosters: GreenBooster::load(room)?,
             boost_hold: None,
             boost_auto_pause: false,
@@ -3467,6 +3485,7 @@ impl RoomRun {
                     .ordinary_dash
                     .is_some_and(DashControl::freezes_world_next);
                 self.zip_lift.age();
+                let ridge_crushed = !handing_off && !dash_frozen && self.advance_ridge_gates()?;
                 if !handing_off && !dash_frozen {
                     // This shelf samples the prior rider posture before the
                     // player's update, including on the tick they leave.
@@ -3595,6 +3614,7 @@ impl RoomRun {
                         && p.passed(self.actor.vertical.axis.position(), self.collider_height())
                 });
                 let death = if chaser_death
+                    || ridge_crushed
                     || dust_death
                     || rooftop_death
                     || tendril_death
@@ -3627,6 +3647,7 @@ impl RoomRun {
                         ticks,
                         spawn,
                         fell: !chaser_death
+                            && !ridge_crushed
                             && !dust_death
                             && !rooftop_death
                             && !tendril_death
@@ -3950,6 +3971,140 @@ impl RoomRun {
             }
         }
         Ok(())
+    }
+
+    pub fn ridge_gate_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        let x = i64::from(self.bounds.left);
+        let y = i64::from(self.bounds.top);
+        self.collision.ridge_solids.iter().flatten().map(move |r| {
+            [
+                x + i64::from(r.left),
+                y + i64::from(r.top),
+                x + i64::from(r.right),
+                y + i64::from(r.bottom),
+            ]
+        })
+    }
+
+    fn advance_ridge_gates(&mut self) -> Result<bool, TerrainError> {
+        const BAD: TerrainError = TerrainError("ridge gate player coordinate overflow");
+        if self.ridge_gates.is_empty() {
+            return Ok(false);
+        }
+        let crouched = self.grip.crouched;
+        let height = self.collider_height();
+        let mut crushed = false;
+        for (index, gate) in self.ridge_gates.iter_mut().enumerate() {
+            let from = gate.solid();
+            gate.step();
+            let to = gate.solid();
+            self.collision.ridge_solids[index] = to;
+            let (Some(from), Some(to)) = (from, to) else {
+                continue;
+            };
+            if from == to {
+                continue;
+            }
+            let mut x = self
+                .actor
+                .horizontal
+                .position()
+                .checked_sub(self.bounds.left)
+                .ok_or(BAD)?;
+            let y = self
+                .actor
+                .vertical
+                .axis
+                .position()
+                .checked_sub(self.bounds.top)
+                .ok_or(BAD)?;
+            let rider = self.actor.vertical.speed >= 0.0 && from.supports(x, y);
+            let across = SolidRect {
+                left: to.left,
+                right: to.right,
+                ..from
+            };
+            let dx = to.left - from.left;
+            let dy = to.top - from.top;
+            let player = |x: i32, y: i32| {
+                [
+                    x.saturating_sub(4),
+                    y.saturating_sub(height),
+                    x.saturating_add(4),
+                    y,
+                ]
+            };
+            let [l, t, r, b] = player(x, y);
+            let push_x = dx != 0 && across.overlaps(l, t, r, b);
+            let move_x = if push_x {
+                if dx > 0 {
+                    across.right.checked_sub(l)
+                } else {
+                    across.left.checked_sub(r)
+                }
+                .ok_or(BAD)?
+            } else if rider {
+                dx
+            } else {
+                0
+            };
+            self.collision.ridge_solids[index] = None;
+            let ox = self.bounds.left;
+            let oy = self.bounds.top;
+            let result = self
+                .actor
+                .horizontal
+                .advance_until_blocked(move_x as f32, |world| {
+                    world.checked_sub(ox).is_none_or(|x| {
+                        self.collision
+                            .blocks_posture(CollisionProbe::Horizontal, x, y, crouched)
+                    })
+                })
+                .ok_or(BAD)?;
+            crushed |= push_x && result.blocked;
+            x = self
+                .actor
+                .horizontal
+                .position()
+                .checked_sub(ox)
+                .ok_or(BAD)?;
+            let [l, t, r, b] = player(x, y);
+            let push_y = dy != 0 && to.overlaps(l, t, r, b);
+            let move_y = if push_y {
+                if dy > 0 {
+                    to.bottom.checked_sub(t)
+                } else {
+                    to.top.checked_sub(b)
+                }
+                .ok_or(BAD)?
+            } else if rider {
+                dy
+            } else {
+                0
+            };
+            let result = self
+                .actor
+                .vertical
+                .axis
+                .advance_until_blocked(move_y as f32, |world| {
+                    world.checked_sub(oy).is_none_or(|y| {
+                        self.collision.blocks_posture(
+                            if move_y < 0 {
+                                CollisionProbe::Up
+                            } else {
+                                CollisionProbe::Down
+                            },
+                            x,
+                            y,
+                            crouched,
+                        )
+                    })
+                })
+                .ok_or(BAD)?;
+            crushed |= push_y && result.blocked;
+            self.collision.ridge_solids[index] = Some(to);
+        }
+        Ok(crushed)
     }
 
     fn advance_travel_platforms(&mut self) -> Result<(), TerrainError> {

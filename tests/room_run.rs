@@ -3443,3 +3443,80 @@ fn green_booster_releases_on_press_or_timeout_and_retains_air_dash() {
         assert_eq!(run.actor.vertical.speed, 0.0);
     }
 }
+
+#[test]
+fn ridge_gate_blocks_departure_but_closes_after_overlap_on_entry() {
+    use strawberry_parity::room_run::{DashInput, GripInput};
+
+    let mut m = map();
+    let room = &mut m.root.children[0].children[0];
+    room.attributes[1].1 = Value::Byte(0);
+    room.attributes[2].1 = Value::Byte(0);
+    room.attributes[3].1 = Value::Byte(192);
+    room.attributes[4].1 = Value::Byte(192);
+    room.children[0].attributes[0].1 =
+        Value::Text(format!("{}{}", "\n".repeat(12), "1".repeat(24)).into());
+    let gate = |x, node: Option<u8>| Node {
+        name: "ridgeGate",
+        attributes: vec![
+            ("x", Value::Byte(x)),
+            ("y", Value::Byte(64)),
+            ("width", Value::Byte(16)),
+            ("height", Value::Byte(32)),
+        ],
+        children: node
+            .into_iter()
+            .map(|x| Node {
+                name: "node",
+                attributes: vec![("x", Value::Byte(x)), ("y", Value::Byte(64))],
+                children: vec![],
+            })
+            .collect(),
+    };
+    room.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![gate(64, Some(96)), gate(144, None)],
+    });
+    let mut from_outside = RoomRun::load(&m, "lvl_test", checkpoint(50, 96)).unwrap();
+    from_outside.enable_ordinary_dash();
+    for _ in 0..28 {
+        from_outside
+            .step_with_buffered_dash_lifecycle(
+                &m,
+                RoomInput::from_code(b'2').unwrap(),
+                GripInput::default(),
+                DashInput::default(),
+            )
+            .unwrap();
+    }
+    assert_eq!(from_outside.actor.horizontal.position(), 60);
+    assert_eq!(
+        from_outside.ridge_gate_rectangles().collect::<Vec<_>>(),
+        [[64, 64, 80, 96], [144, 64, 160, 96]]
+    );
+    let mut inside = RoomRun::load(&m, "lvl_test", checkpoint(76, 96)).unwrap();
+    inside.enable_ordinary_dash();
+    assert_eq!(
+        inside.ridge_gate_rectangles().collect::<Vec<_>>(),
+        [[144, 64, 160, 96]]
+    );
+    let mut last = 96;
+    for age in 1..=92 {
+        inside
+            .step_with_buffered_dash_lifecycle(
+                &m,
+                RoomInput::from_code(if age < 22 { b'3' } else { b'0' }).unwrap(),
+                GripInput::default(),
+                DashInput::default(),
+            )
+            .unwrap();
+        let x = inside.ridge_gate_rectangles().next().unwrap()[0];
+        assert!((64..=last).contains(&x));
+        if age <= 32 {
+            assert_eq!(x, 96);
+        }
+        last = x;
+    }
+    assert_eq!(last, 64);
+}
