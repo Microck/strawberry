@@ -259,3 +259,11 @@ wall. The observed gate collider dropped from full height to zero 23 updates aft
 switch contact. A staged ordinary jump-and-run through
 the opened gate reached the next room. These staged comparisons do not
 establish original full-campaign input parity.
+
+### First Mirror Temple music and ambience
+
+With the optional local audio setup, the two rooms around the first red
+booster gate use the same music and ambience events observed in original
+Linux play. The preview keeps both voices playing across that room
+handoff. This checks event selection and playback, not the original
+mix, parameters, phone scoring or music elsewhere in the chapter.

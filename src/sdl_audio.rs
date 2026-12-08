@@ -99,6 +99,8 @@ pub(super) enum Track {
     RidgeMain,
     RidgeWind,
     RidgeAmbience,
+    TempleNormal,
+    TempleInterior,
     ResortExplore,
     ResortOshiro,
     OldSiteBeginning,
@@ -118,6 +120,8 @@ impl Track {
             Self::RidgeMain => c"event:/music/lvl4/main",
             Self::RidgeWind => c"event:/music/lvl4/heavy_winds",
             Self::RidgeAmbience => c"event:/env/amb/04_main",
+            Self::TempleNormal => c"event:/music/lvl5/normal",
+            Self::TempleInterior => c"event:/env/amb/05_interior_main",
             Self::ResortIntro => c"event:/music/lvl3/intro",
             Self::ResortExplore => c"event:/music/lvl3/explore",
             Self::ResortOshiro => c"event:/music/lvl3/oshiro_theme",
@@ -129,6 +133,15 @@ impl Track {
             Self::OldSiteDreamPhoneEnd => c"event:/music/lvl2/phone_end",
             Self::OldSiteAwake => c"event:/music/lvl2/awake",
         }
+    }
+}
+
+/// Keep the same instances across the two reference-observed rooms.
+pub(super) fn temple_tracks(room: &str) -> (Option<Track>, Option<Track>) {
+    if matches!(room, "lvl_a-00" | "lvl_a-01") {
+        (Some(Track::TempleNormal), Some(Track::TempleInterior))
+    } else {
+        (None, None)
     }
 }
 
@@ -380,8 +393,8 @@ impl GameAudio {
         self.set_voice(Voice::Music, track)
     }
 
-    pub(super) fn set_ridge_ambience(&mut self, enabled: bool) -> Result<(), String> {
-        self.set_voice(Voice::Ambience, enabled.then_some(Track::RidgeAmbience))
+    pub(super) fn set_ambience(&mut self, track: Option<Track>) -> Result<(), String> {
+        self.set_voice(Voice::Ambience, track)
     }
 
     fn set_voice(&mut self, voice: Voice, track: Option<Track>) -> Result<(), String> {
@@ -493,5 +506,17 @@ mod tests {
         assert_eq!(music.enter("stop"), None);
         assert_eq!(music.enter("middle"), None);
         assert_eq!(music.enter("winds"), Some(Track::RidgeWind));
+    }
+}
+
+#[cfg(test)]
+mod temple_tests {
+    use super::*;
+    #[test]
+    fn temple_tracks_continue_across_the_verified_gate() {
+        let expected = (Some(Track::TempleNormal), Some(Track::TempleInterior));
+        assert_eq!(temple_tracks("lvl_a-00"), expected);
+        assert_eq!(temple_tracks("lvl_a-01"), expected);
+        assert_eq!(temple_tracks("lvl_a-02"), (None, None));
     }
 }
