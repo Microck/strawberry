@@ -1,0 +1,376 @@
+//! Room integration for the green preview bubbles and Mirror Temple red booster.
+use super::{CollisionProbe, DashButtons, GripInput, RoomInput, RoomRun, RoomTick, REFERENCE_DT};
+use crate::{
+    climb::ClimbMotion,
+    locomotion::LocomotionTick,
+    map::{Node, Value},
+    movement::{Direction, PixelAxis},
+    room_collision::coord,
+    terrain::TerrainError,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RedPhase {
+    Ready,
+    Holding(u8),
+    Startup(u8),
+    Flight([i8; 2]),
+    Impact(u8),
+    Returning(u8),
+}
+
+pub(super) struct RedBooster {
+    anchor: [i32; 2],
+    phase: RedPhase,
+}
+
+impl RedBooster {
+    pub(super) fn load(room: &Node<'_>) -> Result<Option<Self>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid red booster");
+        let mut red = room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|n| &n.children)
+            .filter(|n| {
+                n.name == "booster"
+                    && n.attributes
+                        .iter()
+                        .any(|(k, v)| *k == "red" && *v == Value::Bool(true))
+            });
+        let Some(entity) = red.next() else {
+            return Ok(None);
+        };
+        if red.next().is_some() {
+            return Err(BAD);
+        }
+        let axis = |key| {
+            coord(room, key)
+                .zip(coord(entity, key))
+                .and_then(|(origin, offset)| origin.checked_add(offset))
+                .ok_or(BAD)
+        };
+        Ok(Some(Self {
+            anchor: [axis("x")?, axis("y")?],
+            phase: RedPhase::Ready,
+        }))
+    }
+}
+
+impl RoomRun {
+    pub fn green_booster_markers(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        self.boosters.iter().filter_map(|bubble| bubble.marker())
+    }
+
+    pub(super) fn observe_boosters(&mut self) {
+        if self.observe_red_booster() || self.boosters.is_empty() {
+            return;
+        }
+        let Some(mut control) = self.ordinary_dash else {
+            return;
+        };
+        let height = self.collider_height();
+        for bubble in &mut self.boosters {
+            bubble.advance(control.active.is_some());
+        }
+        if self.boost_hold.is_some() {
+            return;
+        }
+        for (index, bubble) in self.boosters.iter_mut().enumerate() {
+            if bubble.observe(self.actor, height) {
+                self.boost_hold = Some(index);
+                self.actor.horizontal_speed = 0.0;
+                self.actor.vertical.speed = 0.0;
+                self.grip.current = None;
+                self.grip.stamina = 110.0;
+                self.grip.crouched = false;
+                control.active = None;
+                control.charged = true;
+                control.cooldown = 0.0;
+                control.refill_delay = 0.0;
+                control.button_buffer = 0.0;
+                self.ordinary_dash = Some(control);
+                return;
+            }
+        }
+    }
+
+    fn move_booster_pose(
+        &mut self,
+        anchor: [i32; 2],
+        stick: [f32; 2],
+        release: bool,
+    ) -> Option<()> {
+        let [x, y] = [self.actor.horizontal, self.actor.vertical.axis];
+        let current = [
+            x.position() as f32 + x.remainder(),
+            y.position() as f32 + y.remainder(),
+        ];
+        // A standing player hangs from its collider center. Release floors
+        // the centered destination before starting the ordinary dash.
+        let feet = anchor[1] as f32 + if release { 7.0 } else { 7.5 };
+        let target = [anchor[0] as f32 + stick[0], feet + stick[1]];
+        let [dx, dy] = [target[0] - current[0], target[1] - current[1]];
+        let length = dx.hypot(dy);
+        let factor = if release || length <= 80.0 * REFERENCE_DT {
+            1.0
+        } else {
+            80.0 * REFERENCE_DT / length
+        };
+        let bounds = self.bounds;
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(bounds.left)
+                .zip(y.checked_sub(bounds.top))
+                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+        };
+        self.actor
+            .horizontal
+            .advance_until_blocked(dx * factor, |x| {
+                blocks(CollisionProbe::Horizontal, x, y.position())
+            })?;
+        let x = self.actor.horizontal.position();
+        self.actor
+            .vertical
+            .axis
+            .advance_until_blocked(dy * factor, |y| {
+                blocks(
+                    if dy <= 0.0 {
+                        CollisionProbe::Up
+                    } else {
+                        CollisionProbe::Down
+                    },
+                    x,
+                    y,
+                )
+            })?;
+        Some(())
+    }
+
+    pub(super) fn step_green_booster(
+        &mut self,
+        index: usize,
+        input: RoomInput,
+        grip: GripInput,
+        pressed: bool,
+        buttons: Option<DashButtons>,
+    ) -> Option<RoomTick> {
+        let dash_edge = pressed || buttons.is_some_and(|b| b.crouch.pressed || b.ordinary.pressed);
+        let bubble = self.boosters.get_mut(index)?;
+        let release = bubble.step_hold(dash_edge);
+        let anchor = bubble.anchor;
+        let x: f32 = match input.direction {
+            Direction::Left => -1.0,
+            Direction::Neutral => 0.0,
+            Direction::Right => 1.0,
+        };
+        let y: f32 = match grip.motion {
+            ClimbMotion::Up => -1.0,
+            ClimbMotion::Hold => 0.0,
+            ClimbMotion::Down => 1.0,
+        };
+        let scale = 3.0 / x.hypot(y).max(1.0);
+        let aim = if release {
+            [0.0, 0.0]
+        } else {
+            [x * scale, y * scale]
+        };
+        self.move_booster_pose(anchor, aim, release)?;
+        if release {
+            self.boost_hold = None;
+            let row = self.step_dash_button(input, grip, true, buttons)?;
+            self.ordinary_dash.as_mut()?.charged = true;
+            // The timed release is scheduled after the normal player update.
+            self.boost_auto_pause = !dash_edge;
+            return Some(row);
+        }
+        self.previous_jump_held = input.jump_held;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: false,
+                jumped: false,
+                blocked_x: false,
+                blocked_y: false,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
+    /// The available red bubble's bounds in world space.
+    pub fn red_booster_marker(&self) -> Option<[i64; 4]> {
+        self.red_booster
+            .as_ref()
+            .filter(|b| b.phase == RedPhase::Ready)
+            .map(|b| {
+                let [x, y] = b.anchor.map(i64::from);
+                [x - 8, y - 8, x + 8, y + 8]
+            })
+    }
+
+    fn observe_red_booster(&mut self) -> bool {
+        let (Some(bubble), Some(control)) = (&mut self.red_booster, &mut self.ordinary_dash) else {
+            return false;
+        };
+        match bubble.phase {
+            RedPhase::Returning(1) => bubble.phase = RedPhase::Ready,
+            RedPhase::Returning(ticks) => bubble.phase = RedPhase::Returning(ticks - 1),
+            RedPhase::Ready => {}
+            _ => return true,
+        }
+        if bubble.phase != RedPhase::Ready {
+            return false;
+        }
+        let x = i64::from(self.actor.horizontal.position());
+        let y = i64::from(self.actor.vertical.axis.position());
+        let [cx, cy] = [i64::from(bubble.anchor[0]), i64::from(bubble.anchor[1]) + 2];
+        let dx = cx.abs_diff(cx.clamp(x - 4, x + 4));
+        let height = if self.grip.crouched { 6 } else { 11 };
+        let dy = cy.abs_diff(cy.clamp(y - height, y - 2));
+        if dx >= 10 || dy >= 10 || dx * dx + dy * dy >= 100 {
+            return false;
+        }
+        bubble.phase = RedPhase::Holding(0);
+        self.actor.horizontal_speed = 0.0;
+        self.actor.vertical.speed = 0.0;
+        self.grip.current = None;
+        self.grip.stamina = 110.0;
+        self.grip.crouched = false;
+        control.active = None;
+        control.charged = true;
+        control.cooldown = 0.0;
+        control.refill_delay = 0.0;
+        control.button_buffer = 0.0;
+        true
+    }
+
+    pub(super) fn red_booster_driving(&self) -> bool {
+        self.red_booster
+            .as_ref()
+            .is_some_and(|b| !matches!(b.phase, RedPhase::Ready | RedPhase::Returning(_)))
+    }
+
+    pub(super) fn red_booster_freezing(&self) -> bool {
+        self.red_booster
+            .as_ref()
+            .is_some_and(|b| matches!(b.phase, RedPhase::Startup(1..=4)))
+    }
+
+    pub(super) fn step_red_booster(
+        &mut self,
+        input: RoomInput,
+        grip: GripInput,
+        pressed: bool,
+        buttons: Option<DashButtons>,
+    ) -> Option<RoomTick> {
+        let b = self.red_booster.as_ref()?;
+        let (phase, anchor) = (b.phase, b.anchor);
+        let mut motion = LocomotionTick {
+            before_move_grounded: false,
+            jumped: false,
+            blocked_x: false,
+            blocked_y: false,
+        };
+        let phase = match phase {
+            RedPhase::Holding(age) => {
+                let edge =
+                    pressed || buttons.is_some_and(|b| b.crouch.pressed || b.ordinary.pressed);
+                if age >= 16 || edge {
+                    self.move_booster_pose(anchor, [0.0; 2], true)?;
+                    // Handoff parks at the centered whole-pixel destination.
+                    for (axis, coordinate) in [
+                        (&mut self.actor.horizontal, anchor[0]),
+                        (&mut self.actor.vertical.axis, anchor[1].checked_add(7)?),
+                    ] {
+                        if axis.position() == coordinate {
+                            *axis = PixelAxis::new(coordinate);
+                        }
+                    }
+                    RedPhase::Startup(if edge { 3 } else { 4 })
+                } else {
+                    let x: f32 = match input.direction {
+                        Direction::Left => -1.0,
+                        Direction::Neutral => 0.0,
+                        Direction::Right => 1.0,
+                    };
+                    let y: f32 = match grip.motion {
+                        ClimbMotion::Up => -1.0,
+                        ClimbMotion::Hold => 0.0,
+                        ClimbMotion::Down => 1.0,
+                    };
+                    let scale = 3.0 / x.hypot(y).max(1.0);
+                    self.move_booster_pose(anchor, [x * scale, y * scale], false)?;
+                    RedPhase::Holding(age + 1)
+                }
+            }
+            RedPhase::Startup(ticks) if ticks > 0 => RedPhase::Startup(ticks - 1),
+            RedPhase::Startup(_) | RedPhase::Flight(_) => {
+                let aim = match phase {
+                    RedPhase::Flight(aim) => aim,
+                    _ => {
+                        let x = match input.direction {
+                            Direction::Left => -1,
+                            Direction::Neutral => 0,
+                            Direction::Right => 1,
+                        };
+                        let y = match grip.motion {
+                            ClimbMotion::Up => -1,
+                            ClimbMotion::Hold => 0,
+                            ClimbMotion::Down => 1,
+                        };
+                        if [x, y] == [0, 0] {
+                            [if self.grip.facing < 0 { -1 } else { 1 }, 0]
+                        } else {
+                            [x, y]
+                        }
+                    }
+                };
+                let [sx, sy] = aim;
+                let scalar = if sx != 0 && sy != 0 {
+                    240.0 * std::f32::consts::FRAC_1_SQRT_2
+                } else {
+                    240.0
+                };
+                self.actor.horizontal_speed = f32::from(sx) * scalar;
+                self.actor.vertical.speed = f32::from(sy) * scalar;
+                if sx != 0 {
+                    self.grip.facing = i32::from(sx);
+                }
+                let bounds = self.bounds;
+                let collision = &self.collision;
+                (motion.blocked_x, motion.blocked_y) =
+                    self.actor.integrate_velocity(REFERENCE_DT, |probe, x, y| {
+                        x.checked_sub(bounds.left)
+                            .zip(y.checked_sub(bounds.top))
+                            .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
+                    })?;
+                let hit_switch = sx == 1 && motion.blocked_x && self.press_temple_gate_switch();
+                if hit_switch {
+                    self.actor.horizontal_speed = f32::from(sx) * scalar;
+                    RedPhase::Flight(aim)
+                } else if motion.blocked_x || motion.blocked_y {
+                    self.actor.horizontal_speed = 0.0;
+                    self.actor.vertical.speed = 0.0;
+                    // Both axes lose their remaining fraction on an impact.
+                    self.actor.horizontal = PixelAxis::new(self.actor.horizontal.position());
+                    self.actor.vertical.axis = PixelAxis::new(self.actor.vertical.axis.position());
+                    RedPhase::Impact(7)
+                } else {
+                    RedPhase::Flight(aim)
+                }
+            }
+            RedPhase::Impact(1) => RedPhase::Returning(60),
+            RedPhase::Impact(ticks) => RedPhase::Impact(ticks - 1),
+            _ => return None,
+        };
+        self.red_booster.as_mut()?.phase = phase;
+        self.previous_jump_held = input.jump_held;
+        let left_bounds = !self.in_bounds();
+        let side_exit = self.side_exit();
+        self.ended = left_bounds || side_exit.is_some();
+        Some(RoomTick {
+            motion,
+            left_bounds,
+            side_exit,
+        })
+    }
+}

@@ -1068,6 +1068,8 @@ impl Renderer {
                 )
             }))
             .chain(room.green_booster_markers().map(|r| (r, (75, 181, 123))))
+            .chain(room.red_booster_marker().map(|r| (r, (223, 70, 76))))
+            .chain(room.temple_passage_markers().map(|r| (r, (188, 94, 125))))
             .chain(room.zip_rectangles().map(|r| (r, (227, 164, 95))))
             .chain(room.falling_rectangles().map(|(r, warning)| {
                 (

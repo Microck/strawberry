@@ -4775,3 +4775,160 @@ fn mirror_phone_rejects_air_outside_trigger_unrelated_map_and_duplicate_geometry
     children.push(duplicate);
     assert!(RoomRun::load(&m, "lvl_a-00c", checkpoint(-7, 24)).is_err());
 }
+
+fn mirror_booster_and_gate_map() -> Map<'static> {
+    let mut m = map();
+    m.name = "5-MirrorTemple";
+    let level = |name, x, entities| Node {
+        name: "level",
+        attributes: vec![
+            ("name", Value::Text(name)),
+            ("x", Value::Int(x)),
+            ("y", Value::Int(0)),
+            ("width", Value::Int(240)),
+            ("height", Value::Int(88)),
+        ],
+        children: vec![
+            Node {
+                name: "solids",
+                attributes: vec![(
+                    "innerText",
+                    Value::Text(
+                        format!("{}{}", ("0".repeat(30) + "\n").repeat(8), "1".repeat(30)).into(),
+                    ),
+                )],
+                children: vec![],
+            },
+            Node {
+                name: "entities",
+                attributes: vec![],
+                children: entities,
+            },
+        ],
+    };
+    m.root.children[0].children = vec![
+        level(
+            "lvl_a-00".into(),
+            0,
+            vec![
+                Node {
+                    name: "booster",
+                    attributes: vec![
+                        ("red", Value::Bool(true)),
+                        ("x", Value::Byte(32)),
+                        ("y", Value::Byte(32)),
+                    ],
+                    children: vec![],
+                },
+                Node {
+                    name: "dashSwitchH",
+                    attributes: vec![
+                        ("x", Value::Byte(112)),
+                        ("y", Value::Byte(24)),
+                        ("leftSide", Value::Bool(false)),
+                        ("persistent", Value::Bool(true)),
+                    ],
+                    children: vec![],
+                },
+                Node {
+                    name: "templeGate",
+                    attributes: vec![
+                        ("x", Value::Byte(148)),
+                        ("y", Value::Byte(24)),
+                        ("height", Value::Byte(40)),
+                        ("type", Value::Text("NearestSwitch".into())),
+                    ],
+                    children: vec![],
+                },
+            ],
+        ),
+        level("lvl_a-01".into(), 240, vec![]),
+    ];
+    m
+}
+
+#[test]
+fn mirror_red_booster_switch_holds_then_opens_and_persists() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, SideExit},
+    };
+    let m = mirror_booster_and_gate_map();
+    let mut run = RoomRun::load(&m, "lvl_a-00", checkpoint(32, 38)).unwrap();
+    run.enable_ordinary_dash();
+    let tick = |run: &mut RoomRun, direction| {
+        run.step_with_dash_buttons_lifecycle(
+            &m,
+            RoomInput {
+                direction,
+                jump_held: false,
+            },
+            GripInput::default(),
+            DashButtons::default(),
+        )
+        .unwrap()
+        .0
+    };
+    assert_eq!(run.temple_passage_markers().count(), 2);
+    assert!(run.red_booster_marker().is_some());
+    tick(&mut run, Direction::Neutral);
+    assert!(run.red_booster_marker().is_none());
+    for _ in 0..21 {
+        tick(&mut run, Direction::Neutral);
+    }
+    assert_eq!(run.actor.horizontal.position(), 32);
+    tick(&mut run, Direction::Neutral);
+    assert_eq!(run.actor.horizontal_speed, 240.0);
+    for _ in 0..60 {
+        tick(&mut run, Direction::Neutral);
+        if run.temple_passage_markers().count() == 1 {
+            break;
+        }
+    }
+    assert_eq!(run.actor.horizontal.position(), 108);
+    assert_eq!(run.actor.horizontal_speed, 240.0);
+    for _ in 0..22 {
+        assert_eq!(run.temple_passage_markers().count(), 1);
+        tick(&mut run, Direction::Neutral);
+    }
+    assert_eq!(run.temple_passage_markers().count(), 1);
+    tick(&mut run, Direction::Neutral);
+    assert_eq!(run.temple_passage_markers().count(), 0);
+    let next = (0..100).find_map(|_| {
+        let row = tick(&mut run, Direction::Right);
+        row.side_exit
+    });
+    assert_eq!(next, Some(SideExit::Right));
+    let mut east = run.enter_side_room(&m, SideExit::Right).unwrap();
+    let back = (0..30).find_map(|_| tick(&mut east, Direction::Left).side_exit);
+    assert_eq!(back, Some(SideExit::Left));
+    let west = east.enter_side_room(&m, SideExit::Left).unwrap();
+    assert_eq!(west.temple_passage_markers().count(), 0);
+}
+
+#[test]
+fn mirror_temple_gate_blocks_walking_without_dash_switch() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput},
+    };
+    let m = mirror_booster_and_gate_map();
+    let mut run = RoomRun::load(&m, "lvl_a-00", checkpoint(132, 64)).unwrap();
+    run.enable_ordinary_dash();
+    for _ in 0..90 {
+        let (row, _) = run
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction: Direction::Right,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(row.side_exit, None);
+    }
+    assert_eq!(run.actor.horizontal.position(), 144);
+    assert_eq!(run.temple_passage_markers().count(), 2);
+}
