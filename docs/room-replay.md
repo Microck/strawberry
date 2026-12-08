@@ -147,8 +147,9 @@ the authored rail. A fourth Enter cue at midspan starts the active breathing
 preview with a centered feather. Hold Space to rise, release to fall, and
 keep the feather in the moving band until the meter is full. The car and
 passenger stay parked during the trial, and Enter cannot skip it. Afterward,
-another Enter cue resumes the ride to the far dock. The original tutorial,
-fade, disembark, and chapter clear are not implemented.
+another Enter cue resumes the ride to the far dock. Enter there walks onto
+land, and Enter again plays the short step back before the preview wipe and
+results. The original dialogue, tutorial, and fade remain unported.
 
 Six controlled original Linux 1.4.0.0 and Rust cases matched rounded player
 position, movement speed within 0.001 pixels per second, and entry control
@@ -176,7 +177,7 @@ preview from its centered default.
 The ordinary blank-save Linux SDL campaign filled the meter, keeping the
 four prior preview clears. Two ordinary chapter-entry replays also filled
 it, one after holding the feather outside the band before correcting.
-None recorded a Golden Ridge clear. The trial uses a geometric display,
+Those replays stopped before the ending. The trial uses a geometric display,
 not the original presentation.
 
 With the restart cue aligned, two separate staged original Linux 1.4.0.0
@@ -186,6 +187,15 @@ player speed were exact; player position differed by less than 0.001
 pixels. This checks the carried pose and stops before walking onto
 land, the ending dialogue, or results.
 
-The blank-save Linux campaign and two chapter-entry replays reached the
-resting far-dock pose. The campaign still recorded four preview clears. The
-ending dialogue, results, and Golden Ridge clear remain unverified in Rust.
+With the two movement cues aligned, a staged original Linux 1.4.0.0 replay
+matched all 98 updates across the disembark and step-back windows.
+The gondola did not move, speeds matched within 0.001 pixels per second,
+and positions within 0.001 pixels. This check uses normal room collision
+and does not cover dialogue, camera or result timing.
+
+The Linux preview displays the local Cliffside results illustration and
+heading after the wipe. A replay that stops at the dock does not clear
+Golden Ridge; a separate blank-save campaign replay reached the illustration
+and saved its fifth preview clear. Two chapter-entry replays also reached
+results. This is a Strawberry preview save, not an original save or
+full chapter parity. Mirror Temple is not launched yet.

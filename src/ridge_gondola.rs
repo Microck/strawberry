@@ -27,6 +27,10 @@ pub enum GondolaPhase {
     RidingFar,
     Docking,
     FarDock,
+    Disembarking,
+    OnShore,
+    SteppingBack,
+    Finished,
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +49,10 @@ enum Beat {
     RidingFar(Ride, f32),
     Docking(Ride, u8),
     FarDock(Ride),
+    Disembarking(Ride, DockWalk),
+    OnShore(Ride),
+    SteppingBack(Ride, DockWalk),
+    Finished(Ride),
 }
 
 #[derive(Clone, Copy)]
@@ -114,7 +122,11 @@ impl GondolaScene {
             | Beat::Breathing(ride, _)
             | Beat::RidingFar(ride, _)
             | Beat::Docking(ride, _)
-            | Beat::FarDock(ride) => ride.floor(),
+            | Beat::FarDock(ride)
+            | Beat::Disembarking(ride, _)
+            | Beat::OnShore(ride)
+            | Beat::SteppingBack(ride, _)
+            | Beat::Finished(ride) => ride.floor(),
             _ => self.floor,
         }
     }
@@ -135,6 +147,10 @@ impl GondolaScene {
             Beat::RidingFar(_, _) => GondolaPhase::RidingFar,
             Beat::Docking(_, _) => GondolaPhase::Docking,
             Beat::FarDock(_) => GondolaPhase::FarDock,
+            Beat::Disembarking(_, _) => GondolaPhase::Disembarking,
+            Beat::OnShore(_) => GondolaPhase::OnShore,
+            Beat::SteppingBack(_, _) => GondolaPhase::SteppingBack,
+            Beat::Finished(_) => GondolaPhase::Finished,
         }
     }
 
@@ -172,6 +188,18 @@ impl GondolaScene {
                 ride.swing = Swing::UPRIGHT;
                 Beat::RidingFar(ride, 0.5)
             }
+            Beat::FarDock(ride) => {
+                let Some(walk) = DockWalk::new(ride, origin[0], 78, 1) else {
+                    return false;
+                };
+                Beat::Disembarking(ride, walk)
+            }
+            Beat::OnShore(ride) => {
+                let Some(walk) = DockWalk::new(ride, origin[0], 71, -1) else {
+                    return false;
+                };
+                Beat::SteppingBack(ride, walk)
+            }
             _ => return false,
         };
         true
@@ -186,6 +214,8 @@ impl GondolaScene {
                 | Beat::RidingFar(_, _)
                 | Beat::Docking(_, _)
                 | Beat::FarDock(_)
+                | Beat::OnShore(_)
+                | Beat::Finished(_)
         )
     }
 
@@ -226,8 +256,7 @@ impl GondolaScene {
                 }
             }
             Beat::Docking(mut ride, age) => {
-                // The far-dock scene resets the residual oscillation on the
-                // handoff to disembarking, which isn't playable yet.
+                // Disembarking starts from an upright gondola.
                 if age == 33 {
                     ride.swing = Swing::UPRIGHT;
                     ride.place_rider(actor, origin)?;
@@ -256,7 +285,19 @@ impl GondolaScene {
         actor.horizontal_speed += (to - actor.horizontal_speed).clamp(-1000.0 * dt, 1000.0 * dt);
     }
 
+    pub(crate) fn facing(self) -> Option<i32> {
+        match self.beat {
+            Beat::Disembarking(_, walk) | Beat::SteppingBack(_, walk) => Some(walk.direction),
+            Beat::OnShore(_) => Some(1),
+            Beat::Finished(_) => Some(-1),
+            _ => None,
+        }
+    }
+
     pub(crate) fn prepare(&mut self, actor: &mut NormalLocomotion, dt: f32) {
+        if let Beat::Disembarking(_, walk) | Beat::SteppingBack(_, walk) = &mut self.beat {
+            walk.prepare(actor, dt);
+        }
         if let Beat::Walking { first: true } = self.beat {
             if actor.horizontal_speed != 0.0 {
                 let direction = -Self::offset(*actor, self.destination).signum();
@@ -277,6 +318,7 @@ impl GondolaScene {
         &mut self,
         actor: &mut NormalLocomotion,
         from: NormalLocomotion,
+        grounded: bool,
         dt: f32,
     ) {
         match self.beat {
@@ -294,6 +336,16 @@ impl GondolaScene {
                     self.beat = Beat::Departure;
                 }
             }
+            Beat::Disembarking(ride, walk) => {
+                if walk.after_move(actor, grounded, dt) {
+                    self.beat = Beat::OnShore(ride);
+                }
+            }
+            Beat::SteppingBack(ride, walk) => {
+                if walk.after_move(actor, grounded, dt) {
+                    self.beat = Beat::Finished(ride);
+                }
+            }
             _ => {}
         }
     }
@@ -306,6 +358,41 @@ impl GondolaScene {
             true
         } else {
             Self::accelerate(actor, -new.signum() * 64.0, dt);
+            false
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DockWalk {
+    target: i32,
+    direction: i32,
+    braking: bool,
+}
+
+impl DockWalk {
+    fn new(ride: Ride, room_x: i32, offset: i32, direction: i32) -> Option<Self> {
+        Some(Self {
+            target: room_x.checked_add(ride.car[0])?.checked_add(offset)?,
+            direction,
+            braking: false,
+        })
+    }
+
+    fn prepare(&mut self, actor: &mut NormalLocomotion, dt: f32) {
+        let remain = -GondolaScene::offset(*actor, self.target) * self.direction as f32;
+        self.braking |= remain <= 2.0;
+        // Outside the braking band, integrate the previous speed first.
+        if self.braking {
+            GondolaScene::accelerate(actor, 0.0, dt);
+        }
+    }
+
+    fn after_move(self, actor: &mut NormalLocomotion, grounded: bool, dt: f32) -> bool {
+        if self.braking {
+            grounded && actor.horizontal_speed == 0.0
+        } else {
+            GondolaScene::accelerate(actor, self.direction as f32 * 64.0, dt);
             false
         }
     }

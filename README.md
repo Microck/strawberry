@@ -3,19 +3,15 @@
 Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
-The Linux campaign preview has been played from a blank save through the
-Celestial Resort results and into Golden Ridge, reaching
-the last room (`d-10`) with four preview clears. The gondola reaches its
-midpoint with Enter cues in place of dialogue. Press Enter there to try the
-active breathing trial: hold Space to rise and let go to fall. Once the meter
-fills, Enter resumes the ride. A blank-save replay reached the far dock with
-four prior preview clears. The original tutorial and the walk off the dock
-are not implemented yet, so Golden Ridge is not cleared.
+A blank-save Linux campaign preview reached the Golden Ridge results and
+recorded five preview clears. Enter stands in for gondola dialogue; during
+the breathing trial, hold Space to rise and release to fall. The original
+tutorial, dialogue, and Mirror Temple continuation are not yet implemented.
 Play Golden Ridge on its own with
 `play-ridge-preview <content-dir>`.
 The Ridge preview can play its main and heavy-wind themes and background
 ambience with `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing
-`Content`). Room-specific layers, audio mix, and the ending remain unverified.
+`Content`). Room-specific layers, the mix, and ending audio remain unverified.
 Full original-game parity remains unverified.
 
 SDL previews default to hold-to-grab. Add `--grab-mode toggle` to latch

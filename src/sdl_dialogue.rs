@@ -147,53 +147,112 @@ pub(super) enum DialogueKind {
     ResortFarewell,
 }
 
+fn english_dialogue(content: &Path) -> Result<Vec<u8>, String> {
+    let dialog = content.join("Dialog");
+    let text = crate::read_limit(
+        &dialog.join("english.txt"),
+        2 * 1024 * 1024,
+        "English dialogue",
+    )?;
+    if !matches!(
+        tokenize_section(&text, "FONT")
+            .map_err(|e| e.to_string())?
+            .as_slice(),
+        [DialogueToken::Text("Renogare,64"), ..]
+    ) {
+        return Err("unsupported English dialogue font".into());
+    }
+    Ok(text)
+}
+
+fn load_font<'a>(
+    renderer: &'a Renderer,
+    content: &Path,
+    gui: &mut GameplayAssets<'_>,
+) -> Result<(BitmapFont, FrameTexture<'a>), String> {
+    let dialog = content.join("Dialog");
+    let font = crate::read_limit(
+        &dialog.join("Fonts/renogare64.fnt"),
+        2 * 1024 * 1024,
+        "dialogue font",
+    )?;
+    let font = BitmapFont::from_xml(&font).map_err(|e| e.to_string())?;
+    if font.size != 64 || font.line_height != 64 || font.pages().len() != 1 {
+        return Err("unsupported English dialogue font layout".into());
+    }
+    let page_name = font.pages().next().unwrap();
+    let key = page_name
+        .strip_suffix(".png")
+        .filter(|p| *p == "renogare64_0")
+        .ok_or("unsupported English dialogue font page")?;
+    let texture = gui.upload(renderer, key, |sprite| {
+        sprite.untrimmed_size == font.page_size
+            && sprite
+                .draw_offset
+                .into_iter()
+                .zip([sprite.rect.width, sprite.rect.height])
+                .zip(font.page_size)
+                .all(|((start, len), size)| start >= 0 && start + i32::from(len) <= i32::from(size))
+    })?;
+    Ok((font, texture))
+}
+
+pub(super) struct LocalResultsHeading<'a> {
+    texture: FrameTexture<'a>,
+    glyphs: Vec<Glyph>,
+}
+
+impl<'a> LocalResultsHeading<'a> {
+    pub(super) fn load(renderer: &'a Renderer, content: &Path) -> Result<Self, String> {
+        let text = english_dialogue(content)?;
+        let dir = content.join("Graphics/Atlases");
+        let mut gui = GameplayAssets::open_named(&dir, "Gui")?;
+        let (font, texture) = load_font(renderer, content, &mut gui)?;
+        let glyphs = layout_end_card(&font, texture.sprite, &text, "AREACOMPLETE_NORMAL")?;
+        Ok(Self { texture, glyphs })
+    }
+
+    pub(super) fn draw(&self, x: f32, y: f32, ticks: u16) -> Result<(), String> {
+        draw_results_heading(&self.texture, &self.glyphs, x, y, ticks)
+    }
+}
+
+fn draw_results_heading(
+    texture: &FrameTexture<'_>,
+    glyphs: &[Glyph],
+    x: f32,
+    y: f32,
+    ticks: u16,
+) -> Result<(), String> {
+    let scale = 1.65;
+    for (i, glyph) in glyphs.iter().enumerate() {
+        if usize::from(ticks) < i * 2 {
+            continue;
+        }
+        let age = usize::from(ticks) - i * 2;
+        let rise = (12_usize.saturating_sub(age) as f32) * 3.0;
+        let at = [
+            x + glyph.dest.x as f32 * scale,
+            y + glyph.dest.y as f32 * scale + rise,
+        ];
+        let size = [glyph.dest.w as f32 * scale, glyph.dest.h as f32 * scale];
+        let shadow = hud_rect([at[0] + 4.0, at[1] + 7.0], size);
+        texture.draw_region(&glyph.source, &shadow, (26, 19, 34))?;
+        texture.draw_region(&glyph.source, &hud_rect(at, size), (255, 247, 234))?;
+    }
+    Ok(())
+}
+
 impl<'a> DialogueAssets<'a> {
     pub(super) fn load(
         renderer: &'a Renderer,
         content: &Path,
         kind: DialogueKind,
     ) -> Result<Self, String> {
-        let dialog = content.join("Dialog");
-        let text = crate::read_limit(
-            &dialog.join("english.txt"),
-            2 * 1024 * 1024,
-            "English dialogue",
-        )?;
-        if !matches!(
-            tokenize_section(&text, "FONT")
-                .map_err(|e| e.to_string())?
-                .as_slice(),
-            [DialogueToken::Text("Renogare,64"), ..]
-        ) {
-            return Err("unsupported English dialogue font".into());
-        }
-        let font = crate::read_limit(
-            &dialog.join("Fonts/renogare64.fnt"),
-            2 * 1024 * 1024,
-            "dialogue font",
-        )?;
-        let font = BitmapFont::from_xml(&font).map_err(|e| e.to_string())?;
-        if font.size != 64 || font.line_height != 64 || font.pages().len() != 1 {
-            return Err("unsupported English dialogue font layout".into());
-        }
-        let page_name = font.pages().next().unwrap();
-        let key = page_name
-            .strip_suffix(".png")
-            .filter(|p| *p == "renogare64_0")
-            .ok_or("unsupported English dialogue font page")?;
+        let text = english_dialogue(content)?;
         let dir = content.join("Graphics/Atlases");
         let mut gui = GameplayAssets::open_named(&dir, "Gui")?;
-        let texture = gui.upload(renderer, key, |sprite| {
-            sprite.untrimmed_size == font.page_size
-                && sprite
-                    .draw_offset
-                    .into_iter()
-                    .zip([sprite.rect.width, sprite.rect.height])
-                    .zip(font.page_size)
-                    .all(|((start, len), size)| {
-                        start >= 0 && start + i32::from(len) <= i32::from(size)
-                    })
-        })?;
+        let (font, texture) = load_font(renderer, content, &mut gui)?;
         let key = match kind {
             DialogueKind::Prologue => "CH0_GRANNY",
             DialogueKind::Campfire => "CH1_END",
@@ -397,25 +456,7 @@ impl<'a> DialogueAssets<'a> {
     }
 
     pub(super) fn draw_results_heading(&self, x: f32, y: f32, ticks: u16) -> Result<(), String> {
-        let scale = 1.65;
-        for (i, glyph) in self.end_card.iter().enumerate() {
-            if usize::from(ticks) < i * 2 {
-                continue;
-            }
-            let age = usize::from(ticks) - i * 2;
-            let rise = (12_usize.saturating_sub(age) as f32) * 3.0;
-            let at = [
-                x + glyph.dest.x as f32 * scale,
-                y + glyph.dest.y as f32 * scale + rise,
-            ];
-            let size = [glyph.dest.w as f32 * scale, glyph.dest.h as f32 * scale];
-            let shadow = hud_rect([at[0] + 4.0, at[1] + 7.0], size);
-            self.texture
-                .draw_region(&glyph.source, &shadow, (26, 19, 34))?;
-            self.texture
-                .draw_region(&glyph.source, &hud_rect(at, size), (255, 247, 234))?;
-        }
-        Ok(())
+        draw_results_heading(&self.texture, &self.end_card, x, y, ticks)
     }
 
     /// Draw the local two-line end card. The world snow, title fanfare and

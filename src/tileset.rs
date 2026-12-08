@@ -358,6 +358,7 @@ impl<'a> Tilesets<'a> {
 pub enum ResultsChapter {
     City,
     Resort,
+    Ridge,
 }
 
 impl ResultsChapter {
@@ -365,6 +366,7 @@ impl ResultsChapter {
         match self {
             Self::City => "ForsakenCity",
             Self::Resort => "CelestialResort",
+            Self::Ridge => "Cliffside",
         }
     }
 }
