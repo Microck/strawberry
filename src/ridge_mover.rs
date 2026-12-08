@@ -105,7 +105,7 @@ impl RidgeMover {
         self.primary == 1
     }
 
-    /// The intermediate solid is returned when both axes need a separate carry.
+    /// Intermediate solid positions let the room carry riders in move order.
     pub(crate) fn step(
         &mut self,
         rider: bool,
@@ -114,8 +114,8 @@ impl RidgeMover {
         blocked: impl Fn(SolidRect) -> bool,
         player: SolidRect,
         protect_rider: impl Fn(SolidRect, SolidRect) -> bool,
-    ) -> Option<Option<SolidRect>> {
-        let mut corner = None;
+    ) -> Option<[Option<SolidRect>; 3]> {
+        let mut path = [None; 3];
         self.phase = match self.phase {
             Phase::Idle if rider => Phase::Starting(0.2),
             Phase::Idle => Phase::Idle,
@@ -147,6 +147,18 @@ impl RidgeMover {
                 };
                 let secondary = 1 - self.primary;
                 let travel = self.move_axis(self.primary, distance * self.sign as f32, &blocked)?;
+                let still_blocked = if travel.blocked {
+                    let before = self.solid()?;
+                    if let Some(after_side) = self.try_corner(&blocked)? {
+                        path[0] = Some(before);
+                        path[1] = Some(after_side);
+                        false
+                    } else {
+                        true
+                    }
+                } else {
+                    false
+                };
                 if steering != 0 {
                     let before_secondary = self.solid()?;
                     let home = *self;
@@ -166,12 +178,12 @@ impl RidgeMover {
                         accepted = position[secondary];
                     }
                     if accepted != self.offset[secondary].position() {
-                        corner = Some(before_secondary);
+                        path[2] = Some(before_secondary);
                     }
                     self.offset[secondary] =
                         PixelAxis::from_snapshot(accepted, intended.remainder())?;
                 }
-                self.stalled = if travel.blocked {
+                self.stalled = if still_blocked {
                     self.stalled + dt
                 } else {
                     0.0
@@ -201,7 +213,34 @@ impl RidgeMover {
                 Phase::Idle
             }
         };
-        Some(corner)
+        Some(path)
+    }
+
+    // A blocked forward step can use a small perpendicular correction.
+    // Probe the destination before moving either axis; keep the two exact
+    // displacements separate for riders and nearby actors.
+    fn try_corner(&mut self, blocked: impl Fn(SolidRect) -> bool) -> Option<Option<SolidRect>> {
+        let secondary = 1 - self.primary;
+        let start = self.offset.map(PixelAxis::position);
+        for amount in 1..=3 {
+            for side in [amount, -amount] {
+                let mut next = start;
+                next[self.primary] += self.sign;
+                next[secondary] += side;
+                if next.iter().any(|v| v.unsigned_abs() > 32_768) || blocked(self.at(next)) {
+                    continue;
+                }
+                self.offset[secondary] =
+                    PixelAxis::from_snapshot(next[secondary], self.offset[secondary].remainder())?;
+                let after_side = self.solid()?;
+                self.offset[self.primary] = PixelAxis::from_snapshot(
+                    next[self.primary],
+                    self.offset[self.primary].remainder(),
+                )?;
+                return Some(Some(after_side));
+            }
+        }
+        Some(None)
     }
 
     fn move_axis(
@@ -313,5 +352,51 @@ mod tests {
         assert_eq!(sliding.top, 12);
         assert!(sliding.left > 60);
         assert!(matches!(mover.phase, Phase::Moving));
+    }
+
+    #[test]
+    fn primary_step_uses_nearest_corner_and_prefers_positive_on_a_tie() {
+        let mut mover = block(false);
+        mover.speed = 60.0;
+        mover.phase = Phase::Moving;
+        let home = mover.home();
+        let path = mover
+            .step(
+                false,
+                None,
+                REFERENCE_DT,
+                |rect| rect.left > 16 && (14..=18).contains(&rect.top),
+                away(),
+                |_, _| false,
+            )
+            .unwrap();
+        assert_eq!(path[0], Some(home));
+        let side = path[1].unwrap();
+        assert_eq!((side.left, side.top), (16, 19));
+        let arrived = mover.solid().unwrap();
+        assert_eq!((arrived.left, arrived.top), (17, 19));
+        assert_eq!(mover.stalled, 0.0);
+    }
+
+    #[test]
+    fn primary_collision_does_not_skip_an_obstacle_needing_four_pixels() {
+        let mut mover = block(false);
+        mover.speed = 60.0;
+        mover.phase = Phase::Moving;
+        let home = mover.home();
+        for _ in 0..15 {
+            mover
+                .step(
+                    false,
+                    None,
+                    REFERENCE_DT,
+                    |rect| rect.left > 16 && (13..=19).contains(&rect.top),
+                    away(),
+                    |_, _| false,
+                )
+                .unwrap();
+            assert_eq!(mover.solid(), Some(home));
+        }
+        assert!(matches!(mover.phase, Phase::Breaking(_)));
     }
 }
