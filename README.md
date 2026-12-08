@@ -7,6 +7,9 @@ The Linux campaign preview includes Prologue, Forsaken City, Old Site, and
 Celestial Resort. A chapter-start Resort replay recorded a preview clear;
 the blank-save run has reached its refill corridor. A separate Golden Ridge
 replay reaches `b-08` from chapter entry (`play-ridge-preview <content-dir>`).
+The Ridge preview can play its main theme with
+`STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing `Content`).
+Room-specific layers, wind music, and the ending are not verified.
 Full original-game parity remains unverified.
 
 SDL previews default to hold-to-grab. Add `--grab-mode toggle` to latch
