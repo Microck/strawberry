@@ -476,6 +476,7 @@ pub struct RoomRun {
     clouds: Vec<Cloud>,
     ridge_gates: Vec<RidgeGate>,
     gondola: Option<GondolaScene>,
+    mirror_entrance: Option<usize>,
     ridge_movers: Vec<RidgeMover>,
     boosters: Vec<GreenBooster>,
     boost_hold: Option<usize>,
@@ -727,6 +728,7 @@ impl RoomRun {
             clouds,
             ridge_gates,
             gondola,
+            mirror_entrance: None,
             ridge_movers,
             boosters: GreenBooster::load(room)?,
             boost_hold: None,
@@ -796,6 +798,48 @@ impl RoomRun {
         } else {
             11
         }
+    }
+
+    pub const MIRROR_ENTRANCE_CUES: [u16; 4] = [0, 1, 1, 2];
+
+    /// Only a new Mirror Temple preview starts this scene, not a room replay.
+    pub fn enable_mirror_entrance(&mut self, map: &Map<'_>) -> bool {
+        if map.name != "5-MirrorTemple" || self.name != "lvl_a-00b" {
+            return false;
+        }
+        self.mirror_entrance = Some(0);
+        self.grip.facing = -1;
+        true
+    }
+
+    pub fn mirror_entrance_facing(&self) -> Option<Direction> {
+        self.mirror_entrance.map(|cue| {
+            if cue == 0 {
+                Direction::Left
+            } else {
+                Direction::Right
+            }
+        })
+    }
+
+    pub fn mirror_entrance_cue(&mut self, id: u16) -> bool {
+        let Some(next) = &mut self.mirror_entrance else {
+            return false;
+        };
+        if Self::MIRROR_ENTRANCE_CUES.get(*next) != Some(&id) {
+            return false;
+        }
+        *next += 1;
+        self.grip.facing = 1;
+        true
+    }
+
+    pub fn mirror_entrance_finish(&mut self) -> bool {
+        if self.mirror_entrance != Some(Self::MIRROR_ENTRANCE_CUES.len()) {
+            return false;
+        }
+        self.mirror_entrance = None;
+        true
     }
 
     pub fn gondola_phase(&self) -> GondolaPhase {
@@ -3581,7 +3625,7 @@ impl RoomRun {
                 self.refill_freeze -= 1;
                 LifecycleEvent::Active
             }
-            Recovery::Active if self.old_site_wake.is_some() => {
+            Recovery::Active if self.old_site_wake.is_some() || self.mirror_entrance.is_some() => {
                 self.old_site_wake = self
                     .old_site_wake
                     .and_then(|age| (age + 1 < OLD_SITE_WAKE_TICKS).then_some(age + 1));

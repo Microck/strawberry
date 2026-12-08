@@ -332,6 +332,7 @@ struct PreviewOptions<'a> {
     old_site_story: Option<&'a Path>,
     resort_intro: Option<&'a Path>,
     ridge_story: Option<&'a Path>,
+    mirror_intro: Option<&'a Path>,
     old_site_wake: bool,
     dormant_dreams: bool,
     dream_dash: bool,
@@ -421,6 +422,7 @@ fn play_room(
             old_site_story: None,
             resort_intro: None,
             ridge_story: None,
+            mirror_intro: None,
             old_site_wake: false,
             dormant_dreams,
             dream_dash,
@@ -440,6 +442,7 @@ enum PreviewChapter {
     OldSite,
     CelestialResort,
     GoldenRidge,
+    MirrorTemple,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -450,6 +453,7 @@ impl PreviewChapter {
         Self::OldSite,
         Self::CelestialResort,
         Self::GoldenRidge,
+        Self::MirrorTemple,
     ];
 
     fn command(self) -> &'static str {
@@ -459,6 +463,7 @@ impl PreviewChapter {
             Self::OldSite => "play-old-site-preview",
             Self::CelestialResort => "play-resort-preview",
             Self::GoldenRidge => "play-ridge-preview",
+            Self::MirrorTemple => "play-mirror-temple-preview",
         }
     }
 
@@ -469,6 +474,7 @@ impl PreviewChapter {
             Self::OldSite => ("Maps/2-OldSite.bin", "lvl_start"),
             Self::CelestialResort => ("Maps/3-CelestialResort.bin", "lvl_s0"),
             Self::GoldenRidge => ("Maps/4-GoldenRidge.bin", "lvl_a-00"),
+            Self::MirrorTemple => ("Maps/5-MirrorTemple.bin", "lvl_a-00b"),
         }
     }
 }
@@ -516,9 +522,10 @@ fn play_chapter(
     )?;
     let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
     let [x, y] = match chapter {
-        PreviewChapter::OldSite | PreviewChapter::CelestialResort | PreviewChapter::GoldenRidge => {
-            RoomRun::spawn_at(&map, room, 0)
-        }
+        PreviewChapter::OldSite
+        | PreviewChapter::CelestialResort
+        | PreviewChapter::GoldenRidge
+        | PreviewChapter::MirrorTemple => RoomRun::spawn_at(&map, room, 0),
         _ => RoomRun::single_spawn(&map, room),
     }
     .map_err(|e| e.to_string())?;
@@ -542,6 +549,7 @@ fn play_chapter(
             old_site_wake: matches!(chapter, PreviewChapter::OldSite),
             resort_intro: matches!(chapter, PreviewChapter::CelestialResort).then_some(content),
             ridge_story: matches!(chapter, PreviewChapter::GoldenRidge).then_some(content),
+            mirror_intro: matches!(chapter, PreviewChapter::MirrorTemple).then_some(content),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
             dream_dash: false,
             follow: true,
@@ -622,7 +630,10 @@ fn play_viewport(
                         .map(sdl_frontend::SceneContent::OldSite)
                 })
                 .or(options.resort_intro.map(sdl_frontend::SceneContent::Resort))
-                .or(options.ridge_story.map(sdl_frontend::SceneContent::Ridge)),
+                .or(options.ridge_story.map(sdl_frontend::SceneContent::Ridge))
+                .or(options
+                    .mirror_intro
+                    .map(sdl_frontend::SceneContent::MirrorTemple)),
         },
         |name| {
             let level = map
@@ -665,6 +676,9 @@ fn play_viewport(
                 }
                 if options.old_site_wake {
                     viewport.enable_old_site_wake();
+                }
+                if options.mirror_intro.is_some() && !viewport.enable_mirror_entrance(map) {
+                    return Err("unsupported Mirror Temple entrance".into());
                 }
                 viewport
                     .enable_city_ending(map)
@@ -784,6 +798,10 @@ fn run() -> Result<ExitCode, String> {
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-ridge-preview") => {
             return play_chapter_preview(args, PreviewChapter::GoldenRidge)
+        }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-mirror-temple-preview") => {
+            return play_chapter_preview(args, PreviewChapter::MirrorTemple)
         }
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {

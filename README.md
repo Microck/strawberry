@@ -3,12 +3,14 @@
 Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
-A blank-save Linux campaign preview reached the Golden Ridge results and
-recorded five preview clears. Enter stands in for gondola dialogue; during
-the breathing trial, hold Space to rise and release to fall. The original
-tutorial, dialogue, and Mirror Temple continuation are not yet implemented.
-Play Golden Ridge on its own with
-`play-ridge-preview <content-dir>`.
+A blank-save Linux campaign preview reached the Golden Ridge results,
+recorded five preview clears, and entered Mirror Temple. Theo’s entrance
+dialogue and the first hallway are playable; Mirror Temple is not cleared.
+In Golden Ridge, Enter stands in for gondola dialogue. Hold Space to rise
+and release to fall during the breathing trial; the original tutorial is
+not implemented. Run either chapter on its own with
+`play-ridge-preview <content-dir>` or
+`play-mirror-temple-preview <content-dir>`.
 The Ridge preview can play its main and heavy-wind themes and background
 ambience with `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing
 `Content`). Room-specific layers, the mix, and ending audio remain unverified.

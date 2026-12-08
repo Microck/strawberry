@@ -19,6 +19,7 @@ const LABELS: [&str; PLAYABLE_CHAPTERS] = [
     "Old Site",
     "Celestial Resort",
     "Golden Ridge",
+    "Mirror Temple",
 ];
 const WINDOW_LABELS: [&std::ffi::CStr; PLAYABLE_CHAPTERS] = [
     c"Strawberry preview | Prologue",
@@ -26,6 +27,7 @@ const WINDOW_LABELS: [&std::ffi::CStr; PLAYABLE_CHAPTERS] = [
     c"Strawberry preview | Old Site",
     c"Strawberry preview | Celestial Resort",
     c"Strawberry preview | Golden Ridge",
+    c"Strawberry preview | Mirror Temple",
 ];
 
 struct LabelFont<'a> {
@@ -96,13 +98,13 @@ fn draw_menu(
     text.draw("Strawberry", 34, 12, 0.41, (252, 227, 240))?;
     text.draw("Chapter preview", 35, 44, 0.23, (172, 173, 209))?;
     for (i, label) in LABELS.into_iter().enumerate() {
-        let line = 63 + i as i32 * 20;
+        let line = 59 + i as i32 * 17;
         let selected = cursor.selected() as usize == i;
         if selected {
             renderer.color((68, 42, 75))?;
-            renderer.fill(28, line, WIDTH - 56, 18)?;
+            renderer.fill(28, line, WIDTH - 56, 16)?;
             renderer.color((230, 102, 150))?;
-            renderer.fill(28, line, 2, 18)?;
+            renderer.fill(28, line, 2, 16)?;
         }
         let unlocked = cursor.unlocked(i as u8);
         let color = if unlocked {

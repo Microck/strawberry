@@ -4497,3 +4497,78 @@ fn golden_ridge_gondola_requires_both_walks_after_docking() {
     assert_eq!(run.gondola_floor_marker(), floor);
     assert!(!run.gondola_cue());
 }
+
+#[test]
+fn mirror_entrance_locks_normal_controls_until_the_ordered_dialogue_closes() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+
+    let mut m = map();
+    m.name = "5-MirrorTemple";
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[0].1 = Value::Text("lvl_a-00b".into());
+    let start = checkpoint(-16, 24);
+    let mut run = RoomRun::load(&m, "lvl_a-00b", start).unwrap();
+    run.enable_ordinary_dash();
+    run.enable_buffered_jump();
+    assert!(run.mirror_entrance_facing().is_none());
+    assert!(run.enable_mirror_entrance(&m));
+    assert_eq!(run.mirror_entrance_facing(), Some(Direction::Left));
+    assert!(!run.mirror_entrance_finish());
+    assert!(!run.mirror_entrance_cue(1));
+    let right = RoomInput {
+        direction: Direction::Right,
+        jump_held: true,
+    };
+    for _ in 0..64 {
+        let (tick, life) = run
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                right,
+                GripInput::default(),
+                DashButtons {
+                    ordinary: DashInput {
+                        pressed: true,
+                        held: true,
+                    },
+                    ..DashButtons::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(life, LifecycleEvent::Active);
+        assert!(tick.side_exit.is_none() && !tick.left_bounds && !tick.motion.jumped);
+        assert_eq!(run.actor.horizontal, start.horizontal);
+        assert_eq!(run.actor.vertical.axis, start.vertical.axis);
+        assert_eq!(
+            (run.actor.horizontal_speed, run.actor.vertical.speed),
+            (0.0, 0.0)
+        );
+    }
+    assert!(run.mirror_entrance_cue(0));
+    assert_eq!(run.mirror_entrance_facing(), Some(Direction::Right));
+    assert!(run.mirror_entrance_cue(1));
+    assert!(!run.mirror_entrance_cue(2));
+    assert!(run.mirror_entrance_cue(1));
+    assert!(run.mirror_entrance_cue(2));
+    assert!(!run.mirror_entrance_cue(2));
+    assert_eq!(run.mirror_entrance_facing(), Some(Direction::Right));
+    assert!(run.mirror_entrance_finish());
+    assert!(run.mirror_entrance_facing().is_none());
+    assert!(!run.mirror_entrance_finish());
+    let no_jump = RoomInput {
+        jump_held: false,
+        ..right
+    };
+    for _ in 0..3 {
+        run.step_with_dash_buttons_lifecycle(
+            &m,
+            no_jump,
+            GripInput::default(),
+            DashButtons::default(),
+        )
+        .unwrap();
+    }
+    assert!(run.actor.horizontal.position() > start.horizontal.position());
+}
