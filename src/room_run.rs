@@ -1,4 +1,5 @@
 //! Runtime for one authored room, with explicit checkpoints and exit boundaries.
+pub use crate::ridge_gondola::GondolaPhase;
 
 use std::{
     cell::Cell,
@@ -28,6 +29,7 @@ use crate::{
     resort_pursuit::{self, Contact as RooftopContact, RooftopPursuit},
     resort_roof::{RooftopEndingRun, RooftopIntro},
     ridge_gate::RidgeGate,
+    ridge_gondola::GondolaApproach,
     ridge_mover::RidgeMover,
     room_collision::{coord, BridgeSimulation, DashBlock, DreamRect, RoomCollision, SolidRect},
     room_lock::{self, KeyInventory, RoomKey, RoomLock},
@@ -473,6 +475,7 @@ pub struct RoomRun {
     resort_triggers: Vec<TriggerStrip>,
     clouds: Vec<Cloud>,
     ridge_gates: Vec<RidgeGate>,
+    gondola_approach: Option<GondolaApproach>,
     ridge_movers: Vec<RidgeMover>,
     boosters: Vec<GreenBooster>,
     boost_hold: Option<usize>,
@@ -676,6 +679,12 @@ impl RoomRun {
             None
         };
         collision.switch_solid = switch_gate.as_ref().map(SwitchGate::solid);
+        let gondola_approach = if map.name == "4-GoldenRidge" && name == "lvl_d-10" {
+            GondolaApproach::load(room, bounds.left)?
+        } else {
+            None
+        };
+        collision.gondola_solid = gondola_approach.map(GondolaApproach::floor);
         Ok(Self {
             name: name.to_owned(),
             bounds,
@@ -717,6 +726,7 @@ impl RoomRun {
             resort_triggers: Vec::new(),
             clouds,
             ridge_gates,
+            gondola_approach,
             ridge_movers,
             boosters: GreenBooster::load(room)?,
             boost_hold: None,
@@ -786,6 +796,55 @@ impl RoomRun {
         } else {
             11
         }
+    }
+
+    pub fn gondola_phase(&self) -> GondolaPhase {
+        self.gondola_approach
+            .map_or_else(GondolaPhase::default, GondolaApproach::phase)
+    }
+
+    pub fn gondola_floor_marker(&self) -> Option<[i64; 4]> {
+        self.collision.gondola_solid.map(|body| {
+            let [x, y] = [i64::from(self.bounds.left), i64::from(self.bounds.top)];
+            [
+                x + i64::from(body.left),
+                y + i64::from(body.top),
+                x + i64::from(body.right),
+                y + i64::from(body.bottom),
+            ]
+        })
+    }
+
+    fn step_gondola_approach(&mut self) -> Option<RoomTick> {
+        let scene = self.gondola_approach.as_mut()?;
+        let mut actor = self.actor;
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(self.bounds.left)
+                .zip(y.checked_sub(self.bounds.top))
+                .is_none_or(|(x, y)| self.collision.blocks_posture(probe, x, y, false))
+        };
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+        let before = actor;
+        scene.prepare(&mut actor, REFERENCE_DT);
+        story::settle(&mut actor, grounded, true, REFERENCE_DT);
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
+        scene.after_move(&mut actor, before, REFERENCE_DT);
+        if actor.horizontal_speed != 0.0 {
+            self.grip.facing = actor.horizontal_speed.signum() as i32;
+        }
+        self.actor = actor;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
     }
 
     pub fn story_locked(&self) -> bool {
@@ -3491,6 +3550,12 @@ impl RoomRun {
                 ));
             }
             Recovery::Active => {
+                if self.gondola_phase() != GondolaPhase::Exploring {
+                    let row = self
+                        .step_gondola_approach()
+                        .ok_or(TerrainError("invalid gondola approach motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
                 if self.clutter_press.is_some() {
                     let row = self
                         .step_clutter_press(input)
@@ -3585,6 +3650,12 @@ impl RoomRun {
                         strip.advance(self.actor, height, REFERENCE_DT);
                     }
                 }
+                let start_gondola = !handing_off
+                    && !dash_frozen
+                    && self
+                        .gondola_approach
+                        .as_mut()
+                        .is_some_and(|scene| scene.sample(self.actor));
                 let before_clouds = self.actor;
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
@@ -3737,6 +3808,9 @@ impl RoomRun {
                 .or_else(|| spike_death.map(|p| (SPIKE_RELOAD_TICKS, p.spawn)))
                 .or_else(|| fall_death.map(|p| (DEATH_RELOAD_TICKS, p.spawn)));
                 if let Some((ticks, spawn)) = death {
+                    if let Some(scene) = self.gondola_approach.as_mut() {
+                        scene.reset();
+                    }
                     self.badeline_death = chaser_death;
                     self.dust_death = dust_death;
                     self.rooftop_death = rooftop_death;
@@ -3765,6 +3839,13 @@ impl RoomRun {
                     }
                 }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
+                    if start_gondola {
+                        if let Some(scene) = self.gondola_approach.as_mut() {
+                            scene.start();
+                            self.grip.current = None;
+                            self.grip.crouched = false;
+                        }
+                    }
                     self.sample_city_ending();
                     if let Some(hall) = &mut self.resort_hallway {
                         hall.observe(self.actor.horizontal.position());

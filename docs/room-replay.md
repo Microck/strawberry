@@ -136,3 +136,16 @@ releasing without moving away, and a no-grab control. Three short-grab probes
 return the player to the starting platform after five updates to isolate the
 block's fall. The samples stop before block cleanup or player respawn;
 they do not verify the c-09 exit.
+
+## Golden Ridge gondola approach
+
+The Linux preview loads the stationary gondola floor in the last room. The
+first scripted walk takes control beyond the station's approach threshold
+and stops on the car. It does not board or move the gondola, play the
+breathing sequence, or record a chapter clear.
+
+Six controlled original Linux 1.4.0.0 and Rust cases matched rounded player
+position, movement speed within 0.001 pixels per second, and entry control
+lock for 625 updates. These include first entry on foot, a stationary miss,
+three stationary triggers, and an airborne trigger and landing. The
+comparison ends at the first stopped walk, not at a dialogue or ride result.

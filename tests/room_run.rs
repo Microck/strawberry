@@ -4209,3 +4209,65 @@ fn golden_ridge_c09_uses_its_touch_switch_without_enabling_other_maps() {
     let other = RoomRun::load(&m, "lvl_c-09", checkpoint(-24, 24)).unwrap();
     assert_eq!(other.old_site_switch_markers().count(), 0);
 }
+
+#[test]
+fn golden_ridge_gondola_approach_keeps_normal_controls_until_the_strict_edge() {
+    use strawberry_parity::room_run::{GondolaPhase, GripInput, LifecycleEvent};
+
+    let mut m = dash_refill_room();
+    m.name = "4-GoldenRidge";
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[0].1 = Value::Text("lvl_d-10".into());
+    level.children[0].children = vec![Node {
+        name: "gondola",
+        attributes: vec![
+            ("x", Value::Short(160)),
+            ("y", Value::Byte(112)),
+            ("active", Value::Bool(true)),
+        ],
+        children: vec![],
+    }];
+    level.children.push(Node {
+        name: "solids",
+        attributes: vec![(
+            "innerText",
+            Value::Text(format!("{}{}", "\n".repeat(14), "1".repeat(16)).into()),
+        )],
+        children: vec![],
+    });
+
+    let neutral = RoomInput::from_code(b'0').unwrap();
+    let grip = GripInput::default();
+    let mut at_edge = RoomRun::load(&m, "lvl_d-10", checkpoint(16, 120)).unwrap();
+    at_edge.enable_ordinary_dash();
+    for _ in 0..10 {
+        at_edge
+            .step_with_dash_lifecycle(&m, neutral, grip, false)
+            .unwrap();
+        assert_eq!(at_edge.gondola_phase(), GondolaPhase::Exploring);
+    }
+
+    for (x, y) in [(17, 120), (40, 100), (95, 120)] {
+        let mut run = RoomRun::load(&m, "lvl_d-10", checkpoint(x, y)).unwrap();
+        run.enable_ordinary_dash();
+        assert_eq!(run.gondola_floor_marker(), Some([32, 120, 96, 128]));
+        run.step_with_dash_lifecycle(&m, neutral, grip, false)
+            .unwrap();
+        assert_eq!(run.gondola_phase(), GondolaPhase::Exploring);
+        run.step_with_dash_lifecycle(&m, neutral, grip, false)
+            .unwrap();
+        assert_eq!(run.gondola_phase(), GondolaPhase::Approach);
+        // Ordinary controls stay ignored through the authored approach.
+        let left_jump = RoomInput::from_code(b'5').unwrap();
+        for _ in 0..100 {
+            let (_, event) = run
+                .step_with_dash_lifecycle(&m, left_jump, grip, true)
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+        }
+        assert_eq!(run.gondola_phase(), GondolaPhase::Waiting);
+        assert!(run.actor.horizontal.position().abs_diff(80) <= 1);
+        assert_eq!(run.actor.vertical.axis.position(), 120);
+        assert_eq!(run.actor.horizontal_speed, 0.0);
+    }
+}

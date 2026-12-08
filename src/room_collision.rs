@@ -124,6 +124,7 @@ pub struct RoomCollision {
     pub(crate) ridge_mover_solids: Vec<Option<SolidRect>>,
     pub(crate) ridge_solids: Vec<Option<SolidRect>>,
     pub(crate) lobby_solid: Option<SolidRect>,
+    pub(crate) gondola_solid: Option<SolidRect>,
     pub(crate) clutter_solids: Vec<SolidRect>,
     pub(crate) falling_solids: Vec<Option<SolidRect>>,
     pub(crate) crumbles: Option<Vec<CrumbleBlock>>,
@@ -279,6 +280,7 @@ impl RoomCollision {
             ridge_solids: Vec::new(),
             ridge_mover_solids: Vec::new(),
             lobby_solid: None,
+            gondola_solid: None,
             clutter_solids: Vec::new(),
             crumbles: None,
             dash_blocks: None,
@@ -609,7 +611,7 @@ impl RoomCollision {
                 .zip_solids
                 .iter()
                 .chain(&self.falling_solids)
-                .chain([&self.switch_solid, &self.lobby_solid])
+                .chain([&self.switch_solid, &self.lobby_solid, &self.gondola_solid])
                 .chain(&self.lock_solids)
                 .chain(&self.ridge_solids)
                 .chain(&self.ridge_mover_solids)
