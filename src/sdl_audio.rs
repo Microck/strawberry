@@ -91,12 +91,13 @@ impl Cue {
     ];
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Track {
     Prologue,
     City,
     ResortIntro,
     RidgeMain,
+    RidgeWind,
     ResortExplore,
     ResortOshiro,
     OldSiteBeginning,
@@ -114,6 +115,7 @@ impl Track {
             Self::Prologue => c"event:/music/lvl0/intro",
             Self::City => c"event:/music/lvl1/main",
             Self::RidgeMain => c"event:/music/lvl4/main",
+            Self::RidgeWind => c"event:/music/lvl4/heavy_winds",
             Self::ResortIntro => c"event:/music/lvl3/intro",
             Self::ResortExplore => c"event:/music/lvl3/explore",
             Self::ResortOshiro => c"event:/music/lvl3/oshiro_theme",
@@ -125,6 +127,57 @@ impl Track {
             Self::OldSiteDreamPhoneEnd => c"event:/music/lvl2/phone_end",
             Self::OldSiteAwake => c"event:/music/lvl2/awake",
         }
+    }
+}
+
+/// Empty room fields retain the current session theme, including silence.
+pub(super) struct RidgeMusic<'a> {
+    overrides: std::collections::BTreeMap<&'a str, Option<Track>>,
+    current: Option<Track>,
+}
+
+impl<'a> RidgeMusic<'a> {
+    pub(super) fn from_map(map: &'a strawberry_parity::map::Map<'_>) -> Self {
+        use strawberry_parity::map::Value;
+
+        let overrides = map
+            .root
+            .children
+            .iter()
+            .filter(|node| node.name == "levels")
+            .flat_map(|node| &node.children)
+            .filter_map(|room| {
+                let text = |attribute| {
+                    room.attributes.iter().find_map(|(key, value)| {
+                        if *key == attribute {
+                            if let Value::Text(value) = value {
+                                return Some(value.as_ref());
+                            }
+                        }
+                        None
+                    })
+                };
+                let name = text("name")?;
+                let track = match text("music")? {
+                    "music_cliffside_heavywinds" => Some(Track::RidgeWind),
+                    "null" => None,
+                    _ => return None,
+                };
+                Some((name, track))
+            })
+            .collect();
+
+        Self {
+            overrides,
+            current: Some(Track::RidgeMain),
+        }
+    }
+
+    pub(super) fn enter(&mut self, room: &str) -> Option<Track> {
+        if let Some(track) = self.overrides.get(room) {
+            self.current = *track;
+        }
+        self.current
     }
 }
 
@@ -377,5 +430,46 @@ impl Drop for GameAudio {
         unsafe {
             (self.release)(self.studio.as_ptr());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use strawberry_parity::map::{Map, Node, Value};
+
+    #[test]
+    fn ridge_room_overrides_distinguish_inherit_from_stop() {
+        let room = |name, music| Node {
+            name: "level",
+            attributes: vec![("name", Value::Text(name)), ("music", Value::Text(music))],
+            children: vec![],
+        };
+        let map = Map {
+            name: "synthetic",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![
+                        room("start".into(), "".into()),
+                        room("winds".into(), "music_cliffside_heavywinds".into()),
+                        room("middle".into(), "".into()),
+                        room("stop".into(), "null".into()),
+                        room("unknown".into(), "not-a-supported-event".into()),
+                    ],
+                }],
+            },
+        };
+        let mut music = RidgeMusic::from_map(&map);
+        assert_eq!(music.enter("start"), Some(Track::RidgeMain));
+        assert_eq!(music.enter("winds"), Some(Track::RidgeWind));
+        assert_eq!(music.enter("middle"), Some(Track::RidgeWind));
+        assert_eq!(music.enter("unknown"), Some(Track::RidgeWind));
+        assert_eq!(music.enter("stop"), None);
+        assert_eq!(music.enter("middle"), None);
+        assert_eq!(music.enter("winds"), Some(Track::RidgeWind));
     }
 }
