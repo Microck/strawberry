@@ -5003,22 +5003,26 @@ impl RoomRun {
                 let x = actor.horizontal.position();
                 let y = actor.vertical.axis.position();
                 [1_i32, -1].into_iter().find(|&side| {
-                    let shift = i64::from(x) + i64::from(side * 5);
-                    let Some(world) = x.checked_add(side * 5) else {
+                    let edge = i64::from(x) + i64::from(side * 2);
+                    if edge - 4 < i64::from(bounds.left) || edge + 4 >= i64::from(bounds.right) {
+                        return false;
+                    }
+                    let Some(extended) = x.checked_add(side * 5) else {
                         return false;
                     };
-                    let mut probe_actor = actor;
-                    probe_actor.horizontal = PixelAxis::new(world);
-                    shift - 4 >= i64::from(bounds.left)
-                        && shift + 4 < i64::from(bounds.right)
-                        && !self
-                            .spike_checkpoint
-                            .as_ref()
-                            .is_some_and(|p| p.field.touches(probe_actor, false))
-                        && world
-                            .checked_sub(bounds.left)
-                            .zip(y.checked_sub(bounds.top))
-                            .is_some_and(|(x, y)| collision.tile_blocks_posture(x, y, false))
+                    let world = if self
+                        .spike_checkpoint
+                        .as_ref()
+                        .is_some_and(|p| p.field.faces_wall_probe(extended, y, side))
+                    {
+                        x + side * 3
+                    } else {
+                        extended
+                    };
+                    world
+                        .checked_sub(bounds.left)
+                        .zip(y.checked_sub(bounds.top))
+                        .is_some_and(|(x, y)| collision.tile_blocks_posture(x, y, false))
                 })
             })
             .flatten();

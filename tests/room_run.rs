@@ -2796,6 +2796,79 @@ fn straight_up_dash_wall_bounce_launches_away_with_a_held_rise() {
 }
 
 #[test]
+fn upward_wall_probe_shortens_only_for_facing_spikes_and_still_uses_nearby_wall() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        room_run::{DashInput, GripInput},
+    };
+
+    for (spikes, spike_x, distance, bounced) in [
+        ("spikesLeft", 96, 6, true),
+        ("spikesLeft", 96, 8, false),
+        ("spikesRight", 93, 8, true),
+    ] {
+        let mut m = dash_refill_room();
+        let tile = format!("{}1\n", "0".repeat(12));
+        let level = &mut m.root.children[0].children[0];
+        level.children.push(Node {
+            name: "solids",
+            attributes: vec![("innerText", Value::Text(tile.repeat(20).into()))],
+            children: vec![],
+        });
+        level.children[0].children.extend([
+            Node {
+                name: "player",
+                attributes: vec![("x", Value::Byte(80)), ("y", Value::Byte(128))],
+                children: vec![],
+            },
+            Node {
+                name: spikes,
+                // The strip intersects only the bottom of the standing
+                // body at probe time, below the smaller damage area.
+                attributes: vec![("x", Value::Byte(spike_x)), ("y", Value::Byte(81))],
+                children: vec![],
+            },
+        ]);
+        let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-distance, 125)).unwrap();
+        run.enable_spike_respawn(&m).unwrap();
+        assert_eq!(run.spike_rectangles().count(), 1);
+        run.enable_ordinary_dash();
+        let idle = RoomInput::from_code(b'0').unwrap();
+        for frame in 0..7 {
+            run.step_with_buffered_dash_lifecycle(
+                &m,
+                idle,
+                GripInput {
+                    held: false,
+                    motion: ClimbMotion::Up,
+                },
+                DashInput {
+                    pressed: frame == 0,
+                    held: true,
+                },
+            )
+            .unwrap();
+        }
+        run.actor.vertical.axis = PixelAxis::new(90);
+        let row = run
+            .step_with_dash(
+                RoomInput::from_code(b'5').unwrap(),
+                GripInput::default(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            row.motion.jumped, bounced,
+            "{spikes} at distance {distance}"
+        );
+        if bounced {
+            assert_eq!(run.actor.horizontal_speed, -170.0);
+            assert_eq!(run.actor.vertical.speed, -160.0);
+        }
+    }
+}
+
+#[test]
 fn resort_button_requires_a_down_dash_then_locks_control_and_carries_its_rider() {
     use strawberry_parity::{
         climb::ClimbMotion,

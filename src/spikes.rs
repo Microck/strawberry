@@ -190,6 +190,26 @@ impl SpikeField {
         })
     }
 
+    /// A projected standing body can shorten an upward-dash wall probe.
+    /// This is a geometry check, not the velocity-dependent damage test.
+    pub(crate) fn faces_wall_probe(&self, x: i32, y: i32, side: i32) -> bool {
+        let x = i64::from(x);
+        let y = i64::from(y);
+        let facing = if side > 0 {
+            Points::Left
+        } else {
+            Points::Right
+        };
+        self.0.iter().any(|strip| {
+            strip.present
+                && strip.points == facing
+                && x + 4 > strip.x
+                && x - 4 < strip.x + strip.width
+                && y > strip.y
+                && y - 11 < strip.y + strip.height
+        })
+    }
+
     /// Check the ordinary hurtbox at the final integer actor position.
     /// The hurtbox ends two pixels above the standing or crouching feet.
     pub fn touches(&self, actor: NormalLocomotion, crouched: bool) -> bool {
