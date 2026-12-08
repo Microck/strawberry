@@ -5,7 +5,7 @@ Engineering repository for a native Rust reimplementation of **Celeste
 then a complete base-game campaign. No part of the commercial game is included.
 The Linux campaign preview has been played from a blank save through the
 Celestial Resort results and into Golden Ridge, reaching
-room `d-05` with four preview clears. Golden Ridge is not cleared yet.
+room `d-09` with four preview clears. Golden Ridge is not cleared yet.
 Play Golden Ridge on its own with
 `play-ridge-preview <content-dir>`.
 The Ridge preview can play its main and heavy-wind themes and background
