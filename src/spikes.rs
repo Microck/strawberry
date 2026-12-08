@@ -16,17 +16,27 @@ enum Points {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Anchor {
+    Falling(usize),
+    Arrow {
+        index: usize,
+        block_home: [i32; 2],
+        strip_home: [i64; 2],
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Strip {
     x: i64,
     y: i64,
     width: i64,
     height: i64,
     points: Points,
-    falls_with: Option<usize>,
+    anchor: Option<Anchor>,
     present: bool,
 }
 
-/// Ordinary map-authored spikes, including strips anchored to falling blocks.
+/// Ordinary map-authored spikes, including strips attached to moving solids.
 #[derive(Debug, Default)]
 pub struct SpikeField(Vec<Strip>);
 
@@ -72,7 +82,7 @@ impl SpikeField {
                 width,
                 height,
                 points,
-                falls_with: None,
+                anchor: None,
                 present: true,
             });
         }
@@ -80,15 +90,40 @@ impl SpikeField {
     }
 
     pub(crate) fn attach_to_falling(&mut self, solids: &[Option<SolidRect>], origin: [i32; 2]) {
+        self.attach(
+            solids
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| r.map(|r| (i, r))),
+            origin,
+            |i, _, _| Anchor::Falling(i),
+        );
+    }
+
+    pub(crate) fn attach_to_arrows(
+        &mut self,
+        solids: impl Iterator<Item = (usize, SolidRect)> + Clone,
+        origin: [i32; 2],
+    ) {
+        self.attach(solids, origin, |index, rect, strip| Anchor::Arrow {
+            index,
+            block_home: [rect.left, rect.top],
+            strip_home: [strip.x, strip.y],
+        });
+    }
+
+    fn attach(
+        &mut self,
+        solids: impl Iterator<Item = (usize, SolidRect)> + Clone,
+        origin: [i32; 2],
+        mount: impl Fn(usize, SolidRect, Strip) -> Anchor,
+    ) {
         let [ox, oy] = origin.map(i64::from);
         for strip in &mut self.0 {
-            if strip.falls_with.is_some() {
+            if strip.anchor.is_some() {
                 continue;
             }
-            let mut candidates = solids.iter().enumerate().filter(|(_, block)| {
-                let Some(rect) = block else {
-                    return false;
-                };
+            let mut candidates = solids.clone().filter(|(_, rect)| {
                 let (l, t, r, b) = (
                     ox + i64::from(rect.left),
                     oy + i64::from(rect.top),
@@ -106,9 +141,9 @@ impl SpikeField {
                     Points::Right => x == r && y >= t && bottom <= b,
                 }
             });
-            if let Some((index, _)) = candidates.next() {
+            if let Some((index, rect)) = candidates.next() {
                 if candidates.next().is_none() {
-                    strip.falls_with = Some(index);
+                    strip.anchor = Some(mount(index, rect, *strip));
                 }
             }
         }
@@ -116,9 +151,30 @@ impl SpikeField {
 
     pub(crate) fn move_falling(&mut self, index: usize, delta: i32, present: bool) {
         for s in &mut self.0 {
-            if s.falls_with == Some(index) {
+            if s.anchor == Some(Anchor::Falling(index)) {
                 s.y += i64::from(delta);
                 s.present = present;
+            }
+        }
+    }
+
+    pub(crate) fn position_arrow(&mut self, block: usize, current: Option<SolidRect>) {
+        for s in &mut self.0 {
+            let Some(Anchor::Arrow {
+                index,
+                block_home,
+                strip_home,
+            }) = s.anchor
+            else {
+                continue;
+            };
+            if index != block {
+                continue;
+            }
+            s.present = current.is_some();
+            if let Some(r) = current {
+                s.x = strip_home[0] + i64::from(r.left) - i64::from(block_home[0]);
+                s.y = strip_home[1] + i64::from(r.top) - i64::from(block_home[1]);
             }
         }
     }

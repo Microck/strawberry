@@ -3538,20 +3538,52 @@ fn ridge_arrow_block_holds_a_rider_then_moves_to_the_ceiling_and_breaks() {
         Node {
             name: "entities",
             attributes: vec![],
-            children: vec![Node {
-                name: "moveBlock",
-                attributes: vec![
-                    ("x", Value::Int(8)),
-                    ("y", Value::Int(64)),
-                    ("width", Value::Int(16)),
-                    ("height", Value::Int(8)),
-                    ("direction", Value::Text("Up".into())),
-                ],
-                children: vec![],
-            }],
+            children: vec![
+                Node {
+                    name: "moveBlock",
+                    attributes: vec![
+                        ("x", Value::Int(8)),
+                        ("y", Value::Int(64)),
+                        ("width", Value::Int(16)),
+                        ("height", Value::Int(8)),
+                        ("direction", Value::Text("Up".into())),
+                    ],
+                    children: vec![],
+                },
+                Node {
+                    name: "player",
+                    attributes: vec![("x", Value::Int(16)), ("y", Value::Int(64))],
+                    children: vec![],
+                },
+                Node {
+                    name: "spikesLeft",
+                    attributes: vec![
+                        ("x", Value::Int(8)),
+                        ("y", Value::Int(64)),
+                        ("height", Value::Int(8)),
+                    ],
+                    children: vec![],
+                },
+                Node {
+                    name: "spikesDown",
+                    attributes: vec![
+                        ("x", Value::Int(0)),
+                        ("y", Value::Int(100)),
+                        ("width", Value::Int(8)),
+                    ],
+                    children: vec![],
+                },
+            ],
         },
     ];
     let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-16, 72)).unwrap();
+    run.enable_spike_respawn(&m).unwrap();
+    let static_spike = [-32, 108, -24, 111];
+    let moving_spike = [-27, 72, -24, 80];
+    assert_eq!(
+        run.spike_rectangles().collect::<Vec<_>>(),
+        [moving_spike, static_spike]
+    );
     let idle = RoomInput::from_code(b'0').unwrap();
     let grip = GripInput::default();
     let original = Some([-24, 72, -8, 80]);
@@ -3566,6 +3598,18 @@ fn ridge_arrow_block_holds_a_rider_then_moves_to_the_ceiling_and_breaks() {
     let lifted = run.ridge_mover_rectangles().next().unwrap();
     assert!(lifted[1] < 72);
     assert_eq!(i64::from(run.actor.vertical.axis.position()), lifted[1]);
+
+    let shifted = [-27, lifted[1], -24, lifted[1] + 8];
+    assert_eq!(
+        run.spike_rectangles().collect::<Vec<_>>(),
+        [shifted, static_spike]
+    );
+    // Reinitializing the spike field while a block is moving keeps its anchor.
+    run.enable_spike_respawn(&m).unwrap();
+    assert_eq!(
+        run.spike_rectangles().collect::<Vec<_>>(),
+        [shifted, static_spike]
+    );
 
     // Remove the rider from the path; the armed block continues independently.
     let mut last_top = lifted[1];
@@ -3582,10 +3626,15 @@ fn ridge_arrow_block_holds_a_rider_then_moves_to_the_ceiling_and_breaks() {
         }
     }
     assert!(broke);
+    assert_eq!(run.spike_rectangles().collect::<Vec<_>>(), [static_spike]);
     assert_eq!(last_top, 16, "must stop at the room-local ceiling");
     for _ in 0..150 {
         run.actor = checkpoint(-31, 74);
         run.step_with_lifecycle(&m, idle, grip).unwrap();
     }
     assert_eq!(run.ridge_mover_rectangles().next(), original);
+    assert_eq!(
+        run.spike_rectangles().collect::<Vec<_>>(),
+        [moving_spike, static_spike]
+    );
 }

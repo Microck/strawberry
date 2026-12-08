@@ -1016,6 +1016,22 @@ impl RoomRun {
             &self.collision.falling_solids,
             [self.bounds.left, self.bounds.top],
         );
+        field.attach_to_arrows(
+            self.ridge_movers
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (i, m.home())),
+            [self.bounds.left, self.bounds.top],
+        );
+        for (i, solid) in self
+            .collision
+            .ridge_mover_solids
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            field.position_arrow(i, solid);
+        }
         self.spike_checkpoint = Some(SpikeCheckpoint {
             spawn,
             field,
@@ -4156,6 +4172,11 @@ impl RoomRun {
                     [b.left as f32, b.top as f32],
                     a.top != b.top,
                 );
+            }
+            if from != to {
+                if let Some(checkpoint) = &mut self.spike_checkpoint {
+                    checkpoint.field.position_arrow(i, to);
+                }
             }
             self.collision.ridge_mover_solids[i] = to;
         }
