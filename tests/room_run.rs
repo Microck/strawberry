@@ -3520,3 +3520,72 @@ fn ridge_gate_blocks_departure_but_closes_after_overlap_on_entry() {
     }
     assert_eq!(last, 64);
 }
+
+#[test]
+fn ridge_arrow_block_holds_a_rider_then_moves_to_the_ceiling_and_breaks() {
+    use strawberry_parity::room_run::GripInput;
+
+    let mut m = map();
+    let room = &mut m.root.children[0].children[0];
+    room.attributes.retain(|(k, _)| *k != "height");
+    room.attributes.push(("height", Value::Int(128)));
+    room.children = vec![
+        Node {
+            name: "solids",
+            attributes: vec![("innerText", Value::Text("1111".into()))],
+            children: vec![],
+        },
+        Node {
+            name: "entities",
+            attributes: vec![],
+            children: vec![Node {
+                name: "moveBlock",
+                attributes: vec![
+                    ("x", Value::Int(8)),
+                    ("y", Value::Int(64)),
+                    ("width", Value::Int(16)),
+                    ("height", Value::Int(8)),
+                    ("direction", Value::Text("Up".into())),
+                ],
+                children: vec![],
+            }],
+        },
+    ];
+    let mut run = RoomRun::load(&m, "lvl_test", checkpoint(-16, 72)).unwrap();
+    let idle = RoomInput::from_code(b'0').unwrap();
+    let grip = GripInput::default();
+    let original = Some([-24, 72, -8, 80]);
+    assert_eq!(run.ridge_mover_rectangles().next(), original);
+    for _ in 0..12 {
+        run.step_with_lifecycle(&m, idle, grip).unwrap();
+        assert_eq!(run.ridge_mover_rectangles().next(), original);
+    }
+    for _ in 0..8 {
+        run.step_with_lifecycle(&m, idle, grip).unwrap();
+    }
+    let lifted = run.ridge_mover_rectangles().next().unwrap();
+    assert!(lifted[1] < 72);
+    assert_eq!(i64::from(run.actor.vertical.axis.position()), lifted[1]);
+
+    // Remove the rider from the path; the armed block continues independently.
+    let mut last_top = lifted[1];
+    let mut broke = false;
+    for _ in 0..140 {
+        run.actor = checkpoint(-31, 74);
+        run.step_with_lifecycle(&m, idle, grip).unwrap();
+        match run.ridge_mover_rectangles().next() {
+            Some(rect) => last_top = rect[1],
+            None => {
+                broke = true;
+                break;
+            }
+        }
+    }
+    assert!(broke);
+    assert_eq!(last_top, 16, "must stop at the room-local ceiling");
+    for _ in 0..150 {
+        run.actor = checkpoint(-31, 74);
+        run.step_with_lifecycle(&m, idle, grip).unwrap();
+    }
+    assert_eq!(run.ridge_mover_rectangles().next(), original);
+}
