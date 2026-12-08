@@ -4210,10 +4210,7 @@ fn golden_ridge_c09_uses_its_touch_switch_without_enabling_other_maps() {
     assert_eq!(other.old_site_switch_markers().count(), 0);
 }
 
-#[test]
-fn golden_ridge_gondola_approach_keeps_normal_controls_until_the_strict_edge() {
-    use strawberry_parity::room_run::{GondolaPhase, GripInput, LifecycleEvent};
-
+fn golden_ridge_test_gondola(with_rail: bool) -> Map<'static> {
     let mut m = dash_refill_room();
     m.name = "4-GoldenRidge";
     let level = &mut m.root.children[0].children[0];
@@ -4236,6 +4233,22 @@ fn golden_ridge_gondola_approach_keeps_normal_controls_until_the_strict_edge() {
         children: vec![],
     });
 
+    if with_rail {
+        level.attributes[3].1 = Value::Short(1280);
+        level.children[0].children[0].children.push(Node {
+            name: "node",
+            attributes: vec![("x", Value::Short(960)), ("y", Value::Byte(72))],
+            children: vec![],
+        });
+    }
+    m
+}
+
+#[test]
+fn golden_ridge_gondola_approach_keeps_normal_controls_until_the_strict_edge() {
+    use strawberry_parity::room_run::{GondolaPhase, GripInput, LifecycleEvent};
+
+    let m = golden_ridge_test_gondola(false);
     let neutral = RoomInput::from_code(b'0').unwrap();
     let grip = GripInput::default();
     let mut at_edge = RoomRun::load(&m, "lvl_d-10", checkpoint(16, 120)).unwrap();
@@ -4266,8 +4279,99 @@ fn golden_ridge_gondola_approach_keeps_normal_controls_until_the_strict_edge() {
             assert_eq!(event, LifecycleEvent::Active);
         }
         assert_eq!(run.gondola_phase(), GondolaPhase::Waiting);
+        assert!(!run.gondola_cue(), "a parked car needs a rail node to ride");
         assert!(run.actor.horizontal.position().abs_diff(80) <= 1);
         assert_eq!(run.actor.vertical.axis.position(), 120);
         assert_eq!(run.actor.horizontal_speed, 0.0);
     }
+}
+
+#[test]
+fn golden_ridge_first_gondola_ride_carries_to_the_map_midpoint_and_waits() {
+    use strawberry_parity::room_run::{GondolaPhase, GripInput, LifecycleEvent};
+
+    let m = golden_ridge_test_gondola(true);
+    let mut run = RoomRun::load(&m, "lvl_d-10", checkpoint(17, 120)).unwrap();
+    run.enable_ordinary_dash();
+    let tick = |run: &mut RoomRun| {
+        let (_, ev) = run
+            .step_with_dash_lifecycle(
+                &m,
+                RoomInput::from_code(b'5').unwrap(),
+                GripInput::default(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(ev, LifecycleEvent::Active);
+    };
+
+    assert!(!run.gondola_cue());
+    for _ in 0..2 {
+        run.step_with_dash_lifecycle(
+            &m,
+            RoomInput::from_code(b'0').unwrap(),
+            GripInput::default(),
+            false,
+        )
+        .unwrap();
+    }
+    for _ in 0..100 {
+        tick(&mut run);
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::Waiting);
+    assert_eq!(run.gondola_floor_marker(), Some([32, 120, 96, 128]));
+
+    assert!(run.gondola_cue());
+    assert_eq!(run.gondola_phase(), GondolaPhase::SteppingAside);
+    assert!(!run.gondola_cue());
+    for _ in 0..60 {
+        tick(&mut run);
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::Aside);
+    assert!(run.gondola_cue());
+    assert_eq!(run.gondola_phase(), GondolaPhase::Boarding);
+    assert!(!run.gondola_cue());
+    for _ in 0..40 {
+        tick(&mut run);
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::Departure);
+
+    let old_rider = run.actor;
+    assert!(run.gondola_cue());
+    assert_eq!(run.gondola_phase(), GondolaPhase::Riding);
+    for _ in 0..10 {
+        tick(&mut run);
+    }
+    assert!(!run.gondola_cue());
+    let first = run.gondola_floor_marker().unwrap();
+    assert!(first[0] > 32 && first[1] < 120);
+    assert_eq!(
+        (run.actor.horizontal_speed, run.actor.vertical.speed),
+        (0.0, 0.0)
+    );
+    // Run through the rail's midpoint and the settled passenger pose.
+    for _ in 0..450 {
+        tick(&mut run);
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::Center);
+    assert_eq!(run.gondola_floor_marker(), Some([432, 100, 496, 108]));
+    assert_eq!(
+        run.actor.horizontal.position(),
+        old_rider.horizontal.position() + 400
+    );
+    assert_eq!(
+        run.actor.horizontal.remainder(),
+        old_rider.horizontal.remainder()
+    );
+    assert_eq!(run.actor.vertical.axis.position(), 100);
+    assert!(
+        !run.gondola_cue(),
+        "no second leg or chapter clear in this preview"
+    );
+    let parked = run.actor;
+    for _ in 0..25 {
+        tick(&mut run);
+    }
+    assert_eq!(run.actor.horizontal, parked.horizontal);
+    assert_eq!(run.actor.vertical.axis, parked.vertical.axis);
 }

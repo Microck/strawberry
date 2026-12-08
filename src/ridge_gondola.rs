@@ -1,8 +1,9 @@
-//! The approach to the Golden Ridge gondola. The ride is a separate scene.
+//! Golden Ridge's first gondola ride, with explicit cues for unported dialogue.
 
 use crate::{
     locomotion::NormalLocomotion,
     map::{Node, Value},
+    movement::PixelAxis,
     room_collision::{coord, SolidRect},
     terrain::TerrainError,
 };
@@ -14,6 +15,12 @@ pub enum GondolaPhase {
     Exploring,
     Approach,
     Waiting,
+    SteppingAside,
+    Aside,
+    Boarding,
+    Departure,
+    Riding,
+    Center,
 }
 
 #[derive(Clone, Copy)]
@@ -22,19 +29,27 @@ enum Beat {
     Pending,
     Walking { first: bool },
     Parked,
+    SteppingAside { braking: bool },
+    Aside,
+    Boarding,
+    Departure,
+    Riding(Ride),
+    Center(Ride),
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct GondolaApproach {
+pub(crate) struct GondolaScene {
     threshold: i32,
     destination: i32,
+    station: i32,
+    path: Option<RailPath>,
     beat: Beat,
     floor: SolidRect,
 }
 
-impl GondolaApproach {
+impl GondolaScene {
     pub(crate) fn load(room: &Node<'_>, left: i32) -> Result<Option<Self>, TerrainError> {
-        const BAD: TerrainError = TerrainError("invalid gondola approach");
+        const BAD: TerrainError = TerrainError("invalid gondola geometry");
         let mut gondolas = room
             .children
             .iter()
@@ -62,8 +77,20 @@ impl GondolaApproach {
             top,
             bottom: top.checked_add(8).ok_or(BAD)?,
         };
+        let mut nodes = gondola.children.iter().filter(|n| n.name == "node");
+        let path = if let Some(node) = nodes.next() {
+            if nodes.next().is_some() {
+                return Err(BAD);
+            }
+            let end = [coord(node, "x").ok_or(BAD)?, coord(node, "y").ok_or(BAD)?];
+            Some(RailPath::new([offset, top], end).ok_or(BAD)?)
+        } else {
+            None
+        };
         Ok(Some(Self {
             floor,
+            station,
+            path,
             threshold: station.checked_sub(48).ok_or(BAD)?,
             destination: station.checked_add(16).ok_or(BAD)?,
             beat: Beat::Idle,
@@ -71,7 +98,10 @@ impl GondolaApproach {
     }
 
     pub(crate) fn floor(self) -> SolidRect {
-        self.floor
+        match self.beat {
+            Beat::Riding(ride) | Beat::Center(ride) => ride.floor(),
+            _ => self.floor,
+        }
     }
 
     pub(crate) fn phase(self) -> GondolaPhase {
@@ -79,6 +109,12 @@ impl GondolaApproach {
             Beat::Idle | Beat::Pending => GondolaPhase::Exploring,
             Beat::Walking { .. } => GondolaPhase::Approach,
             Beat::Parked => GondolaPhase::Waiting,
+            Beat::SteppingAside { .. } => GondolaPhase::SteppingAside,
+            Beat::Aside => GondolaPhase::Aside,
+            Beat::Boarding => GondolaPhase::Boarding,
+            Beat::Departure => GondolaPhase::Departure,
+            Beat::Riding(_) => GondolaPhase::Riding,
+            Beat::Center(_) => GondolaPhase::Center,
         }
     }
 
@@ -97,6 +133,41 @@ impl GondolaApproach {
 
     pub(crate) fn start(&mut self) {
         self.beat = Beat::Walking { first: true };
+    }
+
+    /// Advancing missing dialogue is explicit. Cues never skip active motion.
+    pub(crate) fn cue(&mut self, actor: NormalLocomotion, origin: [i32; 2], dt: f32) -> bool {
+        let Some(path) = self.path else {
+            return false;
+        };
+        self.beat = match self.beat {
+            Beat::Parked => Beat::SteppingAside { braking: false },
+            Beat::Aside => Beat::Boarding,
+            Beat::Departure => Beat::Riding(Ride::new(path, actor, origin, dt)),
+            _ => return false,
+        };
+        true
+    }
+
+    pub(crate) fn ride_locked(self) -> bool {
+        matches!(self.beat, Beat::Riding(_) | Beat::Center(_))
+    }
+
+    pub(crate) fn advance_ride(
+        &mut self,
+        actor: &mut NormalLocomotion,
+        origin: [i32; 2],
+        dt: f32,
+    ) -> Option<()> {
+        if let Beat::Riding(mut ride) = self.beat {
+            let at_center = ride.advance(actor, origin, dt)?;
+            self.beat = if at_center {
+                Beat::Center(ride)
+            } else {
+                Beat::Riding(ride)
+            };
+        }
+        Some(())
     }
 
     pub(crate) fn reset(&mut self) {
@@ -120,6 +191,13 @@ impl GondolaApproach {
             }
             self.beat = Beat::Walking { first: false };
         }
+        if let Beat::SteppingAside { braking } = &mut self.beat {
+            let at = self.station - 16;
+            *braking |= Self::offset(*actor, at) <= 2.0;
+            if *braking {
+                Self::accelerate(actor, 0.0, dt);
+            }
+        }
     }
 
     pub(crate) fn after_move(
@@ -128,16 +206,167 @@ impl GondolaApproach {
         from: NormalLocomotion,
         dt: f32,
     ) {
-        if !matches!(self.beat, Beat::Walking { .. }) {
-            return;
+        match self.beat {
+            Beat::Walking { .. } => {
+                if Self::walk_to(actor, from, self.destination, dt) {
+                    self.beat = Beat::Parked;
+                }
+            }
+            Beat::SteppingAside { braking: false } => Self::accelerate(actor, -64.0, dt),
+            Beat::SteppingAside { braking: true } if actor.horizontal_speed == 0.0 => {
+                self.beat = Beat::Aside;
+            }
+            Beat::Boarding => {
+                if Self::walk_to(actor, from, self.station - 7, dt) {
+                    self.beat = Beat::Departure;
+                }
+            }
+            _ => {}
         }
-        let old = Self::offset(from, self.destination);
-        let new = Self::offset(*actor, self.destination);
+    }
+
+    fn walk_to(actor: &mut NormalLocomotion, from: NormalLocomotion, x: i32, dt: f32) -> bool {
+        let old = Self::offset(from, x);
+        let new = Self::offset(*actor, x);
         if old * new <= 0.0 {
-            self.beat = Beat::Parked;
             actor.horizontal_speed = 0.0;
+            true
         } else {
             Self::accelerate(actor, -new.signum() * 64.0, dt);
+            false
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RailPath {
+    start: [i32; 2],
+    half_span: [f32; 2],
+    half_length: f32,
+}
+
+impl RailPath {
+    fn new(start: [i32; 2], end: [i32; 2]) -> Option<Self> {
+        for [x, y] in [start, end] {
+            x.checked_sub(32)?;
+            x.checked_add(32)?;
+            y.checked_add(8)?;
+        }
+        let half_span = [
+            end[0].checked_sub(start[0])? as f32 * 0.5,
+            end[1].checked_sub(start[1])? as f32 * 0.5,
+        ];
+        let half_length = half_span[0].hypot(half_span[1]);
+        (half_length > 0.0).then_some(Self {
+            start,
+            half_span,
+            half_length,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Swing {
+    angle: f32,
+    velocity: f32,
+}
+
+impl Swing {
+    fn advance(&mut self, dt: f32) {
+        let outward = self.angle * self.velocity > 0.0;
+        let outside = self.angle.abs() > 0.25;
+        let accel = match (outward, outside) {
+            (true, true) => 4.0,
+            (true, false) => 2.0,
+            (false, true) => 3.0,
+            (false, false) => 1.5,
+        };
+        // Restore toward upright more strongly when swinging farther away.
+        if self.angle != 0.0 {
+            self.velocity -= self.angle.signum() * accel * dt;
+        }
+        self.angle += self.velocity * dt;
+        if self.angle.abs() < 0.02 && self.velocity.abs() < 0.2 {
+            self.angle = 0.0;
+            self.velocity = 0.0;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Ride {
+    path: RailPath,
+    car: [i32; 2],
+    distance: f32,
+    speed: f32,
+    swing: Swing,
+    rider_offset: f32,
+    carried_remainder: [f32; 2],
+}
+
+impl Ride {
+    fn new(path: RailPath, actor: NormalLocomotion, origin: [i32; 2], dt: f32) -> Self {
+        let mut swing = Swing {
+            angle: 0.0,
+            velocity: 1.0,
+        };
+        swing.advance(dt);
+        Self {
+            path,
+            car: path.start,
+            distance: 0.0,
+            speed: 32.0,
+            swing,
+            rider_offset: (i64::from(actor.horizontal.position())
+                - i64::from(origin[0])
+                - i64::from(path.start[0])) as f32,
+            carried_remainder: [
+                actor.horizontal.remainder(),
+                actor.vertical.axis.remainder(),
+            ],
+        }
+    }
+
+    fn floor(self) -> SolidRect {
+        let [x, y] = self.car;
+        SolidRect {
+            left: x - 32,
+            right: x + 32,
+            top: y,
+            bottom: y + 8,
+        }
+    }
+
+    fn advance(&mut self, actor: &mut NormalLocomotion, origin: [i32; 2], dt: f32) -> Option<bool> {
+        self.speed = (self.speed + 120.0 * dt).min(64.0);
+        self.distance = (self.distance + self.speed * dt).min(self.path.half_length);
+        let along = self.distance / self.path.half_length;
+        for i in 0..2 {
+            self.car[i] =
+                self.path.start[i].checked_add((self.path.half_span[i] * along).floor() as i32)?;
+        }
+        let (sin, cos) = self.swing.angle.sin_cos();
+        // The rider rotates around the hanger, 52 px above the parked floor.
+        let [x, y] = [
+            origin[0].checked_add(self.car[0])? as f32 + (self.rider_offset * cos - 52.0 * sin),
+            origin[1].checked_add(self.car[1])? as f32
+                + (self.rider_offset * sin + 52.0 * (cos - 1.0)),
+        ];
+        let axis = |position: f32, carry| {
+            let whole = position.round_ties_even();
+            if !(-2_147_483_648.0..2_147_483_648.0).contains(&whole) {
+                return None;
+            }
+            let mut axis = PixelAxis::new(whole as i32);
+            axis.advance((position - whole) + carry)?;
+            Some(axis)
+        };
+        actor.horizontal = axis(x, self.carried_remainder[0])?;
+        actor.vertical.axis = axis(y, self.carried_remainder[1])?;
+        actor.horizontal_speed = 0.0;
+        actor.vertical.speed = 0.0;
+        // The carried pose uses the angle from the previous swing update.
+        self.swing.advance(dt);
+        Some(self.distance == self.path.half_length)
     }
 }
