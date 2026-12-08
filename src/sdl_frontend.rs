@@ -1426,7 +1426,7 @@ fn scene_track(
         }
         SceneContent::Resort(_) => Some(Track::ResortIntro),
         SceneContent::Ridge(_) => ridge_track,
-        SceneContent::MirrorTemple(_) => None,
+        SceneContent::MirrorTemple(_) => local_audio::temple_tracks(&room.name).0,
         SceneContent::Prologue(_) => Some(Track::Prologue),
         SceneContent::Campfire(_) => Some(Track::City),
         SceneContent::OldSite(_) if room.name.starts_with("lvl_end_") => Some(Track::OldSiteAwake),
@@ -2647,7 +2647,17 @@ pub fn play(
                     .and_then(|music| music.enter(&room.name));
                 audio
                     .set_track(scene_track(story_content.as_ref(), &room, ridge_track))
-                    .and_then(|()| audio.set_ridge_ambience(ridge_music.is_some()))
+                    .and_then(|()| {
+                        let ambience =
+                            if matches!(story_content, Some(SceneContent::MirrorTemple(_))) {
+                                local_audio::temple_tracks(&room.name).1
+                            } else {
+                                ridge_music
+                                    .is_some()
+                                    .then_some(local_audio::Track::RidgeAmbience)
+                            };
+                        audio.set_ambience(ambience)
+                    })
                     .and_then(|()| audio.update())
                     .err()
             });
