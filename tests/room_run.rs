@@ -3243,10 +3243,7 @@ fn resort_dust_checks_the_hurtbox_not_the_feet_of_the_movement_box() {
     }
 }
 
-#[test]
-fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
-    use strawberry_parity::room_run::GripInput;
-
+fn resort_ending_map() -> Map<'static> {
     let mut m = map();
     let room = &mut m.root.children[0].children[0];
     room.attributes
@@ -3280,6 +3277,91 @@ fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
         children: vec![],
     });
 
+    m
+}
+
+#[test]
+fn resort_ending_waits_for_the_timed_side_handoff() {
+    use strawberry_parity::room_run::{
+        DashButtons, DashInput, GripInput, LifecycleEvent, SideExit,
+    };
+
+    let mut m = resort_ending_map();
+    m.root.children[0].children.insert(
+        0,
+        Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text("lvl_arrival".into())),
+                ("x", Value::Int(-64)),
+                ("y", Value::Byte(8)),
+                ("width", Value::Byte(32)),
+                ("height", Value::Byte(120)),
+            ],
+            children: vec![Node {
+                name: "solids",
+                attributes: vec![("innerText", Value::Text("0000\n0000\n0000\n1111".into()))],
+                children: vec![],
+            }],
+        },
+    );
+    let right = RoomInput::from_code(b'2').unwrap();
+    let oppose = RoomInput::from_code(b'5').unwrap();
+    let mut source = RoomRun::load(&m, "lvl_arrival", checkpoint(-46, 32)).unwrap();
+    source.enable_resort_locks(&m).unwrap();
+    source.enable_ordinary_dash();
+    source.enable_timed_side_handoffs();
+
+    let exit = (0..15)
+        .find_map(|i| {
+            source
+                .step_with_dash(right, GripInput::default(), i == 0)
+                .unwrap()
+                .side_exit
+        })
+        .unwrap();
+    assert_eq!(exit, SideExit::Right);
+    let mut roof = source.enter_side_room(&m, exit).unwrap();
+    assert_eq!(roof.name, "lvl_roof07");
+    assert_eq!(roof.actor.horizontal.position(), -34);
+    assert_eq!(roof.actor.horizontal_speed, 240.0);
+
+    for tick in 1..=40 {
+        let (row, event) = roof
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                oppose,
+                GripInput::default(),
+                DashButtons {
+                    ordinary: DashInput {
+                        pressed: tick == 1,
+                        held: true,
+                    },
+                    crouch: DashInput::default(),
+                },
+            )
+            .unwrap();
+        assert_eq!(event, LifecycleEvent::Active);
+        assert!(row.side_exit.is_none());
+        assert!(!row.motion.jumped);
+        assert_eq!(roof.actor.horizontal.position(), (-34 + tick).min(-28));
+        assert_eq!(roof.actor.vertical.axis.position(), 32);
+        assert_eq!(roof.actor.horizontal_speed, 240.0);
+    }
+
+    roof.step_with_dash_buttons_lifecycle(&m, oppose, GripInput::default(), DashButtons::default())
+        .unwrap();
+    assert!(roof.resort_ending_approach_active());
+    assert!(roof.actor.horizontal.position() > -28);
+    assert!(roof.actor.horizontal_speed < 240.0);
+    assert_eq!(roof.actor.vertical.axis.position(), 32);
+}
+
+#[test]
+fn resort_ending_crosses_the_roof_and_lands_below_only_after_dialogue() {
+    use strawberry_parity::room_run::GripInput;
+
+    let m = resort_ending_map();
     let mut run = RoomRun::load(&m, "lvl_roof07", checkpoint(-8, 32)).unwrap();
     run.enable_resort_locks(&m).unwrap();
     let mut frames = 0;
