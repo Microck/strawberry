@@ -5,8 +5,9 @@ Engineering repository for a native Rust reimplementation of **Celeste
 then a complete base-game campaign. No part of the commercial game is included.
 The Linux campaign preview includes Prologue, Forsaken City, Old Site, and
 Celestial Resort. A chapter-start Resort replay recorded a preview clear.
-From a blank save, the route reaches the Resort suite (`00-d`), but a clear
-is still unverified. A Golden Ridge replay reaches `b-08` from chapter entry
+From a blank save, the route crosses the Resort suite and reaches the rooftop
+(`roof00`). A blank-save clear remains unverified. A Golden Ridge replay reaches
+`b-08` from chapter entry
 (`play-ridge-preview <content-dir>`).
 The Ridge preview can play its main theme with
 `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing `Content`).
