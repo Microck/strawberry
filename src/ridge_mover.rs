@@ -1,4 +1,4 @@
-//! Collision and straight-line travel for Golden Ridge's arrow blocks.
+//! Collision and rider-steered travel for Golden Ridge's arrow blocks.
 
 use crate::{
     map::{Node, Value},
@@ -19,9 +19,11 @@ enum Phase {
 #[derive(Clone, Copy)]
 pub(crate) struct RidgeMover {
     home: SolidRect,
-    axis: PixelAxis,
-    vertical: bool,
+    offset: [PixelAxis; 2],
+    primary: usize,
     sign: i32,
+    can_steer: bool,
+    steer_wait: f32,
     cruise: f32,
     speed: f32,
     stalled: f32,
@@ -47,13 +49,13 @@ impl RidgeMover {
                     right: left + dim("width").ok_or(BAD)?,
                     bottom: top + dim("height").ok_or(BAD)?,
                 };
-                let (vertical, sign) = match n.attributes.iter().find(|(k, _)| *k == "direction") {
-                    None => (false, 1),
+                let (primary, sign) = match n.attributes.iter().find(|(k, _)| *k == "direction") {
+                    None => (0, 1),
                     Some((_, Value::Text(v))) => match v.as_ref() {
-                        "Left" => (false, -1),
-                        "Right" => (false, 1),
-                        "Up" => (true, -1),
-                        "Down" => (true, 1),
+                        "Left" => (0, -1),
+                        "Right" => (0, 1),
+                        "Up" => (1, -1),
+                        "Down" => (1, 1),
                         _ => return Err(BAD),
                     },
                     _ => return Err(BAD),
@@ -64,9 +66,14 @@ impl RidgeMover {
                     .any(|(k, v)| *k == "fast" && *v == Value::Bool(true));
                 Ok(Self {
                     home,
-                    axis: PixelAxis::new(0),
-                    vertical,
+                    offset: [PixelAxis::new(0); 2],
+                    primary,
                     sign,
+                    can_steer: n
+                        .attributes
+                        .iter()
+                        .any(|(k, v)| *k == "canSteer" && *v == Value::Bool(true)),
+                    steer_wait: 0.2,
                     cruise: if fast { 75.0 } else { 60.0 },
                     speed: 0.0,
                     stalled: 0.0,
@@ -76,12 +83,7 @@ impl RidgeMover {
             .collect()
     }
 
-    fn at(self, shift: i32) -> SolidRect {
-        let (x, y) = if self.vertical {
-            (0, shift)
-        } else {
-            (shift, 0)
-        };
+    fn at(self, [x, y]: [i32; 2]) -> SolidRect {
         SolidRect {
             left: self.home.left + x,
             top: self.home.top + y,
@@ -91,28 +93,80 @@ impl RidgeMover {
     }
 
     pub(crate) fn solid(self) -> Option<SolidRect> {
-        (!matches!(self.phase, Phase::Absent(_))).then(|| self.at(self.axis.position()))
+        (!matches!(self.phase, Phase::Absent(_)))
+            .then(|| self.at(self.offset.map(PixelAxis::position)))
     }
 
+    pub(crate) fn vertical(self) -> bool {
+        self.primary == 1
+    }
+
+    /// The intermediate solid is returned when both axes need a separate carry.
     pub(crate) fn step(
         &mut self,
         rider: bool,
+        steering: Option<i32>,
         dt: f32,
         blocked: impl Fn(SolidRect) -> bool,
         player: SolidRect,
-    ) -> Option<()> {
+        protect_rider: impl Fn(SolidRect, SolidRect) -> bool,
+    ) -> Option<Option<SolidRect>> {
+        let mut corner = None;
         self.phase = match self.phase {
             Phase::Idle if rider => Phase::Starting(0.2),
             Phase::Idle => Phase::Idle,
             Phase::Starting(remaining) if remaining > 0.0 => Phase::Starting(remaining - dt),
             Phase::Starting(_) | Phase::Moving => {
                 self.speed = (self.speed + 300.0 * dt).min(self.cruise);
-                let geometry = *self;
-                let travel = self
-                    .axis
-                    .advance_until_blocked(self.speed * self.sign as f32 * dt, |shift| {
-                        shift.unsigned_abs() > 32_768 || blocked(geometry.at(shift))
-                    })?;
+                let steering = if self.can_steer {
+                    if let Some(axis) = steering {
+                        self.steer_wait = (self.steer_wait - dt).max(0.0);
+                        if self.steer_wait == 0.0 {
+                            axis
+                        } else {
+                            0
+                        }
+                    } else {
+                        self.steer_wait = 0.2;
+                        0
+                    }
+                } else {
+                    0
+                };
+                // On the fixed simulation tick the block can turn the full
+                // 45 degrees inside one update.
+                let distance = self.speed * dt;
+                let distance = if steering == 0 {
+                    distance
+                } else {
+                    distance * std::f32::consts::FRAC_1_SQRT_2
+                };
+                let secondary = 1 - self.primary;
+                let travel = self.move_axis(self.primary, distance * self.sign as f32, &blocked)?;
+                if steering != 0 {
+                    let before_secondary = self.solid()?;
+                    let home = *self;
+                    let mut position = self.offset.map(PixelAxis::position);
+                    let mut intended = self.offset[secondary];
+                    let delta = intended.advance(distance * steering as f32)?;
+                    let mut accepted = position[secondary];
+                    for _ in 0..delta.unsigned_abs() {
+                        position[secondary] = accepted.checked_add(delta.signum())?;
+                        let goal = home.at(position);
+                        if position[secondary].unsigned_abs() > 32_768 || blocked(goal) {
+                            break;
+                        }
+                        if protect_rider(before_secondary, goal) {
+                            break;
+                        }
+                        accepted = position[secondary];
+                    }
+                    if accepted != self.offset[secondary].position() {
+                        corner = Some(before_secondary);
+                    }
+                    self.offset[secondary] =
+                        PixelAxis::from_snapshot(accepted, intended.remainder())?;
+                }
                 self.stalled = if travel.blocked {
                     self.stalled + dt
                 } else {
@@ -136,12 +190,124 @@ impl RidgeMover {
                 Phase::Absent(0.0)
             }
             Phase::Absent(_) => {
-                self.axis = PixelAxis::new(0);
+                self.offset = [PixelAxis::new(0); 2];
+                self.steer_wait = 0.2;
                 self.stalled = 0.0;
                 self.speed = 0.0;
                 Phase::Idle
             }
         };
-        Some(())
+        Some(corner)
+    }
+
+    fn move_axis(
+        &mut self,
+        axis: usize,
+        distance: f32,
+        blocked: impl Fn(SolidRect) -> bool,
+    ) -> Option<crate::movement::AxisMove> {
+        let geometry = *self;
+        let mut position = self.offset.map(PixelAxis::position);
+        self.offset[axis].advance_until_blocked(distance, |shift| {
+            position[axis] = shift;
+            shift.unsigned_abs() > 32_768 || blocked(geometry.at(position))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::room_run::REFERENCE_DT;
+
+    fn block(can_steer: bool) -> RidgeMover {
+        RidgeMover {
+            home: SolidRect {
+                left: 16,
+                top: 16,
+                right: 32,
+                bottom: 24,
+            },
+            offset: [PixelAxis::new(0); 2],
+            primary: 0,
+            sign: 1,
+            can_steer,
+            steer_wait: 0.2,
+            cruise: 60.0,
+            speed: 0.0,
+            stalled: 0.0,
+            phase: Phase::Idle,
+        }
+    }
+
+    fn away() -> SolidRect {
+        SolidRect {
+            left: 0,
+            top: 0,
+            right: 8,
+            bottom: 8,
+        }
+    }
+
+    #[test]
+    fn only_a_steerable_block_turns_after_the_rider_delay() {
+        let mut steerable = block(true);
+        let mut fixed = block(false);
+        for _ in 0..24 {
+            for b in [&mut steerable, &mut fixed] {
+                b.step(
+                    true,
+                    Some(-1),
+                    REFERENCE_DT,
+                    |_| false,
+                    away(),
+                    |_, _| false,
+                )
+                .unwrap();
+                assert_eq!(b.solid().unwrap().top, 16);
+            }
+        }
+        for b in [&mut steerable, &mut fixed] {
+            b.step(
+                true,
+                Some(-1),
+                REFERENCE_DT,
+                |_| false,
+                away(),
+                |_, _| false,
+            )
+            .unwrap();
+        }
+        assert_eq!(steerable.solid().unwrap().top, 15);
+        assert_eq!(fixed.solid().unwrap().top, 16);
+        let before = steerable.solid().unwrap();
+        for _ in 0..20 {
+            steerable
+                .step(false, None, REFERENCE_DT, |_| false, away(), |_, _| false)
+                .unwrap();
+        }
+        assert_eq!(steerable.solid().unwrap().top, before.top);
+        assert_eq!(steerable.solid().unwrap().left, before.left + 20);
+    }
+
+    #[test]
+    fn a_secondary_wall_does_not_count_as_a_forward_crash() {
+        let mut mover = block(true);
+        for _ in 0..80 {
+            mover
+                .step(
+                    true,
+                    Some(-1),
+                    REFERENCE_DT,
+                    |rect| rect.top < 12,
+                    away(),
+                    |_, _| false,
+                )
+                .unwrap();
+        }
+        let sliding = mover.solid().unwrap();
+        assert_eq!(sliding.top, 12);
+        assert!(sliding.left > 60);
+        assert!(matches!(mover.phase, Phase::Moving));
     }
 }
