@@ -3500,7 +3500,7 @@ impl RoomRun {
                     || self.resort_clutter_controls_locked()
                     || self.resort_suite_locked()
                     || self.resort_rooftop_locked()
-                    || self.rooftop_ending_run.is_some()
+                    || (self.rooftop_ending_run.is_some() && self.horizontal_handoff.is_none())
                 {
                     let row = self
                         .step_resort_dialogue(input)
