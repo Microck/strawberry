@@ -4,9 +4,11 @@ Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
 The Linux campaign preview includes Prologue, Forsaken City, Old Site, and
-Celestial Resort. A chapter-start Resort replay recorded a preview clear;
-the blank-save run has reached its refill corridor. A separate Golden Ridge
-replay reaches `b-08` from chapter entry (`play-ridge-preview <content-dir>`).
+Celestial Resort. A chapter-start Resort replay recorded a preview clear.
+From a blank save, the route crosses the Resort suite and reaches the rooftop
+(`roof00`). A blank-save clear remains unverified. A Golden Ridge replay reaches
+`b-08` from chapter entry
+(`play-ridge-preview <content-dir>`).
 The Ridge preview can play its main theme with
 `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing `Content`).
 Room-specific layers, wind music, and the ending are not verified.
