@@ -3916,6 +3916,9 @@ impl RoomRun {
 
     fn advance_falling_blocks(&mut self) -> Result<(), TerrainError> {
         const BAD: TerrainError = TerrainError("falling block coordinate overflow");
+        let height = self.collider_height();
+        let facing = self.grip.facing;
+        let gripping = self.grip.current.is_some();
         let Some(blocks) = &mut self.falling_blocks else {
             return Ok(());
         };
@@ -3931,14 +3934,37 @@ impl RoomRun {
             .enumerate()
         {
             let y = i64::from(self.actor.vertical.axis.position()) - i64::from(self.bounds.top);
-            let ridden = solid.is_some_and(|r| {
+            let top_rider = solid.is_some_and(|r| {
                 self.actor.vertical.speed >= 0.0
                     && y == i64::from(r.top)
                     && x - 4 < i64::from(r.right)
                     && x + 4 > i64::from(r.left)
             });
+            let side = solid
+                .filter(|r| {
+                    block.climb_fall()
+                        && y > i64::from(r.top)
+                        && y - i64::from(height) < i64::from(r.bottom)
+                })
+                .map_or(0, |r| {
+                    if x + 4 == i64::from(r.left) {
+                        1
+                    } else if x - 4 == i64::from(r.right) {
+                        -1
+                    } else {
+                        0
+                    }
+                });
+            let side_rider = gripping && side != 0 && side == facing;
+            let ridden = top_rider || side_rider;
             let delta = block
-                .advance(ridden, &self.collision.terrain, bottom, REFERENCE_DT)
+                .advance(
+                    ridden,
+                    top_rider || side != 0,
+                    &self.collision.terrain,
+                    bottom,
+                    REFERENCE_DT,
+                )
                 .ok_or(BAD)?;
             let previous_solid = *solid;
             *solid = block.solid();
@@ -3952,6 +3978,12 @@ impl RoomRun {
                 let next = axis.position().checked_add(delta).ok_or(BAD)?;
                 self.actor.vertical.axis =
                     PixelAxis::from_snapshot(next, axis.remainder()).ok_or(BAD)?;
+                if side_rider {
+                    // The attached movement keeps its own axis between ticks.
+                    if let Some(climbing) = &mut self.grip.current {
+                        climbing.axis = self.actor.vertical.axis;
+                    }
+                }
             }
         }
         Ok(())
@@ -5498,9 +5530,17 @@ impl RoomRun {
             let (lx, ly) = local(x, y)?;
             let hand_x = lx.checked_add(if side > 0 { 4 } else { -5 })?;
             let hand = |dy: i32| {
+                let hand_y = ly.saturating_sub(dy);
                 collision
                     .terrain
-                    .tile_is_solid(hand_x.div_euclid(8), ly.saturating_sub(dy).div_euclid(8))
+                    .tile_is_solid(hand_x.div_euclid(8), hand_y.div_euclid(8))
+                    || self.falling_blocks.iter().flatten().any(|block| {
+                        block.climb_fall()
+                            && block.solid().is_some_and(|r| {
+                                (r.left..r.right).contains(&hand_x)
+                                    && (r.top..r.bottom).contains(&hand_y)
+                            })
+                    })
             };
             let slips_if_idle = !hand(7) && !hand(11);
             let can_hop = grip_input.held
