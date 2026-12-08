@@ -103,6 +103,10 @@ impl SwitchGate {
         self.switches.iter().copied()
     }
 
+    pub(crate) fn origin(&self) -> SolidRect {
+        self.origin
+    }
+
     pub(crate) fn solid(&self) -> SolidRect {
         let q = self.remaining / TRAVEL;
         let progress = 1.0 - q * q * q;

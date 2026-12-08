@@ -670,6 +670,12 @@ impl RoomRun {
         collision.ridge_solids = ridge_gates.iter().map(|gate| gate.solid()).collect();
         let ridge_movers = RidgeMover::load(room)?;
         collision.ridge_mover_solids = ridge_movers.iter().map(|m| m.solid()).collect();
+        let switch_gate = if map.name == "4-GoldenRidge" && name == "lvl_c-09" {
+            SwitchGate::load(room)?
+        } else {
+            None
+        };
+        collision.switch_solid = switch_gate.as_ref().map(SwitchGate::solid);
         Ok(Self {
             name: name.to_owned(),
             bounds,
@@ -730,7 +736,7 @@ impl RoomRun {
             resort_clutter_open: false,
             resort_clutter_talks: 0,
             clutter_cleared: 0,
-            switch_gate: None,
+            switch_gate,
             badeline_intro: None,
             badeline_intro_seen: false,
             badeline_pursuit: None,
@@ -1071,6 +1077,14 @@ impl RoomRun {
             .enumerate()
         {
             field.position_arrow(i, solid);
+        }
+        if self.name == "lvl_c-09" {
+            if let Some(gate) = &self.switch_gate {
+                field.attach_to_switch_gate(gate.origin(), [self.bounds.left, self.bounds.top]);
+                let now = gate.solid();
+                let home = gate.origin();
+                field.move_switch_gate(now.left - home.left, now.top - home.top);
+            }
         }
         self.spike_checkpoint = Some(SpikeCheckpoint {
             spawn,
@@ -4524,6 +4538,13 @@ impl RoomRun {
         gate.step(player);
         let to = gate.solid();
         if from != to {
+            if self.name == "lvl_c-09" {
+                if let Some(checkpoint) = &mut self.spike_checkpoint {
+                    checkpoint
+                        .field
+                        .move_switch_gate(to.left - from.left, to.top - from.top);
+                }
+            }
             for dust in &mut self.dust_spinners {
                 dust.follow_solid(from, to, [self.bounds.left, self.bounds.top]);
             }
