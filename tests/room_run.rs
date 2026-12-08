@@ -4287,7 +4287,7 @@ fn golden_ridge_gondola_approach_keeps_normal_controls_until_the_strict_edge() {
 }
 
 #[test]
-fn golden_ridge_first_gondola_ride_carries_to_the_map_midpoint_and_waits() {
+fn golden_ridge_gondola_keeps_the_rider_through_both_legs_and_waits_at_the_dock() {
     use strawberry_parity::room_run::{GondolaPhase, GripInput, LifecycleEvent};
 
     let m = golden_ridge_test_gondola(true);
@@ -4400,8 +4400,55 @@ fn golden_ridge_first_gondola_ride_carries_to_the_map_midpoint_and_waits() {
     }
     assert_eq!(run.gondola_phase(), GondolaPhase::BreathComplete);
     assert_eq!(run.gondola_breath_view().unwrap().progress, 1.0);
-    assert!(!run.gondola_cue(), "no second leg or chapter clear");
     assert_eq!(run.gondola_floor_marker(), Some([432, 100, 496, 108]));
     assert_eq!(run.actor.horizontal, parked.horizontal);
     assert_eq!(run.actor.vertical.axis, parked.vertical.axis);
+
+    assert!(run.gondola_cue());
+    assert_eq!(run.gondola_phase(), GondolaPhase::RidingFar);
+    assert!(run.gondola_breath_view().is_none());
+    assert!(!run.gondola_cue());
+    let mut last_x = 432;
+    for _ in 0..500 {
+        tick(&mut run);
+        let x = run.gondola_floor_marker().unwrap()[0];
+        assert!((last_x..=832).contains(&x));
+        last_x = x;
+        if run.gondola_phase() == GondolaPhase::Docking {
+            break;
+        }
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::Docking);
+    assert_eq!(run.gondola_floor_marker(), Some([832, 80, 896, 88]));
+    assert_eq!(
+        run.actor.horizontal.position(),
+        parked.horizontal.position() + 397
+    );
+    assert_eq!(
+        run.actor.horizontal.remainder(),
+        parked.horizontal.remainder()
+    );
+    assert_eq!(run.actor.vertical.axis.position(), 80);
+    assert_eq!(
+        (run.actor.horizontal_speed, run.actor.vertical.speed),
+        (0.0, 0.0)
+    );
+    let docked_rider = run.actor;
+    tick(&mut run);
+    assert_ne!(run.actor.horizontal, docked_rider.horizontal);
+    assert!(!run.gondola_cue());
+    for _ in 1..33 {
+        tick(&mut run);
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::Docking);
+    tick(&mut run);
+    assert_eq!(run.gondola_phase(), GondolaPhase::FarDock);
+    assert_eq!(run.actor.horizontal, docked_rider.horizontal);
+    assert_eq!(run.actor.vertical.axis, docked_rider.vertical.axis);
+    assert!(!run.gondola_cue(), "no dismount or chapter clear");
+    for _ in 0..30 {
+        tick(&mut run);
+    }
+    assert_eq!(run.gondola_phase(), GondolaPhase::FarDock);
+    assert_eq!(run.actor.horizontal, docked_rider.horizontal);
 }

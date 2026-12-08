@@ -2031,8 +2031,11 @@ pub fn play(
                             c"Strawberry debug | Hold Space to rise, release to fall"
                         }
                         GondolaPhase::BreathComplete => {
-                            c"Strawberry debug | Breathing trial complete, R reset"
+                            c"Strawberry debug | Breathing trial complete, Enter to ride"
                         }
+                        GondolaPhase::RidingFar => c"Strawberry debug | Gondola second ride",
+                        GondolaPhase::Docking => c"Strawberry debug | Gondola docking",
+                        GondolaPhase::FarDock => c"Strawberry debug | Gondola far dock, R reset",
                     };
                     unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                 }
