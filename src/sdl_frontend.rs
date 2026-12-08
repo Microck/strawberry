@@ -293,6 +293,13 @@ impl Default for Animation {
 }
 
 impl Animation {
+    fn at_entry(room: &RoomRun) -> Self {
+        Self {
+            left: room.mirror_entrance_facing() == Some(Direction::Left),
+            ..Self::default()
+        }
+    }
+
     fn update(&mut self, direction: Direction, grounded: bool, vx: f32, vy: f32) {
         match direction {
             Direction::Left => self.left = true,
@@ -1361,6 +1368,7 @@ pub enum SceneContent<'a> {
     OldSite(&'a Path),
     Resort(&'a Path),
     Ridge(&'a Path),
+    MirrorTemple(&'a Path),
 }
 
 fn scene_track(
@@ -1381,6 +1389,7 @@ fn scene_track(
         }
         SceneContent::Resort(_) => Some(Track::ResortIntro),
         SceneContent::Ridge(_) => ridge_track,
+        SceneContent::MirrorTemple(_) => None,
         SceneContent::Prologue(_) => Some(Track::Prologue),
         SceneContent::Campfire(_) => Some(Track::City),
         SceneContent::OldSite(_) if room.name.starts_with("lvl_end_") => Some(Track::OldSiteAwake),
@@ -1470,6 +1479,7 @@ pub fn play(
     let (story_path, dialogue_kind) = match story_content {
         Some(SceneContent::Campfire(dir)) => (Some(dir), DialogueKind::Campfire),
         Some(SceneContent::OldSite(dir)) => (Some(dir), DialogueKind::Badeline),
+        Some(SceneContent::MirrorTemple(dir)) => (Some(dir), DialogueKind::MirrorEntrance),
         Some(SceneContent::Prologue(dir)) => (Some(dir), DialogueKind::Prologue),
         Some(SceneContent::Resort(_) | SceneContent::Ridge(_)) | None => {
             (None, DialogueKind::Prologue)
@@ -1532,7 +1542,7 @@ pub fn play(
             .map(|art| art.prepare(room, background(&room.name)?))
             .transpose()
     };
-    let mut animation = Animation::default();
+    let mut animation = Animation::at_entry(&room);
     let mut terrain = picture(&room)?;
     let mut keys = Keys::default();
     let mut grab = GrabControl {
@@ -1560,6 +1570,13 @@ pub fn play(
             SDL_SetWindowTitle(
                 window.0.as_ptr(),
                 c"Strawberry debug | Old Site wake-up".as_ptr(),
+            )
+        };
+    } else if room.mirror_entrance_facing().is_some() {
+        unsafe {
+            SDL_SetWindowTitle(
+                window.0.as_ptr(),
+                c"Strawberry debug | Mirror Temple entrance, Enter for dialogue".as_ptr(),
             )
         };
     } else if matches!(story_content, Some(SceneContent::Ridge(_))) {
@@ -1610,7 +1627,7 @@ pub fn play(
                             room = load()?;
                             grab.reset();
                             terrain = picture(&room)?;
-                            animation = Animation::default();
+                            animation = Animation::at_entry(&room);
                             ended = false;
                             phone_dialogues = [None, None];
                             lobby_dialogue = None;
@@ -1633,6 +1650,8 @@ pub fn play(
                             next = Instant::now();
                             let label = if room.old_site_wake_frame().is_some() {
                                 c"Strawberry debug | Old Site wake-up"
+                            } else if room.mirror_entrance_facing().is_some() {
+                                c"Strawberry debug | Mirror Temple entrance, Enter for dialogue"
                             } else {
                                 title
                             };
@@ -1819,7 +1838,8 @@ pub fn play(
                 player_visible = !matches!(phase, LifecycleEvent::Died | LifecycleEvent::Absent);
                 match phase {
                     LifecycleEvent::Active => animation.update(
-                        room.gondola_facing()
+                        room.mirror_entrance_facing()
+                            .or_else(|| room.gondola_facing())
                             .or_else(|| room.city_campfire_facing())
                             .or_else(|| room.badeline_intro_facing())
                             .or_else(|| room.old_site_phone_facing())
@@ -1859,10 +1879,19 @@ pub fn play(
                 }
                 if matches!(
                     dialogue_kind,
-                    DialogueKind::Campfire | DialogueKind::Badeline
+                    DialogueKind::Campfire | DialogueKind::Badeline | DialogueKind::MirrorEntrance
                 ) {
                     if let Some(scene) = &mut scene {
+                        let temple_before = room.mirror_entrance_facing().is_some();
                         scene.advance(&mut room, confirm)?;
+                        if temple_before && room.mirror_entrance_facing().is_none() {
+                            unsafe {
+                                SDL_SetWindowTitle(
+                                    window.0.as_ptr(),
+                                    c"Strawberry debug | Mirror Temple controls restored".as_ptr(),
+                                );
+                            }
+                        }
                     }
                 }
                 use strawberry_parity::room_run::CityCampfirePhase;
@@ -2362,7 +2391,7 @@ pub fn play(
                         exit.completed = true;
                     }
                     let status = if campaign {
-                        c"Strawberry preview | Golden Ridge complete, Enter to finish"
+                        c"Strawberry preview | Golden Ridge complete, Enter for Mirror Temple"
                     } else {
                         c"Strawberry debug | Golden Ridge results preview, R reset"
                     };

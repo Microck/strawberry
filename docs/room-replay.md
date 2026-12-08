@@ -198,4 +198,24 @@ heading after the wipe. A replay that stops at the dock does not clear
 Golden Ridge; a separate blank-save campaign replay reached the illustration
 and saved its fifth preview clear. Two chapter-entry replays also reached
 results. This is a Strawberry preview save, not an original save or
-full chapter parity. Mirror Temple is not launched yet.
+full chapter parity.
+
+## Mirror Temple entrance
+
+After Golden Ridge results, Enter advances to Mirror Temple. The standalone
+preview and the shared chapter picker open the same entrance. A five-clear
+preview save can reopen Mirror Temple but cannot record a sixth clear.
+
+The entrance starts in `a-00b`, not the first room record in the map.
+Normal movement and dash stay locked while the locally loaded portrait
+dialogue plays. Enter advances ready pages; the cue order is checked before
+the final page restores control. The original room camera, lighting fades,
+Theo’s world sprite and exits, and later temple mechanics are not reproduced
+by this entrance pass.
+
+Across two staged original Linux 1.4.0.0 runs, Rust matched 420 stationary
+updates during the lock and 100 subsequent walking updates with an aligned
+release cue. Positions and velocities agreed within 0.001; this does not
+compare original dialogue timing or the cross-room camera. Ordinary SDL
+replays from a blank save and chapter entry reached `a-00d` with normal
+controls. The campaign still has five preview clears.

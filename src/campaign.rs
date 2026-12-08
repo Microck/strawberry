@@ -9,8 +9,8 @@ use std::{
 };
 
 const MAGIC: &str = "strawberry-campaign-preview-v1";
-pub(crate) const PLAYABLE_CHAPTERS: usize = 5;
-const MAX_CLEARED_CHAPTERS: u8 = PLAYABLE_CHAPTERS as u8;
+pub(crate) const PLAYABLE_CHAPTERS: usize = 6;
+const MAX_CLEARED_CHAPTERS: u8 = 5;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Completed previews form a prefix of the campaign. The value also identifies
@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(p.next(), Some(4));
         assert_eq!(p.unlocked_through(), 4);
         assert!(p.record(4));
-        assert_eq!(p.next(), None);
+        assert_eq!(p.next(), Some(5));
         assert!(!p.record(4));
         assert!(!p.record(5));
     }
@@ -211,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn ridge_clear_saves_the_last_preview_without_unlocking_a_missing_chapter() {
+    fn ridge_clear_unlocks_temple_without_recording_a_temple_clear() {
         let mut progress =
             CampaignProgress::decode("strawberry-campaign-preview-v1\ncomplete=4\n").unwrap();
         let mut cursor = ChapterCursor::new(progress);
@@ -222,11 +222,14 @@ mod tests {
         assert_eq!(progress.next(), Some(4));
         assert_eq!(progress.after(3), Some(4));
         assert!(progress.record(4));
-        assert_eq!(progress.next(), None);
-        assert_eq!(progress.after(4), None);
+        assert_eq!(progress.next(), Some(5));
+        assert_eq!(progress.after(4), Some(5));
+        assert_eq!(progress.after(5), None);
+        assert!(!progress.record(5));
         let mut cursor = ChapterCursor::new(progress);
-        assert_eq!(cursor.selected(), 4);
-        assert!(!cursor.unlocked(5));
+        assert_eq!(cursor.selected(), 5);
+        assert!(cursor.unlocked(5));
+        assert!(!cursor.unlocked(6));
         cursor.nudge(1);
         assert_eq!(cursor.selected(), 0);
         assert_eq!(progress.after(u8::MAX), None);

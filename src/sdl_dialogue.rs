@@ -43,6 +43,7 @@ enum Speaker {
     Madeline,
     Granny,
     Oshiro,
+    Theo,
     Badeline,
     MadelinePhone,
     ExPhone,
@@ -55,6 +56,7 @@ impl Speaker {
             Self::Madeline | Self::MadelinePhone => "madeline",
             Self::Granny => "granny",
             Self::Oshiro => "oshiro",
+            Self::Theo => "theo",
             Self::Badeline => "badeline",
             Self::ExPhone | Self::MomPhone => "default",
         }
@@ -84,6 +86,7 @@ fn portrait_tag(tag: &str) -> Result<(Speaker, Side, &str, bool), String> {
         Some("MADELINE") => Speaker::Madeline,
         Some("GRANNY") => Speaker::Granny,
         Some("OSHIRO") => Speaker::Oshiro,
+        Some("THEO") => Speaker::Theo,
         Some("BADELINE") => Speaker::Badeline,
         Some("MADELINE_PHONE") => Speaker::MadelinePhone,
         Some("EX_PHONE") => Speaker::ExPhone,
@@ -145,6 +148,7 @@ pub(super) enum DialogueKind {
     ResortRooftop,
     ResortEnding,
     ResortFarewell,
+    MirrorEntrance,
 }
 
 fn english_dialogue(content: &Path) -> Result<Vec<u8>, String> {
@@ -272,6 +276,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::ResortRooftop => "CH3_OSHIRO_START_CHASE",
             DialogueKind::ResortEnding => "CH3_OSHIRO_CHASE_END",
             DialogueKind::ResortFarewell => "CH3_ENDING",
+            DialogueKind::MirrorEntrance => "CH5_ENTRANCE",
         };
         let plan = if kind == DialogueKind::ResortSuite {
             plan_portrait_dialogue_with_silent_cues(&text, key)
@@ -412,6 +417,14 @@ impl<'a> DialogueAssets<'a> {
                             }
                             moves += 1;
                         }
+                        DialogueKind::MirrorEntrance => {
+                            if RoomRun::MIRROR_ENTRANCE_CUES.get(usize::from(moves)) != Some(&id)
+                                || silent
+                            {
+                                return Err("unsupported Mirror Temple entrance cue".into());
+                            }
+                            moves += 1;
+                        }
                         DialogueKind::Badeline => {
                             if id > 3 || id != moves || silent {
                                 return Err("unsupported Old Site dialogue cue".into());
@@ -428,6 +441,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::Prologue => (2, Some("CH0_END")),
             DialogueKind::Campfire => (1, Some("AREACOMPLETE_NORMAL")),
             DialogueKind::Badeline | DialogueKind::ResortRooftop => (4, None),
+            DialogueKind::MirrorEntrance => (RoomRun::MIRROR_ENTRANCE_CUES.len() as u16, None),
             DialogueKind::DreamPhone | DialogueKind::Lobby | DialogueKind::ResortEnding => {
                 (1, None)
             }
@@ -859,6 +873,7 @@ impl<'a> DialogueScene<'a> {
             DialogueKind::ResortRooftop => room.resort_rooftop_dialogue(),
             DialogueKind::ResortEnding => room.resort_ending_dialogue(),
             DialogueKind::ResortFarewell => room.resort_farewell_dialogue(),
+            DialogueKind::MirrorEntrance => room.mirror_entrance_facing().is_some(),
         };
         if !active {
             return Ok(());
@@ -992,6 +1007,12 @@ impl<'a> DialogueScene<'a> {
                         _ => Phase::CueWait(54),
                     });
                 }
+                Some(Step::Cue { id, .. }) if self.kind == DialogueKind::MirrorEntrance => {
+                    if !room.mirror_entrance_cue(*id) {
+                        return Err("Mirror Temple entrance cue out of order".into());
+                    }
+                    self.index += 1;
+                }
                 Some(Step::Cue { id, .. }) if self.kind == DialogueKind::Badeline => {
                     let wait = room
                         .badeline_intro_cue(*id)
@@ -1022,6 +1043,7 @@ impl<'a> DialogueScene<'a> {
                         DialogueKind::ResortRooftop => room.resort_rooftop_finish(),
                         DialogueKind::ResortEnding => room.resort_ending_dialogue_finish(),
                         DialogueKind::ResortFarewell => room.resort_farewell_finish(),
+                        DialogueKind::MirrorEntrance => room.mirror_entrance_finish(),
                         DialogueKind::DreamPhone | DialogueKind::AwakePhone => {
                             room.finish_old_site_phone()
                         }
