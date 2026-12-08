@@ -36,6 +36,8 @@ CHECKED = {
     "room_run": ("room-replay", "step_with_grip step_gondola side_exit side_neighbor enter_side_room step_with_lifecycle advance_lifecycle step_up_handoff step_down_handoff step_dream_flight step_dream_mirror advance_dream_paths nearest_spawn"),
     "spikes": ("ordinary-dash", "touches"),
     "spring": ("ordinary-dash", "catches"),
+    "room_swap": ("room-replay", "advance_swap_blocks"),
+    "swap_block": ("room-replay", "dash step"),
     "switch_gate": ("ordinary-dash", "step solid"),
     "zip_mover": ("ordinary-dash", "step travel boost"),
     "story": ("story-replay", "load sample drive settle"),

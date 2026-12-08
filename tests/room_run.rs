@@ -4572,3 +4572,94 @@ fn mirror_entrance_locks_normal_controls_until_the_ordered_dialogue_closes() {
     }
     assert!(run.actor.horizontal.position() > start.horizontal.position());
 }
+
+#[test]
+fn mirror_swap_blocks_launch_together_and_carry_the_rider_there_and_back() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+    let mut m = map();
+    m.name = "5-MirrorTemple";
+    let level = &mut m.root.children[0].children[0];
+    level.attributes[3].1 = Value::Short(128);
+    level.attributes[4].1 = Value::Short(128);
+    let block = |x, y, to_x, to_y| Node {
+        name: "swapBlock",
+        attributes: vec![
+            ("x", Value::Byte(x)),
+            ("y", Value::Byte(y)),
+            ("width", Value::Byte(24)),
+            ("height", Value::Byte(16)),
+        ],
+        children: vec![Node {
+            name: "node",
+            attributes: vec![("x", Value::Byte(to_x)), ("y", Value::Byte(to_y))],
+            children: Vec::new(),
+        }],
+    };
+    level.children = vec![Node {
+        name: "entities",
+        attributes: Vec::new(),
+        children: vec![block(32, 64, 32, 40), block(72, 64, 96, 64)],
+    }];
+
+    let start = checkpoint(12, 72);
+    let mut run = RoomRun::load(&m, "lvl_test", start).unwrap();
+    run.enable_ordinary_dash();
+    let tick = |run: &mut RoomRun, down: bool, pressed: bool| {
+        let (_, life) = run
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                },
+                GripInput {
+                    held: false,
+                    motion: if down {
+                        ClimbMotion::Down
+                    } else {
+                        ClimbMotion::Hold
+                    },
+                },
+                DashButtons {
+                    ordinary: DashInput {
+                        pressed,
+                        held: pressed,
+                    },
+                    ..DashButtons::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(life, LifecycleEvent::Active);
+    };
+
+    let waiting = [([0, 72, 24, 88], false), ([40, 72, 64, 88], false)];
+    for _ in 0..12 {
+        tick(&mut run, false, false);
+        assert!(run.swap_block_rectangles().eq(waiting));
+    }
+    tick(&mut run, true, true);
+    for _ in 0..3 {
+        tick(&mut run, true, false);
+        assert!(run.swap_block_rectangles().eq(waiting));
+    }
+    tick(&mut run, true, false);
+    assert_eq!(run.actor.vertical.axis.position(), 70);
+    assert!(run.swap_block_rectangles().all(|(_, hold)| hold));
+    for _ in 0..20 {
+        tick(&mut run, false, false);
+    }
+    assert!(run
+        .swap_block_rectangles()
+        .eq([([0, 48, 24, 64], true), ([64, 72, 88, 88], true)]));
+    assert_eq!(run.actor.vertical.axis.position(), 48);
+    for _ in 0..145 {
+        tick(&mut run, false, false);
+    }
+    assert!(run.swap_block_rectangles().eq(waiting));
+    assert_eq!(run.actor.horizontal.position(), 12);
+    assert_eq!(run.actor.vertical.axis.position(), 72);
+}

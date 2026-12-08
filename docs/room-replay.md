@@ -219,3 +219,23 @@ release cue. Positions and velocities agreed within 0.001; this does not
 compare original dialogue timing or the cross-room camera. Ordinary SDL
 replays from a blank save and chapter entry reached `a-00d` with normal
 controls. The campaign still has five preview clears.
+
+
+## Mirror Temple swap blocks
+
+The six swap blocks in `a-00c` use the local room geometry. A dash that
+actually launches moves every block toward its endpoint, even if the
+player is elsewhere in the room. They hold, then return more slowly.
+Dashing again while a block returns sends it back toward its endpoint.
+The preview draws simple markers, not the original block artwork.
+
+Three staged original Linux 1.4.0.0 replays matched all six blocks’ whole-pixel
+positions over 1,067 updates, including a distant dash, a short moving ride,
+a full up-and-back ride and a re-dash during return. Player position and
+velocity matched within 0.001 in those samples. This does not verify every
+push, crush, jump or later-room puzzle.
+
+A blank-save Linux campaign and a separate chapter-entry replay traversed
+the first corridor, stood on the first swap block and rode it up. The
+campaign still records five preview clears. The higher phone interaction
+and the rest of Mirror Temple remain unverified.

@@ -36,6 +36,7 @@ use crate::{
     spikes::{SpikeField, TriggerStrip},
     spring::FloorSpring,
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
+    swap_block::SwapBlock,
     switch_gate::SwitchGate,
     terrain::{RoomTerrain, TerrainError},
     travel_platform::TravelPlatform,
@@ -48,6 +49,9 @@ pub use crate::{
     resort_clutter::ClutterColor,
     resort_lobby::{LobbyPhase, LobbyVisual},
 };
+
+#[path = "room_swap.rs"]
+mod room_swap;
 
 pub const REFERENCE_DT: f32 = 0.0166667;
 const DEATH_RELOAD_TICKS: u8 = 67;
@@ -478,6 +482,7 @@ pub struct RoomRun {
     gondola: Option<GondolaScene>,
     mirror_entrance: Option<usize>,
     ridge_movers: Vec<RidgeMover>,
+    swap_blocks: Vec<SwapBlock>,
     boosters: Vec<GreenBooster>,
     boost_hold: Option<usize>,
     boost_auto_pause: bool,
@@ -674,6 +679,15 @@ impl RoomRun {
         collision.ridge_solids = ridge_gates.iter().map(|gate| gate.solid()).collect();
         let ridge_movers = RidgeMover::load(room)?;
         collision.ridge_mover_solids = ridge_movers.iter().map(|m| m.solid()).collect();
+        let swap_blocks = if map.name == "5-MirrorTemple" {
+            SwapBlock::load(room)?
+        } else {
+            Vec::new()
+        };
+        collision.swap_solids = swap_blocks
+            .iter()
+            .map(|block| Some(block.solid()))
+            .collect();
         let switch_gate = if map.name == "4-GoldenRidge" && name == "lvl_c-09" {
             SwitchGate::load(room)?
         } else {
@@ -730,6 +744,7 @@ impl RoomRun {
             gondola,
             mirror_entrance: None,
             ridge_movers,
+            swap_blocks,
             boosters: GreenBooster::load(room)?,
             boost_hold: None,
             boost_auto_pause: false,
@@ -3732,7 +3747,7 @@ impl RoomRun {
                     .ordinary_dash
                     .is_some_and(DashControl::freezes_world_next);
                 self.zip_lift.age();
-                let mut ridge_crushed =
+                let mut moving_solid_crush =
                     !handing_off && !dash_frozen && self.advance_ridge_gates()?;
                 if !handing_off && !dash_frozen {
                     // This shelf samples the prior rider posture before the
@@ -3794,7 +3809,19 @@ impl RoomRun {
                     && row.side_exit.is_none()
                     && !self.ridge_movers.is_empty()
                 {
-                    ridge_crushed |= self.advance_ridge_movers(input.direction, grip.motion)?;
+                    moving_solid_crush |=
+                        self.advance_ridge_movers(input.direction, grip.motion)?;
+                    row.left_bounds = !self.in_bounds();
+                    row.side_exit = self.side_exit();
+                    self.ended = row.left_bounds || row.side_exit.is_some();
+                }
+                if !handing_off
+                    && !dash_frozen
+                    && !row.left_bounds
+                    && row.side_exit.is_none()
+                    && !self.swap_blocks.is_empty()
+                {
+                    moving_solid_crush |= self.advance_swap_blocks()?;
                     row.left_bounds = !self.in_bounds();
                     row.side_exit = self.side_exit();
                     self.ended = row.left_bounds || row.side_exit.is_some();
@@ -3879,7 +3906,7 @@ impl RoomRun {
                         && p.passed(self.actor.vertical.axis.position(), self.collider_height())
                 });
                 let death = if chaser_death
-                    || ridge_crushed
+                    || moving_solid_crush
                     || dust_death
                     || rooftop_death
                     || tendril_death
@@ -3915,7 +3942,7 @@ impl RoomRun {
                         ticks,
                         spawn,
                         fell: !chaser_death
-                            && !ridge_crushed
+                            && !moving_solid_crush
                             && !dust_death
                             && !rooftop_death
                             && !tendril_death
@@ -5342,6 +5369,11 @@ impl RoomRun {
                 |probe, x, y| block_at(probe, x, y, false),
             )?;
         } else if let Some(mut dash) = control.active {
+            if dash.launches_next() {
+                for block in &mut self.swap_blocks {
+                    block.dash();
+                }
+            }
             if dash.uses_grounded_duck() && !dash_frozen {
                 actor.vertical.advance_ground_grace(grounded, REFERENCE_DT);
             }

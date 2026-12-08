@@ -1032,6 +1032,16 @@ impl Renderer {
             .chain(room.ridge_gate_rectangles().map(|r| (r, (138, 150, 182))))
             .chain(room.gondola_floor_marker().map(|r| (r, (138, 150, 182))))
             .chain(room.ridge_mover_rectangles().map(|r| (r, (93, 186, 132))))
+            .chain(room.swap_block_rectangles().map(|(r, moving)| {
+                (
+                    r,
+                    if moving {
+                        (114, 198, 104)
+                    } else {
+                        (205, 97, 88)
+                    },
+                )
+            }))
             .chain(room.green_booster_markers().map(|r| (r, (75, 181, 123))))
             .chain(room.zip_rectangles().map(|r| (r, (227, 164, 95))))
             .chain(room.falling_rectangles().map(|(r, warning)| {
