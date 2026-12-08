@@ -5444,7 +5444,28 @@ impl RoomRun {
                     && climbing.lockout() - dt <= 0.0
                     && slips_if_idle)
                     || (!has_wall && climbing.speed < 0.0));
-            if can_hop || !has_wall || !grip_input.held || jump.pressed {
+            let away = if side > 0 {
+                Direction::Left
+            } else {
+                Direction::Right
+            };
+            let push_from_wall = self.ordinary_dash.is_some()
+                && grip_input.held
+                && jump.pressed
+                && input.direction == away
+                && has_wall
+                && collision.tile_blocks_posture(lx.checked_add(side)?, ly, false)
+                && self.zip_lift.boost() == [0.0; 2];
+            if push_from_wall {
+                // A jump away is a wall jump even while still holding grab.
+                grip.current = None;
+                grip.forced_move = 0.16;
+                grip.forced_direction = away;
+                actor.horizontal_speed = -130.0 * side as f32;
+                actor.vertical.start_wall_jump();
+                tick.jumped = true;
+                (tick.blocked_x, tick.blocked_y) = actor.integrate_velocity(dt, blocked)?;
+            } else if can_hop || !has_wall || !grip_input.held || jump.pressed {
                 grip.current = None;
                 if can_hop {
                     actor.vertical.speed = actor.vertical.speed.min(-120.0);
