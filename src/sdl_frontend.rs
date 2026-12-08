@@ -396,10 +396,17 @@ impl<'a> GameplayAssets<'a> {
     }
 }
 
-struct PlayerFrames<'a>(Vec<FrameTexture<'a>>);
+struct PlayerFrames<'a> {
+    normal: Vec<FrameTexture<'a>>,
+    phone_duck: Option<FrameTexture<'a>>,
+}
 
 impl<'a> PlayerFrames<'a> {
-    fn load(renderer: &'a Renderer, assets: &mut GameplayAssets<'_>) -> Result<Self, String> {
+    fn load(
+        renderer: &'a Renderer,
+        assets: &mut GameplayAssets<'_>,
+        mirror_temple: bool,
+    ) -> Result<Self, String> {
         let mut frames = Vec::new();
         for (prefix, count) in [("idle", 9), ("runFast", 12), ("jumpSlow", 4)] {
             for index in 0..count {
@@ -411,11 +418,29 @@ impl<'a> PlayerFrames<'a> {
                 })?);
             }
         }
-        Ok(Self(frames))
+        let phone_duck = mirror_temple
+            .then(|| {
+                assets.upload(renderer, "characters/player/duck", |sprite| {
+                    sprite.untrimmed_size == [32, 32]
+                        && sprite.rect.width <= 32
+                        && sprite.rect.height <= 32
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            normal: frames,
+            phone_duck,
+        })
     }
 
-    fn draw(&self, animation: &Animation, x: i32, y: i32) -> Result<(), String> {
-        self.0[animation.pose.frame(animation.ticks)].draw(x, y, animation.left)
+    fn draw(&self, animation: &Animation, x: i32, y: i32, phone_duck: bool) -> Result<(), String> {
+        let normal = &self.normal[animation.pose.frame(animation.ticks)];
+        let frame = if phone_duck {
+            self.phone_duck.as_ref().unwrap_or(normal)
+        } else {
+            normal
+        };
+        frame.draw(x, y, animation.left)
     }
 }
 
@@ -1200,7 +1225,7 @@ impl Renderer {
             } else if let Some((art, pose)) = campfire.zip(campfire_visual.and_then(|v| v.pose)) {
                 art.player(x, y, animation.left, pose)?;
             } else if let Some(frames) = frames {
-                frames.draw(animation, x, y)?;
+                frames.draw(animation, x, y, room.mirror_phone_ducking())?;
             } else {
                 self.color((241, 107, 137))?;
                 let height = room.collider_height();
@@ -1501,6 +1526,9 @@ pub fn play(
     let mut ridge_music = matches!(story_content, Some(SceneContent::Ridge(_)))
         .then(|| local_audio::RidgeMusic::from_map(map));
     let phone_assets = [OnceCell::new(), OnceCell::new()];
+    let temple_phone_assets = OnceCell::new();
+    let mut temple_phone_dialogue: Option<DialogueScene<'_>> = None;
+    let mut temple_phone_prompt = false;
     let lobby_assets = OnceCell::new();
     let mut lobby_dialogue: Option<DialogueScene<'_>> = None;
     let hallway_assets: [OnceCell<DialogueAssets<'_>>; 2] =
@@ -1529,7 +1557,11 @@ pub fn play(
     let rules = graphics_dir.map(TerrainArt::rules).transpose()?;
     let (frames, art, stage) = if let Some(dir) = atlas_dir.or(graphics_atlas.as_deref()) {
         let mut assets = GameplayAssets::open(dir)?;
-        let frames = PlayerFrames::load(&renderer, &mut assets)?;
+        let frames = PlayerFrames::load(
+            &renderer,
+            &mut assets,
+            dialogue_kind == DialogueKind::MirrorEntrance,
+        )?;
         let art = rules
             .as_ref()
             .map(|(fg, bg)| TerrainArt::load(&renderer, &mut assets, fg, bg))
@@ -1640,6 +1672,8 @@ pub fn play(
                             animation = Animation::at_entry(&room);
                             ended = false;
                             phone_dialogues = [None, None];
+                            temple_phone_dialogue = None;
+                            temple_phone_prompt = false;
                             lobby_dialogue = None;
                             hallway_dialogue = None;
                             clutter_dialogue = None;
@@ -1788,6 +1822,18 @@ pub fn play(
                     .old_site_phone_state()
                     .is_some_and(|(_, active, _)| active);
                 let city_before = room.city_campfire_phase();
+                let temple_talk = dash_edge
+                    && dialogue_kind == DialogueKind::MirrorEntrance
+                    && room.begin_mirror_phone();
+                if temple_talk {
+                    temple_phone_prompt = false;
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Mirror Temple phone, Enter for dialogue".as_ptr(),
+                        )
+                    };
+                }
                 let (row, phase) = if room.has_ordinary_dash() {
                     if confirm {
                         room.confirm_respawn();
@@ -1798,8 +1844,8 @@ pub fn play(
                         grip,
                         DashButtons {
                             ordinary: DashInput {
-                                pressed: dash_edge,
-                                held: keys.dash,
+                                pressed: dash_edge && !temple_talk,
+                                held: keys.dash && !temple_talk,
                             },
                             crouch: DashInput {
                                 pressed: crouch_dash_edge,
@@ -1849,6 +1895,7 @@ pub fn play(
                 match phase {
                     LifecycleEvent::Active => animation.update(
                         room.mirror_entrance_facing()
+                            .or_else(|| room.mirror_phone_facing())
                             .or_else(|| room.gondola_facing())
                             .or_else(|| room.city_campfire_facing())
                             .or_else(|| room.badeline_intro_facing())
@@ -1901,6 +1948,42 @@ pub fn play(
                                     c"Strawberry debug | Mirror Temple controls restored".as_ptr(),
                                 );
                             }
+                        }
+                    }
+                }
+                if room.mirror_phone_facing().is_some() {
+                    let kind = DialogueKind::MirrorPhone;
+                    if temple_phone_assets.get().is_none() {
+                        let content = story_path.ok_or("missing Mirror Temple phone content")?;
+                        let _ = temple_phone_assets
+                            .set(DialogueAssets::load(&renderer, content, kind)?);
+                    }
+                    let assets = temple_phone_assets
+                        .get()
+                        .ok_or("missing Mirror Temple phone dialogue")?;
+                    let dialogue = temple_phone_dialogue
+                        .get_or_insert_with(|| DialogueScene::new(assets, kind));
+                    dialogue.advance(&mut room, confirm)?;
+                    if room.mirror_phone_facing().is_none() {
+                        temple_phone_dialogue = None;
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Mirror Temple phone finished, controls restored".as_ptr(),
+                            )
+                        };
+                    }
+                } else if dialogue_kind == DialogueKind::MirrorEntrance {
+                    let prompt = room.mirror_phone_ready();
+                    if prompt != temple_phone_prompt {
+                        temple_phone_prompt = prompt;
+                        let status = if prompt {
+                            c"Strawberry debug | X to talk at the phone"
+                        } else {
+                            title
+                        };
+                        if phase == LifecycleEvent::Active {
+                            unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                         }
                     }
                 }
@@ -2527,6 +2610,11 @@ pub fn play(
                     if let Some(assets) = ending_assets[*index].get() {
                         assets.draw(dialogue)?;
                     }
+                }
+                if let (Some(assets), Some(dialogue)) =
+                    (temple_phone_assets.get(), &temple_phone_dialogue)
+                {
+                    assets.draw(dialogue)?;
                 }
                 for (assets, dialogue) in phone_assets.iter().zip(&phone_dialogues) {
                     if let (Some(assets), Some(dialogue)) = (assets.get(), dialogue) {

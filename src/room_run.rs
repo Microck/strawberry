@@ -52,6 +52,8 @@ pub use crate::{
 
 #[path = "room_swap.rs"]
 mod room_swap;
+#[path = "room_temple_phone.rs"]
+mod room_temple_phone;
 
 pub const REFERENCE_DT: f32 = 0.0166667;
 const DEATH_RELOAD_TICKS: u8 = 67;
@@ -481,6 +483,8 @@ pub struct RoomRun {
     ridge_gates: Vec<RidgeGate>,
     gondola: Option<GondolaScene>,
     mirror_entrance: Option<usize>,
+    mirror_phone: Option<room_temple_phone::TemplePhone>,
+    mirror_phone_done: bool,
     ridge_movers: Vec<RidgeMover>,
     swap_blocks: Vec<SwapBlock>,
     boosters: Vec<GreenBooster>,
@@ -743,6 +747,12 @@ impl RoomRun {
             ridge_gates,
             gondola,
             mirror_entrance: None,
+            mirror_phone: if map.name == "5-MirrorTemple" && name == "lvl_a-00c" {
+                room_temple_phone::TemplePhone::load(room)?
+            } else {
+                None
+            },
+            mirror_phone_done: false,
             ridge_movers,
             swap_blocks,
             boosters: GreenBooster::load(room)?,
@@ -3660,6 +3670,12 @@ impl RoomRun {
                 ));
             }
             Recovery::Active => {
+                if self.mirror_phone_facing().is_some() {
+                    let row = self
+                        .step_mirror_phone(input)
+                        .ok_or(TerrainError("invalid Mirror Temple phone motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
                 if self.gondola_phase() != GondolaPhase::Exploring {
                     let row = self
                         .step_gondola(input)
@@ -6169,6 +6185,7 @@ impl RoomRun {
         actor.vertical.finish_side_transition(y);
         let mut next = Self::load(map, name, actor)?;
         next.wind.inherit(&self.wind);
+        next.mirror_phone_done = self.mirror_phone_done;
         self.inherit_old_site_story(&mut next, map)?;
         self.inherit_resort_locks(&mut next, map)?;
         next.restore_dash_blocks_from(self, map)?;
@@ -6273,6 +6290,7 @@ impl RoomRun {
         actor.vertical.axis = PixelAxis::new(target_y);
         let mut next = Self::load(map, name, actor)?;
         next.wind.inherit(&self.wind);
+        next.mirror_phone_done = self.mirror_phone_done;
         self.inherit_old_site_story(&mut next, map)?;
         self.inherit_resort_locks(&mut next, map)?;
         next.restore_dash_blocks_from(self, map)?;
@@ -6358,6 +6376,7 @@ impl RoomRun {
         landing.vertical.axis = PixelAxis::new(target_y);
         let mut next = Self::load(map, name, landing)?;
         next.wind.inherit(&self.wind);
+        next.mirror_phone_done = self.mirror_phone_done;
         self.inherit_old_site_story(&mut next, map)?;
         self.inherit_resort_locks(&mut next, map)?;
         next.restore_dash_blocks_from(self, map)?;

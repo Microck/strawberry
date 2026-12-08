@@ -149,6 +149,7 @@ pub(super) enum DialogueKind {
     ResortEnding,
     ResortFarewell,
     MirrorEntrance,
+    MirrorPhone,
 }
 
 fn english_dialogue(content: &Path) -> Result<Vec<u8>, String> {
@@ -277,6 +278,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::ResortEnding => "CH3_OSHIRO_CHASE_END",
             DialogueKind::ResortFarewell => "CH3_ENDING",
             DialogueKind::MirrorEntrance => "CH5_ENTRANCE",
+            DialogueKind::MirrorPhone => "CH5_PHONE",
         };
         let plan = if kind == DialogueKind::ResortSuite {
             plan_portrait_dialogue_with_silent_cues(&text, key)
@@ -320,7 +322,11 @@ impl<'a> DialogueAssets<'a> {
                     let (speaker, side, expression, flip) = portrait_tag(portrait)?;
                     let directory = speaker.directory();
                     let wide = speaker == Speaker::Badeline && expression == "serious";
-                    let frame = if wide { "13" } else { "00" };
+                    let (expression, frame) = match (speaker, expression) {
+                        (Speaker::Madeline, "determinedclosed") => ("determined", "07"),
+                        (_, expression) if wide => (expression, "13"),
+                        (_, expression) => (expression, "00"),
+                    };
                     let portrait = format!("{}/{expression}{frame}", speaker.portraits());
                     if let Entry::Vacant(slot) = portraits.entry(portrait.clone()) {
                         slot.insert(upload_portrait(
@@ -417,6 +423,12 @@ impl<'a> DialogueAssets<'a> {
                             }
                             moves += 1;
                         }
+                        DialogueKind::MirrorPhone => {
+                            if id != moves || id > 1 || silent {
+                                return Err("unsupported Mirror Temple phone cue".into());
+                            }
+                            moves += 1;
+                        }
                         DialogueKind::MirrorEntrance => {
                             if RoomRun::MIRROR_ENTRANCE_CUES.get(usize::from(moves)) != Some(&id)
                                 || silent
@@ -442,6 +454,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::Campfire => (1, Some("AREACOMPLETE_NORMAL")),
             DialogueKind::Badeline | DialogueKind::ResortRooftop => (4, None),
             DialogueKind::MirrorEntrance => (RoomRun::MIRROR_ENTRANCE_CUES.len() as u16, None),
+            DialogueKind::MirrorPhone => (2, None),
             DialogueKind::DreamPhone | DialogueKind::Lobby | DialogueKind::ResortEnding => {
                 (1, None)
             }
@@ -874,6 +887,7 @@ impl<'a> DialogueScene<'a> {
             DialogueKind::ResortEnding => room.resort_ending_dialogue(),
             DialogueKind::ResortFarewell => room.resort_farewell_dialogue(),
             DialogueKind::MirrorEntrance => room.mirror_entrance_facing().is_some(),
+            DialogueKind::MirrorPhone => room.mirror_phone_facing().is_some(),
         };
         if !active {
             return Ok(());
@@ -909,6 +923,13 @@ impl<'a> DialogueScene<'a> {
                     self.next_step(room)?
                 } else {
                     Phase::Closing
+                }
+            }
+            Phase::Walking if self.kind == DialogueKind::MirrorPhone => {
+                if room.mirror_phone_picking_up() {
+                    Phase::Walking
+                } else {
+                    self.next_step(room)?
                 }
             }
             Phase::Walking if self.kind == DialogueKind::ResortFarewell => {
@@ -1007,6 +1028,15 @@ impl<'a> DialogueScene<'a> {
                         _ => Phase::CueWait(54),
                     });
                 }
+                Some(Step::Cue { id, .. }) if self.kind == DialogueKind::MirrorPhone => {
+                    if !room.mirror_phone_cue(*id) {
+                        return Err("Mirror Temple phone cue out of order".into());
+                    }
+                    self.index += 1;
+                    if *id == 0 {
+                        return Ok(Phase::Walking);
+                    }
+                }
                 Some(Step::Cue { id, .. }) if self.kind == DialogueKind::MirrorEntrance => {
                     if !room.mirror_entrance_cue(*id) {
                         return Err("Mirror Temple entrance cue out of order".into());
@@ -1044,6 +1074,7 @@ impl<'a> DialogueScene<'a> {
                         DialogueKind::ResortEnding => room.resort_ending_dialogue_finish(),
                         DialogueKind::ResortFarewell => room.resort_farewell_finish(),
                         DialogueKind::MirrorEntrance => room.mirror_entrance_finish(),
+                        DialogueKind::MirrorPhone => room.mirror_phone_finish(),
                         DialogueKind::DreamPhone | DialogueKind::AwakePhone => {
                             room.finish_old_site_phone()
                         }
