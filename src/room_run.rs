@@ -4088,7 +4088,7 @@ impl RoomRun {
                     ClimbMotion::Down => 1,
                 })
             };
-            let corner = mover
+            let path = mover
                 .step(
                     on_top || on_side,
                     steering,
@@ -4119,10 +4119,11 @@ impl RoomRun {
             let to = mover.solid();
             let rider = on_top || on_side;
             let (mut x, mut y) = (x, y);
-            for (a, b) in [from.zip(corner.or(to)), corner.zip(to)]
-                .into_iter()
-                .flatten()
-            {
+            let mut last = from;
+            for b in path.into_iter().flatten().chain(to) {
+                let Some(a) = last.replace(b) else {
+                    continue;
+                };
                 let dx = b.left - a.left;
                 let dy = b.top - a.top;
                 if dx == 0 && dy == 0 {
