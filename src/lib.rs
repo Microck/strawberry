@@ -301,6 +301,7 @@ pub mod room_collision;
 mod room_lock;
 pub mod room_run;
 mod story;
+mod swap_block;
 mod switch_gate;
 pub mod terrain;
 pub mod tileset;
