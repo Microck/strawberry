@@ -22,6 +22,7 @@ pub struct NormalVertical {
     grace: f32,
     hold: f32,
     hold_speed: f32,
+    super_wall_hold: bool,
     fall_cap: f32,
 }
 
@@ -34,6 +35,7 @@ impl NormalVertical {
             grace: 0.0,
             hold: 0.0,
             hold_speed: -105.0,
+            super_wall_hold: false,
             fall_cap: 160.0,
         }
     }
@@ -67,6 +69,7 @@ impl NormalVertical {
     pub(crate) fn finish_side_transition(&mut self, y: i32) {
         self.axis = PixelAxis::new(y);
         self.speed = self.speed.round_ties_even();
+        self.super_wall_hold = false;
         self.grace = 0.0;
     }
 
@@ -84,6 +87,11 @@ impl NormalVertical {
 
     pub(crate) fn start_super_wall_rise(&mut self) {
         self.start_rise(-160.0, 0.25);
+        self.super_wall_hold = true;
+    }
+
+    pub(crate) fn holding_super_wall_rise(self) -> bool {
+        self.super_wall_hold && self.hold > 0.0 && self.speed < 0.0
     }
 
     pub(crate) fn start_held_rise(&mut self, speed: f32) {
@@ -98,6 +106,7 @@ impl NormalVertical {
         self.grace = 0.0;
         self.hold = duration;
         self.hold_speed = speed;
+        self.super_wall_hold = false;
         self.speed = speed;
     }
 

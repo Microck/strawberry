@@ -1,4 +1,4 @@
-//! Two-axis normal movement against stationary terrain without corner correction.
+//! Two-axis normal movement against stationary terrain.
 
 use crate::{
     movement::{linux_140_horizontal_speed, Direction, PixelAxis, RunContext},
@@ -163,7 +163,11 @@ impl NormalLocomotion {
             }
         }
         let attempted_x = next.horizontal_speed;
-        let (blocked_x, blocked_y) = next.integrate_velocity(dt, &mut blocked)?;
+        let (blocked_x, blocked_y) = next.integrate_with_upward_corner(
+            dt,
+            next.vertical.holding_super_wall_rise(),
+            &mut blocked,
+        )?;
         *self = next;
         Some((
             LocomotionTick {
@@ -179,6 +183,15 @@ impl NormalLocomotion {
     pub(crate) fn integrate_velocity(
         &mut self,
         dt: f32,
+        blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+    ) -> Option<(bool, bool)> {
+        self.integrate_with_upward_corner(dt, false, blocked)
+    }
+
+    pub(crate) fn integrate_with_upward_corner(
+        &mut self,
+        dt: f32,
+        upward_corner: bool,
         mut blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
     ) -> Option<(bool, bool)> {
         let mut next = *self;
@@ -198,10 +211,67 @@ impl NormalLocomotion {
         } else {
             CollisionProbe::Down
         };
-        let blocked_y = next
+        let speed_y = next.vertical.speed;
+        let mut blocked_y = next
             .vertical
             .move_axis(dt, |y| blocked(vertical_probe, x, y))?;
+        if upward_corner && blocked_y && speed_y < 0.0 {
+            let up = next.vertical.axis.position().checked_sub(1)?;
+            // Probe in the travel direction; at near-zero speed try
+            // the complete left search before the right search.
+            let vx = next.horizontal_speed;
+            let target = [(-1, vx <= 0.01), (1, vx >= -0.01)]
+                .into_iter()
+                .filter(|&(_, enabled)| enabled)
+                .flat_map(|(side, _)| (1..=4).map(move |d| side * d))
+                .filter_map(|offset| x.checked_add(offset))
+                .find(|&x| !blocked(CollisionProbe::Up, x, up));
+            if let Some(target) = target {
+                next.horizontal = PixelAxis::from_snapshot(target, next.horizontal.remainder())?;
+                next.vertical.axis = PixelAxis::new(up);
+                next.vertical.speed = speed_y;
+                blocked_y = false;
+            }
+        }
         *self = next;
         Some((blocked_x, blocked_y))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_wall_bounce_uses_a_four_pixel_ceiling_correction() {
+        for (x, speed_x, expected_x, clears) in [
+            (0, 0.0, -4, true),
+            (8, 0.0, 12, true),
+            (1, 0.0, 1, false),
+            (0, 30.0, 0, false),
+            (8, -30.0, 8, false),
+        ] {
+            let mut a = NormalLocomotion {
+                horizontal: PixelAxis::from_snapshot(x, 0.0).unwrap(),
+                horizontal_speed: speed_x,
+                vertical: NormalVertical::new(PixelAxis::new(115), 0.0),
+            };
+            a.vertical.start_super_wall_rise();
+            let step = a
+                .step(
+                    Direction::Neutral,
+                    JumpInput {
+                        held: true,
+                        pressed: false,
+                    },
+                    0.0166667,
+                    |x, y| y < 115 && x > -4 && x < 12,
+                )
+                .unwrap();
+            assert_eq!(step.blocked_y, !clears, "x={x}, vx={speed_x}");
+            assert_eq!(a.horizontal.position(), expected_x);
+            assert_eq!(a.vertical.axis.position(), if clears { 114 } else { 115 });
+            assert_eq!(a.vertical.speed, if clears { -160.0 } else { 0.0 });
+        }
     }
 }

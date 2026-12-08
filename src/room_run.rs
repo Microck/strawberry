@@ -5068,8 +5068,11 @@ impl RoomRun {
             control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
             control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
             motion.jumped = true;
-            (motion.blocked_x, motion.blocked_y) = actor
-                .integrate_velocity(REFERENCE_DT, |probe, x, y| block_at(probe, x, y, false))?;
+            (motion.blocked_x, motion.blocked_y) = actor.integrate_with_upward_corner(
+                REFERENCE_DT,
+                upward_wall_bounce.is_some(),
+                |probe, x, y| block_at(probe, x, y, false),
+            )?;
         } else if let Some(mut dash) = control.active {
             if dash.uses_grounded_duck() && !dash_frozen {
                 actor.vertical.advance_ground_grace(grounded, REFERENCE_DT);
