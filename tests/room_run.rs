@@ -4076,3 +4076,55 @@ fn neutral_climb_jump_samples_away_input_once_before_the_window_expires() {
         }
     }
 }
+
+#[test]
+fn golden_ridge_c09_uses_its_touch_switch_without_enabling_other_maps() {
+    use strawberry_parity::room_run::{DashButtons, GripInput, LifecycleEvent};
+
+    let mut m = map();
+    m.name = "4-GoldenRidge";
+    let room = &mut m.root.children[0].children[0];
+    room.attributes.retain(|(key, _)| *key != "name");
+    room.attributes
+        .push(("name", Value::Text("lvl_c-09".into())));
+    let at = |name, x, y| Node {
+        name,
+        attributes: vec![("x", Value::Int(x)), ("y", Value::Int(y))],
+        children: vec![],
+    };
+    let mut gate = at("switchGate", 16, 0);
+    gate.attributes
+        .extend([("width", Value::Int(8)), ("height", Value::Int(8))]);
+    gate.children.push(at("node", 22, 0));
+    room.children.push(Node {
+        name: "entities",
+        attributes: vec![],
+        children: vec![at("touchSwitch", 8, 10), gate],
+    });
+
+    let mut run = RoomRun::load(&m, "lvl_c-09", checkpoint(-24, 24)).unwrap();
+    run.enable_ordinary_dash();
+    assert_eq!(
+        run.old_site_switch_markers().collect::<Vec<_>>(),
+        vec![([-16, 8, -8, 16], None), ([-32, 10, -16, 26], Some(false))]
+    );
+    for _ in 0..180 {
+        let (_, lifecycle) = run
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput::from_code(b'0').unwrap(),
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(lifecycle, LifecycleEvent::Active);
+    }
+    assert_eq!(
+        run.old_site_switch_markers().collect::<Vec<_>>(),
+        vec![([-10, 8, -2, 16], None), ([-32, 10, -16, 26], Some(true))]
+    );
+
+    m.name = "other";
+    let other = RoomRun::load(&m, "lvl_c-09", checkpoint(-24, 24)).unwrap();
+    assert_eq!(other.old_site_switch_markers().count(), 0);
+}

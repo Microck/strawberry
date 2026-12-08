@@ -18,6 +18,7 @@ enum Points {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Anchor {
     Falling(usize),
+    SwitchGate,
     Arrow {
         index: usize,
         block_home: [i32; 2],
@@ -110,6 +111,21 @@ impl SpikeField {
             block_home: [rect.left, rect.top],
             strip_home: [strip.x, strip.y],
         });
+    }
+
+    pub(crate) fn attach_to_switch_gate(&mut self, home: SolidRect, origin: [i32; 2]) {
+        self.attach(std::iter::once((0, home)), origin, |_, _, _| {
+            Anchor::SwitchGate
+        });
+    }
+
+    pub(crate) fn move_switch_gate(&mut self, dx: i32, dy: i32) {
+        for strip in &mut self.0 {
+            if strip.anchor == Some(Anchor::SwitchGate) {
+                strip.x += i64::from(dx);
+                strip.y += i64::from(dy);
+            }
+        }
     }
 
     fn attach(
@@ -385,6 +401,45 @@ impl TriggerStrip {
 mod tests {
     use super::*;
     use crate::{movement::PixelAxis, vertical::NormalVertical};
+
+    #[test]
+    fn switch_gate_moves_only_spikes_mounted_flush_on_its_four_faces() {
+        let home = SolidRect {
+            left: 20,
+            top: 30,
+            right: 36,
+            bottom: 46,
+        };
+        let face = |x, y, width, height, points| Strip {
+            x,
+            y,
+            width,
+            height,
+            points,
+            anchor: None,
+            present: true,
+        };
+        let mut field = SpikeField(vec![
+            face(120, 227, 16, 3, Points::Up),
+            face(120, 246, 16, 3, Points::Down),
+            face(117, 230, 3, 16, Points::Left),
+            face(136, 230, 3, 16, Points::Right),
+            face(136, 249, 3, 16, Points::Right),
+        ]);
+        field.attach_to_switch_gate(home, [100, 200]);
+        field.move_switch_gate(14, -5);
+        field.move_switch_gate(3, 6);
+        assert_eq!(
+            field.rectangles().collect::<Vec<_>>(),
+            vec![
+                [137, 228, 153, 231],
+                [137, 247, 153, 250],
+                [134, 231, 137, 247],
+                [153, 231, 156, 247],
+                [136, 249, 139, 265],
+            ]
+        );
+    }
 
     fn actor(x: i32, speed: f32) -> NormalLocomotion {
         NormalLocomotion {

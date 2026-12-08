@@ -107,3 +107,16 @@ room entry. Its scope and reference checks are described in
 
 Old Site dream flight, downward handoffs, and mirror movement have separate
 [native comparison scopes](ordinary-dash.md#stationary-dream-dash).
+
+## Golden Ridge c-09 touch switch
+
+The Linux preview loads the c-09 touch switch and its gate. The four spike
+strips on the gate move with it; neighboring spikes stay in place.
+
+Two controlled Linux 1.4.0.0 runs, one touching the switch and one missing it,
+were compared against the Rust room runner. The switch flag and integer gate
+position agreed on all 180 updates per run. The same four strips moved with
+the gate in the original and Rust; the miss kept it stationary. Both tests
+moved the player back to the authored safe platform after the first update
+to isolate the full movement from falls. This verifies the c-09 mechanism,
+not the room exit, a chapter clear, or general touch-switch parity.
