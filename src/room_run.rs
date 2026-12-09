@@ -779,7 +779,8 @@ impl RoomRun {
             swap_blocks,
             boosters: GreenBooster::load(room)?,
             boost_hold: None,
-            red_boosters: if map.name == "5-MirrorTemple" && matches!(name, "lvl_a-00" | "lvl_a-01")
+            red_boosters: if map.name == "5-MirrorTemple"
+                && matches!(name, "lvl_a-00" | "lvl_a-01" | "lvl_a-03")
             {
                 room_booster::RedBooster::load(room)?
             } else {
