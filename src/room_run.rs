@@ -504,6 +504,7 @@ pub struct RoomRun {
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
     temple_ceiling_pressed: [bool; 2],
     temple_switch_pressed: bool,
+    temple_floor_pressed: bool,
     boost_auto_pause: bool,
     travel_platforms: Vec<TravelPlatform>,
     wind: Wind,
@@ -678,10 +679,10 @@ impl RoomRun {
             return Err(TerrainError("checkpoint is outside room"));
         }
         let mut collision = RoomCollision::from_room(room)?;
-        let temple_gate = if map.name == "5-MirrorTemple" && name == "lvl_a-00" {
-            room_temple_gate::TemplePassage::load(room)?
-        } else {
-            None
+        let temple_gate = match (map.name, name) {
+            ("5-MirrorTemple", "lvl_a-00") => room_temple_gate::TemplePassage::load(room)?,
+            ("5-MirrorTemple", "lvl_a-08") => room_temple_gate::TemplePassage::load_floor(room)?,
+            _ => None,
         };
         let temple_behind_gate = if map.name == "5-MirrorTemple" && name == "lvl_a-01" {
             room_temple_gate::TempleBehindGate::load(room)?
@@ -816,6 +817,7 @@ impl RoomRun {
             temple_ceiling,
             temple_ceiling_pressed: [false; 2],
             temple_switch_pressed: false,
+            temple_floor_pressed: false,
             travel_platforms,
             wind,
             resort_buttons: Vec::new(),
@@ -5462,6 +5464,7 @@ impl RoomRun {
                     self.press_temple_ceiling_switch(actor, crouched);
                 }
                 if vertical && dash.resolved_aim()[1] > 0.0 {
+                    self.press_temple_floor_switch(actor);
                     let x = actor.horizontal.position().checked_sub(bounds.left)?;
                     let y = actor.vertical.axis.position().checked_sub(bounds.top)?;
                     if self.bash_clutter_button(x, y) {
