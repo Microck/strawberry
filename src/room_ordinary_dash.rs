@@ -94,10 +94,21 @@ impl RoomRun {
         let shelf = self.temple_depths_b01
             && actor.vertical.axis.position() == -80
             && matches!(actor.horizontal.position(), 2960..=2992);
+        // A horizontal burst leaving the lower b-09 pillar retains the
+        // small observed floor-grace window even after it has moved off support.
+        let pillar_grace = self.temple_depths_b09
+            && actor.vertical.axis.position() == -664
+            && matches!(actor.horizontal.position(), 4320..=4368)
+            && control.active.is_some_and(|dash| {
+                dash.horizontal_side().is_some()
+                    || (dash.launches_next() && grip.motion == ClimbMotion::Hold && grounded)
+            });
         let grounded_jump = control
             .active
             .as_mut()
-            .filter(|_| grounded)
+            .filter(|_| {
+                grounded || (pillar_grace && actor.vertical.can_ground_jump(false, REFERENCE_DT))
+            })
             .and_then(|d| {
                 d.grounded_jump_side(
                     shelf,
@@ -236,7 +247,7 @@ impl RoomRun {
                     block.dash();
                 }
             }
-            if dash.uses_grounded_duck() && !dash_frozen {
+            if (dash.uses_grounded_duck() || pillar_grace) && !dash_frozen {
                 actor.vertical.advance_ground_grace(grounded, REFERENCE_DT);
             }
             let bursting = dash.next_is_burst();
