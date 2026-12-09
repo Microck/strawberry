@@ -6496,7 +6496,7 @@ fn temple_depths_ceiling_gate_checks(name: &str) {
 }
 
 #[test]
-fn temple_b13_loads_only_the_measured_central_crystals() {
+fn temple_b13_loads_measured_center_and_upper_crystals_only() {
     use strawberry_parity::{
         movement::Direction,
         room_run::{DashButtons, GripInput, LifecycleEvent},
@@ -6513,14 +6513,21 @@ fn temple_b13_loads_only_the_measured_central_crystals() {
         ("height", Value::Int(280)),
     ];
     room.children[0].attributes[0].1 = Value::Text(("0".repeat(40) + "\n").repeat(35).into());
-    room.children[1].children = [(160, 176), (160, 192), (160, 208), (184, 120), (296, 136)]
-        .into_iter()
-        .map(|(x, y)| Node {
-            name: "spinner",
-            attributes: vec![("x", Value::Int(x)), ("y", Value::Int(y))],
-            children: vec![],
-        })
-        .collect();
+    room.children[1].children = [
+        (160, 176),
+        (160, 192),
+        (160, 208),
+        (184, 112),
+        (184, 120),
+        (296, 136),
+    ]
+    .into_iter()
+    .map(|(x, y)| Node {
+        name: "spinner",
+        attributes: vec![("x", Value::Int(x)), ("y", Value::Int(y))],
+        children: vec![],
+    })
+    .collect();
     room.children[1].children.push(Node {
         name: "player",
         attributes: vec![("x", Value::Int(8)), ("y", Value::Int(232))],
@@ -6535,12 +6542,23 @@ fn temple_b13_loads_only_the_measured_central_crystals() {
         (4628, 122, LifecycleEvent::Active),
         (4620, 102, LifecycleEvent::Active),
         (4660, 102, LifecycleEvent::Active),
+        (4653, 18, LifecycleEvent::Died),
+        (4652, 18, LifecycleEvent::Active),
+        (4653, 32, LifecycleEvent::Died),
+        (4652, 32, LifecycleEvent::Active),
+        (4653, 38, LifecycleEvent::Active),
+        (4675, 32, LifecycleEvent::Died),
+        (4676, 32, LifecycleEvent::Active),
     ] {
         let mut r = RoomRun::load(&m, "lvl_b-13", checkpoint(x, y)).unwrap();
         r.enable_ordinary_dash();
-        assert!(r
-            .temple_crystal_centers()
-            .eq([[4640, 80], [4640, 96], [4640, 112]]));
+        assert!(r.temple_crystal_centers().eq([
+            [4640, 80],
+            [4640, 96],
+            [4640, 112],
+            [4664, 16],
+            [4664, 24]
+        ]));
         let (_, actual) = r
             .step_with_dash_buttons_lifecycle(
                 &m,
