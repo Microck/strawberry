@@ -13,6 +13,7 @@ const OPEN_TICKS: u8 = 23;
 // Slots 0 and 1 belong to the switch and its paired gate. b-00 also
 // uses the independent west gate in slot 2.
 const RETURN_GATE_SLOT: usize = 2;
+pub(super) const B09_CLOSED_GATE_SLOT: usize = 0;
 
 fn is_close_behind(entity: &Node<'_>) -> bool {
     entity.attributes.iter().any(|(key, value)| {
@@ -26,6 +27,33 @@ fn floor_switch_slot(room: &str) -> Option<usize> {
         "lvl_b-00" => Some(1),
         _ => None,
     }
+}
+
+/// The independently measured closed lower b-09 gate. Its ceiling
+/// switch and non-persistent opening are modeled separately.
+pub(super) fn load_b09_closed_gate(room: &Node<'_>) -> Option<SolidRect> {
+    let gate = room
+        .children
+        .iter()
+        .filter(|node| node.name == "entities")
+        .flat_map(|group| &group.children)
+        .find(|node| {
+            node.name == "templeGate"
+                && coord(node, "x") == Some(264)
+                && coord(node, "y") == Some(104)
+                && coord(node, "height") == Some(40)
+                && node.attributes.iter().any(|(key, value)| {
+                    *key == "type" && matches!(value, Value::Text(kind) if kind == "NearestSwitch")
+                })
+        })?;
+    let left = coord(gate, "x")?;
+    let top = coord(gate, "y")?;
+    Some(SolidRect {
+        left,
+        top,
+        right: left + 8,
+        bottom: top + 40,
+    })
 }
 
 pub(super) struct TemplePassage {
