@@ -452,7 +452,7 @@ struct SpawnRedirect {
 
 pub struct RoomRun {
     pub name: String,
-    temple_depths_roof: bool,
+    temple_depths_b01: bool,
     pub bounds: Bounds,
     pub collision: RoomCollision,
     pub actor: NormalLocomotion,
@@ -757,7 +757,7 @@ impl RoomRun {
             .transpose()?;
         Ok(Self {
             name: name.to_owned(),
-            temple_depths_roof: map.name == "5-MirrorTemple" && name == "lvl_b-01",
+            temple_depths_b01: map.name == "5-MirrorTemple" && name == "lvl_b-01",
             bounds,
             collision,
             actor,
@@ -5205,14 +5205,24 @@ impl RoomRun {
             }
             control.resort_down_attack = (control.resort_down_attack - REFERENCE_DT).max(0.0);
         }
+        let shelf = self.temple_depths_b01
+            && actor.vertical.axis.position() == -80
+            && matches!(actor.horizontal.position(), 2960..=2992);
         let grounded_jump = control
             .active
-            .and_then(|d| d.horizontal_side())
+            .as_mut()
+            .filter(|_| grounded)
+            .and_then(|d| {
+                d.grounded_jump_side(
+                    shelf,
+                    input.jump_held,
+                    input.jump_held && !self.previous_jump_held,
+                    input.direction,
+                    self.grip.facing,
+                )
+            })
             .filter(|_| {
-                grounded
-                    && input.jump_held
-                    && !self.previous_jump_held
-                    && self.zip_lift.boost() == [0.0; 2]
+                self.zip_lift.boost() == [0.0; 2]
                     && !block_at(
                         CollisionProbe::Horizontal,
                         actor.horizontal.position(),
@@ -5450,7 +5460,7 @@ impl RoomRun {
                     }
                 }
             }
-            let roof = self.temple_depths_roof
+            let roof = self.temple_depths_b01
                 && actor.vertical.axis.position() == 11
                 && collision.tile_blocks_posture(
                     actor.horizontal.position().checked_sub(bounds.left)?,

@@ -6071,3 +6071,83 @@ fn temple_depths_roof_keeps_the_clipped_diagonal_burst_until_normal_exit() {
     assert!(unrelated.actor.vertical.speed > 0.0);
     assert!(unrelated.actor.horizontal_speed < 169.705_63);
 }
+
+#[test]
+fn temple_shelf_samples_held_launch_jump_without_changing_late_dash_inputs() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+    let mut m = map();
+    m.name = "5-MirrorTemple";
+    let level = &mut m.root.children[0].children[0];
+    level.attributes = vec![
+        ("name", Value::Text("lvl_b-01".into())),
+        ("x", Value::Int(2944)),
+        ("y", Value::Int(-112)),
+        ("width", Value::Int(96)),
+        ("height", Value::Int(64)),
+    ];
+    level.children[0].attributes[0].1 =
+        Value::Text((("000000000000\n").repeat(4) + &("111111111111\n").repeat(4)).into());
+    let play = |m: &Map<'_>, x, keys: &[u8]| {
+        let mut r = RoomRun::load(m, "lvl_b-01", checkpoint(x, -80)).unwrap();
+        r.enable_ordinary_dash();
+        let mut jumped = false;
+        for (frame, keys) in keys.iter().copied().enumerate() {
+            let (row, life) = r
+                .step_with_dash_buttons_lifecycle(
+                    m,
+                    RoomInput {
+                        direction: match keys & 3 {
+                            1 => Direction::Right,
+                            2 => Direction::Left,
+                            _ => Direction::Neutral,
+                        },
+                        jump_held: keys & 4 != 0,
+                    },
+                    GripInput {
+                        held: keys & 8 != 0,
+                        motion: match keys & 48 {
+                            16 => ClimbMotion::Up,
+                            32 => ClimbMotion::Down,
+                            _ => ClimbMotion::Hold,
+                        },
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: frame == 0,
+                            held: keys & 64 != 0,
+                        },
+                        ..DashButtons::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(life, LifecycleEvent::Active);
+            assert!(row.side_exit.is_none());
+            jumped = row.motion.jumped;
+        }
+        (r.actor.horizontal_speed, r.actor.vertical.speed, jumped)
+    };
+    for (keys, want) in [
+        ([80, 80, 80, 29, 29], (260.0, -105.0, true)),
+        ([80, 80, 80, 17, 29], (260.0, -105.0, true)),
+        ([80, 80, 29, 29, 29], (260.0, -105.0, true)),
+        ([80, 80, 80, 29, 17], (169.705_63, -169.705_63, false)),
+        ([80, 80, 80, 17, 17], (169.705_63, -169.705_63, false)),
+        ([80, 80, 80, 30, 30], (-260.0, -105.0, true)),
+        ([80, 80, 80, 28, 28], (260.0, -105.0, true)),
+        ([96, 96, 96, 45, 45], (325.0, -52.5, true)),
+    ] {
+        assert_eq!(play(&m, 2974, &keys), want, "{keys:?}");
+    }
+    assert_eq!(
+        play(&m, 2974, &[80, 80, 80, 17, 17, 29]),
+        (169.705_63, -169.705_63, false)
+    );
+    let control = [80, 80, 80, 29, 29];
+    assert_eq!(play(&m, 3004, &control), (169.705_63, -169.705_63, false));
+    m.name = "synthetic-other-map";
+    assert_eq!(play(&m, 2974, &control), (169.705_63, -169.705_63, false));
+}

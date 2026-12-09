@@ -71,6 +71,7 @@ pub struct OrdinaryDash {
     grounded_duck: bool,
     ground_slide: bool,
     ceiling_clipped: bool,
+    launch_jump_held: bool,
 }
 
 impl OrdinaryDash {
@@ -85,6 +86,7 @@ impl OrdinaryDash {
             grounded_duck: false,
             ground_slide: false,
             ceiling_clipped: false,
+            launch_jump_held: false,
         }
     }
 
@@ -151,6 +153,33 @@ impl OrdinaryDash {
         blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
     ) -> Option<DashTick> {
         self.advance(actor, aim, blocked, false)
+    }
+
+    pub(crate) fn grounded_jump_side(
+        &mut self,
+        shelf: bool,
+        held: bool,
+        pressed: bool,
+        direction: Direction,
+        facing: i32,
+    ) -> Option<i32> {
+        if shelf && self.freezes_world_next() {
+            self.launch_jump_held = held && (pressed || self.launch_jump_held);
+        }
+        // On this shelf, a held windup edge is accepted when the burst
+        // samples its live direction, but not after travel has begun.
+        if shelf && self.launches_next() && held && (pressed || self.launch_jump_held) {
+            return Some(match direction {
+                Direction::Left => -1,
+                Direction::Right => 1,
+                Direction::Neutral => facing,
+            });
+        }
+        if pressed {
+            self.horizontal_side()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn has_remaining_ticks(&self) -> bool {
