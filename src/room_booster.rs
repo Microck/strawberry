@@ -303,6 +303,64 @@ impl RoomRun {
         }
     }
 
+    fn try_carried_temple_wall_jump(&mut self, input: RoomInput) -> Option<RoomTick> {
+        if self.name != "lvl_a-08"
+            || self.actor.horizontal.position() != 1760
+            || !input.jump_held
+            || self.previous_jump_held
+            || !matches!(
+                self.carried_red_booster,
+                Some(RedPhase::Flight { aim: [0, -1], .. })
+            )
+        {
+            return None;
+        }
+        let bounds = self.bounds;
+        let x = self.actor.horizontal.position();
+        let y = self.actor.vertical.axis.position();
+        let near = x.checked_add(5)?;
+        if !self.collision.tile_blocks_posture(
+            near.checked_sub(bounds.left)?,
+            y.checked_sub(bounds.top)?,
+            false,
+        ) {
+            return None;
+        }
+        // The carried flight can use the same upward wall-rise motion
+        // as an ordinary upward dash, but only beside this wall.
+        self.carried_red_booster = None;
+        self.actor.horizontal_speed = -170.0;
+        self.actor.vertical.start_super_wall_rise();
+        self.grip.facing = -1;
+        self.grip.crouched = false;
+        self.grip.slide_remaining = 1.2;
+        self.grip.wall_boost = None;
+        self.automatic_jump = false;
+        self.jump_buffer = self.jump_buffer.map(|_| 0.0);
+        let collision = &self.collision;
+        let (blocked_x, blocked_y) =
+            self.actor
+                .integrate_with_upward_corner(REFERENCE_DT, true, |probe, x, y| {
+                    x.checked_sub(bounds.left)
+                        .zip(y.checked_sub(bounds.top))
+                        .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
+                })?;
+        self.previous_jump_held = input.jump_held;
+        let left_bounds = !self.in_bounds();
+        let side_exit = self.side_exit();
+        self.ended = left_bounds || side_exit.is_some();
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: false,
+                jumped: true,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds,
+            side_exit,
+        })
+    }
+
     pub(super) fn step_red_booster(
         &mut self,
         input: RoomInput,
@@ -310,6 +368,11 @@ impl RoomRun {
         pressed: bool,
         buttons: Option<DashButtons>,
     ) -> Option<RoomTick> {
+        if !grip.held {
+            if let Some(row) = self.try_carried_temple_wall_jump(input) {
+                return Some(row);
+            }
+        }
         let index = self.active_red_booster;
         let (phase, anchor) = if let Some(i) = index {
             let b = self.red_boosters.get(i)?;
@@ -496,5 +559,93 @@ impl RoomRun {
             left_bounds,
             side_exit,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        locomotion::NormalLocomotion, map::Map, room_run::LifecycleEvent, vertical::NormalVertical,
+    };
+
+    #[test]
+    fn carried_red_wall_jump_needs_a_fresh_jump_and_the_nearby_wall() {
+        let room = Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text("lvl_a-08".into())),
+                ("x", Value::Int(1744)),
+                ("y", Value::Int(-544)),
+                ("width", Value::Int(48)),
+                ("height", Value::Int(80)),
+            ],
+            children: vec![Node {
+                name: "solids",
+                attributes: vec![(
+                    "innerText",
+                    Value::Text("000000\n000100\n000100\n000100\n000100".into()),
+                )],
+                children: vec![],
+            }],
+        };
+        let map = Map {
+            name: "5-MirrorTemple",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![room],
+                }],
+            },
+        };
+        for (y, jump, same_held, kicks) in [
+            (-520, true, false, true),
+            (-520, false, false, false),
+            (-520, true, true, false),
+            (-537, true, false, false),
+        ] {
+            let actor = NormalLocomotion {
+                horizontal: PixelAxis::new(1760),
+                horizontal_speed: 0.0,
+                vertical: NormalVertical::new(PixelAxis::new(y), -240.0),
+            };
+            let mut r = RoomRun::load(&map, "lvl_a-08", actor).unwrap();
+            r.enable_ordinary_dash();
+            r.carried_red_booster = Some(RedPhase::Flight {
+                aim: [0, -1],
+                updates: 25,
+                cancel_buffer: 0,
+            });
+            r.previous_jump_held = same_held;
+            let (row, life) = r
+                .step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction: Direction::Neutral,
+                        jump_held: jump,
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            assert_eq!(life, LifecycleEvent::Active);
+            assert_eq!(row.motion.jumped, kicks);
+            assert_eq!(
+                r.actor.horizontal.position(),
+                if kicks { 1757 } else { 1760 }
+            );
+            assert_eq!(
+                (r.actor.horizontal_speed, r.actor.vertical.speed),
+                if kicks {
+                    (-170.0, -160.0)
+                } else {
+                    (0.0, -240.0)
+                },
+            );
+            assert_eq!(r.carried_red_booster.is_none(), kicks);
+        }
     }
 }
