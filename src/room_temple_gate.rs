@@ -149,7 +149,8 @@ impl TempleVoid {
         let speed_x = self.speed[0];
         // Check the speed from the previous update, before this tick's
         // decay. The original accepts a free repeat at +19, not +18.
-        // A powered contact is separate; its recharge is not modeled yet.
+        // A powered contact is separate. Only a completed cracked-block
+        // rebound restores the measured free-dash eligibility.
         let can_dash = match self.dash {
             SeekerDash::Unused => true,
             SeekerDash::Free => speed_x.abs() <= 160.0,
@@ -169,6 +170,7 @@ impl TempleVoid {
                 self.speed[0].signum() * (self.speed[0].abs() - 800.0 * REFERENCE_DT).max(0.0);
             if rebound.age == CRACK_PAUSE_TICKS + CRACK_REBOUND_TICKS {
                 self.rebound = None;
+                self.dash = SeekerDash::Free;
             }
         } else if dash_pressed && can_dash && steer_x != 0.0 && steer_y == 0.0 {
             self.dash = SeekerDash::Free;
@@ -1823,6 +1825,21 @@ mod tests {
         }
         assert!(contact.temple_void.as_ref().unwrap().x.position() < 90);
         assert_eq!(contact.actor, parked);
+
+        for (delay, expected) in [(27, 80.0), (28, -400.0)] {
+            let mut recharge = both.mirror_b16_void_room(&map).unwrap().unwrap();
+            for _ in 0..550 {
+                row(&mut recharge, Direction::Left, DashButtons::default());
+            }
+            row(&mut recharge, Direction::Left, pressed);
+            for _ in 1..delay {
+                row(&mut recharge, Direction::Left, DashButtons::default());
+            }
+            row(&mut recharge, Direction::Left, pressed);
+            let seeker = recharge.temple_void.as_ref().unwrap();
+            assert!((seeker.speed[0] - expected).abs() < 0.002, "{delay}");
+            assert_eq!(recharge.actor, parked);
+        }
 
         let mut reload = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
         reload.inherit_temple_gate(&both);
