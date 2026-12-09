@@ -6387,3 +6387,96 @@ fn temple_b02_loads_and_launches_only_the_lower_booster() {
         assert_eq!(r.red_booster_markers().count(), usize::from(!caught));
     }
 }
+
+#[test]
+fn temple_b11_ceiling_gate_keeps_its_measured_delay_and_contact() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let rooms = &mut m.root.children[0].children;
+    rooms.truncate(1);
+    let room = &mut rooms[0];
+    room.attributes = vec![
+        ("name", Value::Text("lvl_b-11".into())),
+        ("x", Value::Int(0)),
+        ("y", Value::Int(0)),
+        ("width", Value::Int(128)),
+        ("height", Value::Int(104)),
+    ];
+    room.children[0].attributes[0].1 =
+        Value::Text(format!("{}{}", ("0".repeat(16) + "\n").repeat(12), "1".repeat(16)).into());
+    room.children[1].children = vec![
+        Node {
+            name: "dashSwitchV",
+            attributes: vec![
+                ("x", Value::Int(24)),
+                ("y", Value::Int(48)),
+                ("ceiling", Value::Bool(true)),
+                ("persistent", Value::Bool(true)),
+            ],
+            children: vec![],
+        },
+        Node {
+            name: "templeGate",
+            attributes: vec![
+                ("x", Value::Int(96)),
+                ("y", Value::Int(56)),
+                ("height", Value::Int(40)),
+                ("type", Value::Text("NearestSwitch".into())),
+            ],
+            children: vec![],
+        },
+    ];
+
+    for (x, press, works) in [(32, true, true), (50, true, false), (32, false, false)] {
+        let mut run = RoomRun::load(&m, "lvl_b-11", checkpoint(x, 96)).unwrap();
+        run.enable_ordinary_dash();
+        let gate_present = |r: &RoomRun| r.temple_passage_markers().any(|rect| rect[0] == 96);
+        assert!(run
+            .temple_passage_markers()
+            .eq([[24, 48, 40, 56], [96, 56, 104, 96]]));
+        let tick = |r: &mut RoomRun, first| {
+            let (row, life) = r
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput {
+                        direction: Direction::Neutral,
+                        jump_held: false,
+                    },
+                    GripInput {
+                        held: false,
+                        motion: ClimbMotion::Up,
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: first,
+                            held: first,
+                        },
+                        ..DashButtons::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(life, LifecycleEvent::Active);
+            assert!(row.side_exit.is_none());
+        };
+        let mut hit = false;
+        for i in 0..28 {
+            tick(&mut run, press && i == 0);
+            if !run.temple_passage_markers().any(|rect| rect[0] == 24) {
+                hit = true;
+                break;
+            }
+        }
+        assert_eq!(hit, works);
+        assert!(gate_present(&run));
+        for _ in 0..22 {
+            tick(&mut run, false);
+            assert!(gate_present(&run));
+        }
+        tick(&mut run, false);
+        assert_eq!(gate_present(&run), !works);
+    }
+}

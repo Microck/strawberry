@@ -537,7 +537,7 @@ pub struct RoomRun {
     temple_gate: Option<room_temple_gate::TemplePassage>,
     temple_behind_gate: Option<room_temple_gate::TempleBehindGate>,
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
-    temple_ceiling_pressed: [bool; 2],
+    temple_ceiling_pressed: [bool; 3],
     temple_switch_pressed: bool,
     temple_floor_pressed: [bool; 2],
     boost_auto_pause: bool,
@@ -728,11 +728,12 @@ impl RoomRun {
         } else {
             None
         };
-        let temple_ceiling = if map.name == "5-MirrorTemple" && name == "lvl_a-05" {
-            room_temple_gate::CeilingPassages::load(room)?
-        } else {
-            None
-        };
+        let temple_ceiling =
+            if map.name == "5-MirrorTemple" && matches!(name, "lvl_a-05" | "lvl_b-11") {
+                room_temple_gate::CeilingPassages::load(room, name)?
+            } else {
+                None
+            };
         if let Some(gate) = &temple_gate {
             collision.temple_passage_solids[..2].copy_from_slice(&gate.solids());
         }
@@ -868,7 +869,7 @@ impl RoomRun {
             temple_gate,
             temple_behind_gate,
             temple_ceiling,
-            temple_ceiling_pressed: [false; 2],
+            temple_ceiling_pressed: [false; 3],
             temple_switch_pressed: false,
             temple_floor_pressed: [false; 2],
             travel_platforms,
