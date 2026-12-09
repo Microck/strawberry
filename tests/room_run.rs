@@ -4934,12 +4934,12 @@ fn mirror_temple_gate_blocks_walking_without_dash_switch() {
 }
 
 #[test]
-fn mirror_lower_booster_room_registers_and_captures_red_booster() {
+fn mirror_scoped_rooms_register_and_capture_red_boosters() {
     use strawberry_parity::{
         movement::Direction,
         room_run::{DashButtons, GripInput, LifecycleEvent},
     };
-    for name in ["lvl_a-03", "lvl_a-05"] {
+    for name in ["lvl_a-03", "lvl_a-05", "lvl_a-08"] {
         let mut m = mirror_booster_and_gate_map();
         m.root.children[0].children[0].attributes[0].1 = Value::Text(name.into());
         let mut room = RoomRun::load(&m, name, checkpoint(32, 38)).unwrap();
