@@ -56,6 +56,8 @@ impl RedBooster {
                         position,
                         (Some(144), Some(144)) | (Some(32), Some(112)) | (Some(184), Some(32))
                     ),
+                    // Only the west anchor used by the measured transport.
+                    "lvl_b-06" => matches!(position, (Some(304), Some(88))),
                     _ => true,
                 }
             })
