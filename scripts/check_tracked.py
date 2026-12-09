@@ -9,6 +9,7 @@ ALLOWED = {
     "src/lib.rs", "src/main.rs", "tests/parity.rs", "tests/fixtures/same.tsv",
     "tests/fixtures/changed.tsv", "scripts/check_tracked.py",
     "scripts/check_reference.py", "scripts/test_check_reference.py",
+    "scripts/work_queue.py", "scripts/test_work_queue.py",
     "scripts/generate_horizontal_oracle.py", "src/movement.rs", "tests/horizontal.rs",
     "tests/oracles/horizontal-source.tsv", "docs/horizontal-oracle.md",
     "src/map.rs", "tests/map_decode.rs", "docs/map-import.md",

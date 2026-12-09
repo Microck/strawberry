@@ -1,17 +1,21 @@
 # Strawberry agent guide
 
-[CONTRIBUTING.md](CONTRIBUTING.md) has the setup commands and claim rules.
+Start with [the autonomous queue quick start](CONTRIBUTING.md#autonomous-quick-start).
+This is the same queue for every Dot, maintainer and fork contributor.
 
 1. Check upstream `main`, issues, claims and PRs, including drafts. Choose
    independent work that moves the [full port](docs/parity.md) forward.
+   Run `python3 scripts/work_queue.py status` or read the queue via GitHub.
 2. If there is no suitable open issue, create a scoped `[Ready]` issue with
-   prerequisites and a testable finish. Claim and recheck it before editing.
-   The same rule applies to maintainers and fork contributors.
+   a stable work key, prerequisites, file/subsystem locks and a testable finish.
+   Post a claim and recheck its exact comment URL before editing. Do not wait
+   for a maintainer to assign an issue, including one you created yourself.
 3. Use a separate branch, worktree and test data per claim. Audit changes
    and open one focused PR per issue. Fork contributors push only to their
    own fork. Maintainers handle integration and merges after required checks.
 4. While a PR waits, resume or start another disjoint issue. On a new run,
-   resume existing claims before creating duplicates. Repeat until the full
+   resume your own claims before creating duplicates. Recheck before pushing.
+   Repeat until the full
    shipped Linux port passes the acceptance plan or your owner stops the work.
 
 Use your own authorized GitHub account. The repo cannot enable scheduling or
