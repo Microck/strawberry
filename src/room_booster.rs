@@ -443,7 +443,23 @@ impl RoomRun {
                         .checked_sub(self.bounds.left),
                     Some(152..=160)
                 );
-            if grip.motion == ClimbMotion::Up && (from_a01 || from_a12 || from_b02) {
+            // Only downward presses past the upper floor and above the
+            // measured lower b-09 pillar use this cancellation.
+            let from_b09 = self.name == "lvl_b-09"
+                && anchor[0].checked_sub(self.bounds.left) == Some(48)
+                && anchor[1].checked_sub(self.bounds.top) == Some(40)
+                && aim == [1, 0]
+                && input.direction == Direction::Neutral
+                && matches!(
+                    self.actor
+                        .horizontal
+                        .position()
+                        .checked_sub(self.bounds.left),
+                    Some(176..=192)
+                );
+            if (grip.motion == ClimbMotion::Up && (from_a01 || from_a12 || from_b02))
+                || (grip.motion == ClimbMotion::Down && from_b09)
+            {
                 let fresh = buttons.is_some_and(|b| b.ordinary.pressed && !b.crouch.pressed);
                 // The ordinary 0.08 s input window covers the press and
                 // four later updates at 60 Hz. Release cancels the buffer.

@@ -121,12 +121,8 @@ fn stops_at_the_wall_and_a_failed_step_can_be_retried() {
     assert_eq!(dash.step(&mut at_wall, UP, clear), None);
 }
 
-#[test]
-fn temple_b09_admits_only_the_measured_upper_red_booster() {
-    use strawberry_parity::{
-        map::{Map, Node, Value},
-        room_run::{DashButtons, GripInput, LifecycleEvent, RoomInput, RoomRun},
-    };
+fn temple_b09_upper_and_lower_fixture() -> strawberry_parity::map::Map<'static> {
+    use strawberry_parity::map::{Map, Node, Value};
     let room = Node {
         name: "level",
         attributes: vec![
@@ -142,13 +138,16 @@ fn temple_b09_admits_only_the_measured_upper_red_booster() {
                 attributes: vec![(
                     "innerText",
                     Value::Text(
-                        format!(
-                            "\n\n\n\n1111{}{}{}",
-                            "0".repeat(36),
-                            "\n".repeat(18),
-                            "1".repeat(40)
-                        )
-                        .into(),
+                        (0..23)
+                            .map(|row| match row {
+                                4 => format!("1111{}", "0".repeat(36)),
+                                20 => format!("{}11{}", "0".repeat(22), "0".repeat(16)),
+                                22 => "1".repeat(40),
+                                _ => "0".repeat(40),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .into(),
                     ),
                 )],
                 children: vec![],
@@ -171,7 +170,7 @@ fn temple_b09_admits_only_the_measured_upper_red_booster() {
             },
         ],
     };
-    let map = Map {
+    Map {
         name: "5-MirrorTemple",
         root: Node {
             name: "Map",
@@ -182,7 +181,13 @@ fn temple_b09_admits_only_the_measured_upper_red_booster() {
                 children: vec![room],
             }],
         },
-    };
+    }
+}
+
+#[test]
+fn temple_b09_admits_only_the_measured_upper_red_booster() {
+    use strawberry_parity::room_run::{DashButtons, GripInput, LifecycleEvent, RoomInput, RoomRun};
+    let map = temple_b09_upper_and_lower_fixture();
     let mark = [4200, -792, 4216, -776];
     for (lead, expected) in [(15, false), (18, false), (40, true)] {
         let mut start = actor(4168);
@@ -219,5 +224,78 @@ fn temple_b09_admits_only_the_measured_upper_red_booster() {
             (expected, expected),
             "right lead {lead}"
         );
+    }
+}
+
+#[test]
+fn temple_b09_measured_downward_cancel_lands_on_the_lower_pillar() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent, RoomInput, RoomRun},
+    };
+    let map = temple_b09_upper_and_lower_fixture();
+    for (lead, landing) in [
+        (75, None),
+        (78, Some(4336)),
+        (79, Some(4340)),
+        (80, Some(4344)),
+        (81, Some(4348)),
+        (82, Some(4352)),
+        (83, None),
+    ] {
+        let mut start = actor(4168);
+        start.vertical = NormalVertical::new(PixelAxis::new(-792), 0.0);
+        let mut run = RoomRun::load(&map, "lvl_b-09", start).unwrap();
+        run.enable_ordinary_dash();
+        let mut down_dash = false;
+        let tail = if landing.is_some() { 76 } else { 6 };
+        for update in 0..lead + tail {
+            let wants_down = (lead..lead + 8).contains(&update);
+            let (_, life) = run
+                .step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction: if update < lead {
+                            Direction::Right
+                        } else {
+                            Direction::Neutral
+                        },
+                        jump_held: false,
+                    },
+                    GripInput {
+                        held: false,
+                        motion: if wants_down {
+                            ClimbMotion::Down
+                        } else {
+                            ClimbMotion::Hold
+                        },
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: update == lead,
+                            held: wants_down,
+                        },
+                        crouch: DashInput::default(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(life, LifecycleEvent::Active);
+            down_dash |= run.actor.vertical.speed == 240.0;
+        }
+        assert_eq!(down_dash, landing.is_some(), "right lead {lead}");
+        if let Some(x) = landing {
+            assert_eq!(
+                (
+                    run.actor.horizontal.position(),
+                    run.actor.vertical.axis.position()
+                ),
+                (x, -664),
+                "right lead {lead}"
+            );
+            assert_eq!(
+                (run.actor.horizontal_speed, run.actor.vertical.speed),
+                (0.0, 0.0)
+            );
+        }
     }
 }
