@@ -5602,3 +5602,89 @@ fn mirror_upper_floor_switch_requires_a_downward_contact_and_retracts_the_gate()
         }
     }
 }
+
+#[test]
+fn mirror_central_upward_red_flight_survives_only_its_verified_room_handoff() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent, SideExit},
+    };
+    for (x, carries) in [(1760, true), (1752, false)] {
+        let mut m = mirror_booster_and_gate_map();
+        let levels = &mut m.root.children[0].children;
+        for (i, room) in levels.iter_mut().enumerate() {
+            room.attributes[0].1 = Value::Text(if i == 0 { "lvl_a-01" } else { "lvl_a-08" }.into());
+            room.attributes[1].1 = Value::Int(1680);
+            room.attributes[2].1 = Value::Int(if i == 0 { -80 } else { -224 });
+            room.attributes[4].1 = Value::Int(144);
+            room.children[0].attributes[0].1 = Value::Text("0".repeat(30).into());
+            room.children[1].children.clear();
+        }
+        levels[0].children[1].children.push(Node {
+            name: "booster",
+            attributes: vec![
+                ("x", Value::Int(x - 1680)),
+                ("y", Value::Int(72)),
+                ("red", Value::Bool(true)),
+            ],
+            children: vec![],
+        });
+        let mut run = RoomRun::load(&m, "lvl_a-01", checkpoint(x, -1)).unwrap();
+        run.enable_ordinary_dash();
+        let step = |run: &mut RoomRun, motion, pressed| {
+            let (row, event) = run
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput {
+                        direction: Direction::Neutral,
+                        jump_held: false,
+                    },
+                    GripInput {
+                        held: false,
+                        motion,
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed,
+                            held: pressed,
+                        },
+                        ..DashButtons::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+            row
+        };
+        let mut crossed = false;
+        for tick in 0..50 {
+            if step(&mut run, ClimbMotion::Up, tick == 8).side_exit == Some(SideExit::Up) {
+                run = run.enter_side_room(&m, SideExit::Up).unwrap();
+                crossed = true;
+                break;
+            }
+        }
+        assert!(crossed);
+        assert_eq!(run.name, "lvl_a-08");
+        assert_eq!(
+            run.actor.vertical.speed,
+            if carries { -240.0 } else { -105.0 }
+        );
+        for _ in 0..if carries { 38 } else { 40 } {
+            step(&mut run, ClimbMotion::Hold, false);
+        }
+        assert_eq!(run.actor.vertical.axis.position(), -85);
+        if carries {
+            for _ in 0..4 {
+                step(&mut run, ClimbMotion::Hold, false);
+                assert_eq!(run.actor.vertical.axis.position(), -85);
+            }
+            step(&mut run, ClimbMotion::Hold, false);
+            assert_eq!(run.actor.vertical.axis.position(), -89);
+            assert_eq!(run.actor.vertical.speed, -240.0);
+        } else {
+            step(&mut run, ClimbMotion::Hold, false);
+            assert_ne!(run.actor.vertical.speed, -240.0);
+        }
+    }
+}
