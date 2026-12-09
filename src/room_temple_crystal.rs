@@ -37,9 +37,13 @@ impl TempleCrystal {
                 Ok(crystals)
             }
             ("5-MirrorTemple", "lvl_b-03") => {
-                // The two measured entry contacts, not the nearby rows.
+                // Measured entry contacts and the two crystals overlapping
+                // the straight third-booster departure at the east mouth.
                 let mut crystals = Self::load_stationary(room, [3736, -480])?;
                 crystals.extend(Self::load_stationary(room, [3688, -504])?);
+                for y in [-624, -608] {
+                    crystals.extend(Self::load_stationary(room, [3824, y])?);
+                }
                 Ok(crystals)
             }
             ("5-MirrorTemple", "lvl_b-13") => {

@@ -6689,6 +6689,9 @@ fn temple_b03_first_crystal_edges_and_three_boosters_are_scoped() {
         ("spinner", 216, 168),
         ("spinner", 168, 144),
         ("spinner", 200, 168),
+        ("spinner", 304, 24),
+        ("spinner", 304, 40),
+        ("spinner", 304, 56),
         ("booster", 144, 144),
         ("booster", 32, 112),
         ("booster", 184, 32),
@@ -6710,7 +6713,12 @@ fn temple_b03_first_crystal_edges_and_three_boosters_are_scoped() {
     let begin = |x, y| {
         let mut r = RoomRun::load(&m, "lvl_b-03", checkpoint(x, y)).unwrap();
         r.enable_ordinary_dash();
-        assert!(r.temple_crystal_centers().eq([[3736, -480], [3688, -504]]));
+        assert!(r.temple_crystal_centers().eq([
+            [3736, -480],
+            [3688, -504],
+            [3824, -624],
+            [3824, -608]
+        ]));
         assert!(r.red_booster_markers().eq([
             [3656, -512, 3672, -496],
             [3544, -544, 3560, -528],
@@ -6736,6 +6744,8 @@ fn temple_b03_first_crystal_edges_and_three_boosters_are_scoped() {
         (3748, -479, LifecycleEvent::Active),
         (3699, -500, LifecycleEvent::Died),
         (3700, -500, LifecycleEvent::Active),
+        (3812, -609, LifecycleEvent::Active),
+        (3816, -609, LifecycleEvent::Died),
     ] {
         assert_eq!(
             step(&mut begin(x, y)),
