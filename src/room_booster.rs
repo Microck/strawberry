@@ -60,6 +60,8 @@ impl RedBooster {
                     "lvl_b-06" => matches!(position, (Some(304), Some(88))),
                     // Only the two measured catches on the b-09 route.
                     "lvl_b-09" => matches!(position, (Some(48), Some(40)) | (Some(288), Some(128))),
+                    // Only the first measured red catch above the north doorway.
+                    "lvl_b-16" => matches!(position, (Some(160), Some(944))),
                     // The five measured catches along this linked shaft.
                     "lvl_b-19" => matches!(
                         position,
@@ -906,6 +908,62 @@ mod tests {
                 assert_eq!(next.actor.vertical.axis.position(), -273);
                 assert_eq!(next.actor.vertical.speed, 0.0);
             }
+        }
+    }
+
+    #[test]
+    fn temple_b16_loads_and_catches_only_the_measured_first_red() {
+        let marker = |x, y| Node {
+            name: "booster",
+            attributes: vec![
+                ("x", Value::Int(x)),
+                ("y", Value::Int(y)),
+                ("red", Value::Bool(true)),
+            ],
+            children: vec![],
+        };
+        let level = Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text("lvl_b-16".into())),
+                ("x", Value::Int(7208)),
+                ("y", Value::Int(-1408)),
+                ("width", Value::Int(320)),
+                ("height", Value::Int(1032)),
+            ],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: vec![marker(160, 944), marker(160, 952), marker(168, 944)],
+            }],
+        };
+        let map = Map {
+            name: "5-MirrorTemple",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![level],
+                }],
+            },
+        };
+        for (y, catches) in [(-439, false), (-443, true)] {
+            let actor = NormalLocomotion {
+                horizontal: PixelAxis::new(7364),
+                horizontal_speed: 0.0,
+                vertical: NormalVertical::new(PixelAxis::new(y), -240.0),
+            };
+            let mut r = RoomRun::load(&map, "lvl_b-16", actor).unwrap();
+            r.enable_ordinary_dash();
+            assert_eq!(
+                r.red_booster_markers().collect::<Vec<_>>(),
+                vec![[7360, -472, 7376, -456]]
+            );
+            assert_eq!(r.observe_red_booster(), catches);
+            assert_eq!(r.active_red_booster, catches.then_some(0));
+            assert_eq!(r.actor.vertical.speed, if catches { 0.0 } else { -240.0 });
         }
     }
 
