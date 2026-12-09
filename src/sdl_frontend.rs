@@ -2328,6 +2328,8 @@ pub fn play(
                         } else {
                             c"Strawberry debug | Resort key collected"
                         }
+                    } else if map.name == "5-MirrorTemple" {
+                        c"Strawberry debug | Mirror Temple key used"
                     } else {
                         c"Strawberry debug | Resort lock opened"
                     };
