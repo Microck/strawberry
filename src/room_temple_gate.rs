@@ -23,6 +23,7 @@ pub(super) struct TempleVoid {
     x: PixelAxis,
     y: PixelAxis,
     speed: [f32; 2],
+    first_dash_used: bool,
 }
 
 impl TempleVoid {
@@ -49,6 +50,7 @@ impl TempleVoid {
             x: PixelAxis::new(x),
             y: PixelAxis::new(y),
             speed: [0.0; 2],
+            first_dash_used: false,
         })
     }
 
@@ -76,6 +78,7 @@ impl TempleVoid {
         &mut self,
         input: RoomInput,
         grip: GripInput,
+        dash_pressed: bool,
         bounds: Bounds,
         collision: &RoomCollision,
     ) -> Option<[bool; 2]> {
@@ -101,16 +104,33 @@ impl TempleVoid {
                 *axis *= std::f32::consts::FRAC_1_SQRT_2;
             }
         }
-        for (speed, d) in self.speed.iter_mut().zip(direction) {
-            *speed += d * (600.0 * REFERENCE_DT);
-        }
-        let length = self.speed[0].hypot(self.speed[1]);
-        if length > 120.0 {
-            self.speed = self.speed.map(|v| v * (120.0 / length));
-        }
-        for (speed, d) in self.speed.iter_mut().zip(direction) {
-            if d == 0.0 {
-                *speed = speed.signum() * (speed.abs() - 400.0 * REFERENCE_DT).max(0.0);
+        let [steer_x, steer_y] = direction;
+        let speed_x = self.speed[0];
+        if dash_pressed && !self.first_dash_used && steer_x != 0.0 && steer_y == 0.0 {
+            self.first_dash_used = true;
+            self.speed = [steer_x * 400.0, 0.0];
+        } else if speed_x.abs() > 160.0 {
+            self.speed[0] -= speed_x.signum() * (800.0 * REFERENCE_DT);
+        } else if speed_x.abs() > 120.0 {
+            // The first dash has a short overspeed transition. Held input
+            // still adds steering; neutral input adds the ordinary braking.
+            self.speed[0] += steer_x * (600.0 * REFERENCE_DT);
+            self.speed[0] -= speed_x.signum() * (700.0 * REFERENCE_DT);
+            if steer_x == 0.0 {
+                self.speed[0] -= speed_x.signum() * (400.0 * REFERENCE_DT);
+            }
+        } else {
+            for (speed, d) in self.speed.iter_mut().zip(direction) {
+                *speed += d * (600.0 * REFERENCE_DT);
+            }
+            let length = self.speed[0].hypot(self.speed[1]);
+            if length > 120.0 {
+                self.speed = self.speed.map(|v| v * (120.0 / length));
+            }
+            for (speed, d) in self.speed.iter_mut().zip(direction) {
+                if d == 0.0 {
+                    *speed = speed.signum() * (speed.abs() - 400.0 * REFERENCE_DT).max(0.0);
+                }
             }
         }
 
@@ -818,11 +838,14 @@ impl RoomRun {
         &mut self,
         input: RoomInput,
         grip: GripInput,
+        dash_pressed: bool,
     ) -> Result<RoomTick, TerrainError> {
         let [blocked_x, blocked_y] = self
             .temple_void
             .as_mut()
-            .and_then(|state| state.advance(input, grip, self.bounds, &self.collision))
+            .and_then(|state| {
+                state.advance(input, grip, dash_pressed, self.bounds, &self.collision)
+            })
             .ok_or(TerrainError("invalid void seeker movement"))?;
         self.previous_jump_held = input.jump_held;
         Ok(RoomTick {
@@ -1560,20 +1583,20 @@ mod tests {
         assert_eq!(seeker.x, PixelAxis::new(100));
         assert_eq!(seeker.y, PixelAxis::new(100));
 
-        void.step_temple_void(input(Direction::Right), grip(ClimbMotion::Down))
+        void.step_temple_void(input(Direction::Right), grip(ClimbMotion::Down), false)
             .unwrap();
         let seeker = void.temple_void.as_ref().unwrap();
         assert!(seeker.active());
         assert!((seeker.x.remainder() - 0.1178516).abs() < 0.000001);
         assert_eq!(seeker.x, seeker.y);
         for _ in 1..16 {
-            void.step_temple_void(input(Direction::Right), grip(ClimbMotion::Down))
+            void.step_temple_void(input(Direction::Right), grip(ClimbMotion::Down), false)
                 .unwrap();
         }
         let seeker = void.temple_void.as_ref().unwrap();
         assert!((seeker.speed[0] - 84.852_81).abs() < 0.0001);
         assert_eq!(seeker.speed[0], seeker.speed[1]);
-        void.step_temple_void(input(Direction::Neutral), grip(ClimbMotion::Down))
+        void.step_temple_void(input(Direction::Neutral), grip(ClimbMotion::Down), false)
             .unwrap();
         let seeker = void.temple_void.as_ref().unwrap();
         assert!((seeker.speed[0] - 73.340_6).abs() < 0.0001);
@@ -1582,7 +1605,7 @@ mod tests {
         let mut hit = false;
         for _ in 0..44 {
             hit |= void
-                .step_temple_void(input(Direction::Neutral), grip(ClimbMotion::Down))
+                .step_temple_void(input(Direction::Neutral), grip(ClimbMotion::Down), false)
                 .unwrap()
                 .motion
                 .blocked_y;
@@ -1591,6 +1614,47 @@ mod tests {
         assert!(hit);
         assert_eq!(seeker.y.position(), 131);
         assert_eq!(void.actor, parked);
+
+        let mut dash = both.mirror_b16_void_room(&map).unwrap().unwrap();
+        let pressed = DashButtons {
+            ordinary: DashInput {
+                pressed: true,
+                held: true,
+            },
+            crouch: DashInput::default(),
+        };
+        let row = |run: &mut RoomRun, heading, button| {
+            run.step_with_dash_buttons_lifecycle(
+                &map,
+                input(heading),
+                GripInput::default(),
+                button,
+            )
+            .unwrap();
+        };
+        for _ in 0..509 {
+            row(&mut dash, Direction::Right, pressed);
+        }
+        let seeker = dash.temple_void.as_ref().unwrap();
+        assert!(!seeker.first_dash_used && !seeker.active());
+        row(&mut dash, Direction::Right, pressed);
+        let seeker = dash.temple_void.as_ref().unwrap();
+        assert!(seeker.first_dash_used && seeker.active());
+        assert_eq!(seeker.speed, [400.0, 0.0]);
+        assert_eq!(seeker.x.position(), 107);
+        for _ in 0..20 {
+            row(&mut dash, Direction::Right, DashButtons::default());
+        }
+        let seeker = dash.temple_void.as_ref().unwrap();
+        assert!((seeker.speed[0] - 156.666_4).abs() < 0.002);
+        for _ in 0..20 {
+            row(&mut dash, Direction::Neutral, DashButtons::default());
+        }
+        let seeker = dash.temple_void.as_ref().unwrap();
+        assert_eq!(seeker.speed, [0.0; 2]);
+        assert_eq!(seeker.x.position(), 215);
+        assert_eq!(dash.actor, parked);
+
         let mut reload = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
         reload.inherit_temple_gate(&both);
         assert_eq!(
