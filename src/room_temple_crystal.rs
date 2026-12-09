@@ -1,29 +1,60 @@
-//! Swap-mounted crystal hazards, separate from the Resort dust entities.
+//! Scoped Temple crystal hazards, separate from the Resort dust entities.
 
 use super::{coord, Node, RoomRun, SolidRect, SwapBlock, TerrainError, Value};
 
 #[derive(Debug)]
-pub(super) struct MountedCrystal {
-    swap: usize,
-    offset: [i32; 2],
+pub(super) enum TempleCrystal {
+    SwapMounted { swap: usize, offset: [i32; 2] },
+    Stationary([i32; 2]),
 }
 
-impl MountedCrystal {
-    pub(super) fn load(room: &Node<'_>, swaps: &[SwapBlock]) -> Result<Vec<Self>, TerrainError> {
-        const BAD: TerrainError = TerrainError("invalid Temple crystal mount");
-        let mut crystals = Vec::new();
-        for entity in room
-            .children
+impl TempleCrystal {
+    pub(super) fn load(
+        map: &str,
+        name: &str,
+        room: &Node<'_>,
+        swaps: &[SwapBlock],
+    ) -> Result<Vec<Self>, TerrainError> {
+        match (map, name) {
+            ("5-MirrorTemple", "lvl_a-01") => {
+                // Only this contact, beside the northward approach, has a
+                // paired reference hit and near-miss. Leave its neighbors out.
+                Self::load_stationary(room, [1784, -224])
+            }
+            ("5-MirrorTemple", "lvl_a-05") => Self::load_mounted(room, swaps),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn load_stationary(room: &Node<'_>, at: [i32; 2]) -> Result<Vec<Self>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid Temple crystal position");
+        let local = |key, world: i32| world.checked_sub(coord(room, key).ok_or(BAD)?).ok_or(BAD);
+        let [x, y] = [local("x", at[0])?, local("y", at[1])?];
+        Ok(Self::spinners(room)
+            .find(|n| !Self::attached(n) && coord(n, "x") == Some(x) && coord(n, "y") == Some(y))
+            .map(|_| Self::Stationary([x, y]))
+            .into_iter()
+            .collect())
+    }
+
+    fn spinners<'a, 'b>(room: &'a Node<'b>) -> impl Iterator<Item = &'a Node<'b>> {
+        room.children
             .iter()
             .filter(|n| n.name == "entities")
             .flat_map(|group| &group.children)
-            .filter(|n| {
-                n.name == "spinner"
-                    && n.attributes.iter().any(|(key, value)| {
-                        *key == "attachToSolid" && matches!(value, Value::Bool(true))
-                    })
-            })
-        {
+            .filter(|n| n.name == "spinner")
+    }
+
+    fn attached(n: &Node<'_>) -> bool {
+        n.attributes
+            .iter()
+            .any(|(key, value)| *key == "attachToSolid" && matches!(value, Value::Bool(true)))
+    }
+
+    fn load_mounted(room: &Node<'_>, swaps: &[SwapBlock]) -> Result<Vec<Self>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid Temple crystal mount");
+        let mut crystals = Vec::new();
+        for entity in Self::spinners(room).filter(|n| Self::attached(n)) {
             let [x, y] = [
                 coord(entity, "x").ok_or(BAD)?,
                 coord(entity, "y").ok_or(BAD)?,
@@ -39,7 +70,7 @@ impl MountedCrystal {
                 if candidates.next().is_some() || crystals.len() >= 1024 {
                     return Err(BAD);
                 }
-                crystals.push(Self {
+                crystals.push(Self::SwapMounted {
                     swap,
                     offset: [x - r.left, y - r.top],
                 });
@@ -49,8 +80,13 @@ impl MountedCrystal {
     }
 
     fn center(&self, swaps: &[SwapBlock]) -> [i32; 2] {
-        let r = swaps[self.swap].solid();
-        [r.left + self.offset[0], r.top + self.offset[1]]
+        match *self {
+            Self::Stationary(at) => at,
+            Self::SwapMounted { swap, offset } => {
+                let r = swaps[swap].solid();
+                [r.left + offset[0], r.top + offset[1]]
+            }
+        }
     }
 }
 
@@ -169,7 +205,7 @@ mod tests {
             }],
         };
         let mut swaps = SwapBlock::load(&room).unwrap();
-        let crystals = MountedCrystal::load(&room, &swaps).unwrap();
+        let crystals = TempleCrystal::load_mounted(&room, &swaps).unwrap();
         let centers =
             |swaps: &[SwapBlock]| crystals.iter().map(|c| c.center(swaps)).collect::<Vec<_>>();
         let origin = [280, -78];

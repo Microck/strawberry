@@ -5461,3 +5461,54 @@ fn temple_north_red_cancel_reuses_the_normal_upward_dash_after_charge() {
         assert_eq!(room.red_booster_markers().count(), 1);
     }
 }
+
+#[test]
+fn temple_stationary_crystal_accepts_contact_but_not_edge_tangency() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    m.root.children[0].children.remove(0);
+    let room = &mut m.root.children[0].children[0];
+    room.attributes[1].1 = Value::Int(1696);
+    room.attributes[2].1 = Value::Int(-256);
+    let spinner = |x, y| Node {
+        name: "spinner",
+        attributes: vec![("x", Value::Int(x)), ("y", Value::Int(y))],
+        children: vec![],
+    };
+    room.children[1].children = vec![
+        spinner(88, 32),
+        spinner(112, 16),
+        Node {
+            name: "player",
+            attributes: vec![("x", Value::Int(48)), ("y", Value::Int(56))],
+            children: vec![],
+        },
+    ];
+    for (x, y, expected) in [
+        (1772, -217, LifecycleEvent::Active),
+        (1774, -217, LifecycleEvent::Died),
+        (1808, -233, LifecycleEvent::Active),
+    ] {
+        let mut run = RoomRun::load(&m, "lvl_a-01", checkpoint(x, y)).unwrap();
+        assert_eq!(
+            run.temple_crystal_centers().collect::<Vec<_>>(),
+            [[1784, -224]]
+        );
+        run.enable_ordinary_dash();
+        let (_, actual) = run
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
+}
