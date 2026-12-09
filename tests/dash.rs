@@ -799,3 +799,92 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
         assert_eq!(run.actor.horizontal_speed, 240.0);
     }
 }
+
+#[test]
+fn temple_b19_hanger_grab_corrects_two_pixels_and_preserves_fractional_motion() {
+    use strawberry_parity::{
+        map::{Map, Node, Value},
+        room_run::{GripInput, RoomInput, RoomRun},
+    };
+    for (chapter, column, feet, held, grabs) in [
+        ("5-MirrorTemple", 108, -236, true, true),
+        ("5-MirrorTemple", 108, -236, false, false),
+        ("5-MirrorTemple", 108, -235, true, false),
+        ("5-MirrorTemple", 109, -236, true, false),
+        ("unrelated", 108, -236, true, false),
+    ] {
+        let map = Map {
+            name: chapter,
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![Node {
+                        name: "level",
+                        attributes: vec![
+                            ("name", Value::Text("lvl_b-19".into())),
+                            ("x", Value::Int(5248)),
+                            ("y", Value::Int(-376)),
+                            ("width", Value::Int(896)),
+                            ("height", Value::Int(184)),
+                        ],
+                        children: vec![Node {
+                            name: "solids",
+                            attributes: vec![(
+                                "innerText",
+                                Value::Text(
+                                    (0..23)
+                                        .map(|row| match row {
+                                            2..=15 => format!(
+                                                "{}11{}",
+                                                "0".repeat(column),
+                                                "0".repeat(110 - column)
+                                            ),
+                                            _ => "0".repeat(112),
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                        .into(),
+                                ),
+                            )],
+                            children: vec![],
+                        }],
+                    }],
+                }],
+            },
+        };
+        let mut start = actor(6108);
+        start.horizontal = PixelAxis::from_snapshot(6108, -0.485).unwrap();
+        start.horizontal_speed = 90.0;
+        start.vertical =
+            NormalVertical::new(PixelAxis::from_snapshot(feet, -0.355).unwrap(), 160.0);
+        let mut run = RoomRun::load(&map, "lvl_b-19", start).unwrap();
+        run.enable_ordinary_dash();
+        let input = RoomInput {
+            direction: Direction::Right,
+            jump_held: false,
+        };
+        let grip = GripInput {
+            held,
+            ..GripInput::default()
+        };
+        run.step_with_dash(input, grip, false).unwrap();
+        if grabs {
+            assert_eq!(run.actor.horizontal, start.horizontal);
+            assert_eq!(run.actor.horizontal_speed, 0.0);
+            assert_eq!(run.actor.vertical.axis.position(), -238);
+            assert!((run.actor.vertical.axis.remainder() - 0.178_33).abs() < 0.000_1);
+            assert_eq!(run.actor.vertical.speed, 32.0);
+            let attached = run.actor.vertical.axis;
+            run.step_with_dash(input, grip, false).unwrap();
+            assert_eq!(run.actor.vertical.axis, attached);
+            assert_eq!(run.actor.vertical.speed, 0.0);
+        } else {
+            assert_eq!(run.actor.horizontal_speed, 90.0);
+            assert_eq!(run.actor.vertical.speed, 160.0);
+            assert_ne!(run.actor.horizontal, start.horizontal);
+        }
+    }
+}

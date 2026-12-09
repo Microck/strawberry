@@ -484,6 +484,7 @@ pub struct RoomRun {
     temple_depths_b07: bool,
     temple_depths_b09: bool,
     temple_b19_rims: [Option<(i32, i32)>; 2],
+    temple_b19_hanger: Option<(i32, i32)>,
     pub bounds: Bounds,
     pub collision: RoomCollision,
     pub actor: NormalLocomotion,
@@ -742,6 +743,15 @@ impl RoomRun {
         } else {
             [None; 2]
         };
+        // The observed hanger ends at row 16, unlike neighboring walls.
+        let temple_b19_hanger = (map.name == "5-MirrorTemple"
+            && name == "lvl_b-19"
+            && [108, 109].into_iter().all(|tile| {
+                collision.terrain.tile_is_solid(tile, 15)
+                    && !collision.terrain.tile_is_solid(tile, 16)
+            }))
+        .then(|| Some((bounds.left.checked_add(860)?, bounds.top.checked_add(128)?)))
+        .flatten();
         let temple_gate = match (map.name, name) {
             ("5-MirrorTemple", "lvl_a-00") => room_temple_gate::TemplePassage::load(room)?,
             ("5-MirrorTemple", "lvl_b-09") => room_temple_gate::TemplePassage::load_b09(room),
@@ -828,6 +838,7 @@ impl RoomRun {
             temple_depths_b07: map.name == "5-MirrorTemple" && name == "lvl_b-07",
             temple_depths_b09: map.name == "5-MirrorTemple" && name == "lvl_b-09",
             temple_b19_rims,
+            temple_b19_hanger,
             bounds,
             collision,
             actor,
@@ -5458,13 +5469,38 @@ impl RoomRun {
                 && !grip.crouched
                 && grip.stamina >= 20.0
                 && actor.vertical.speed >= 0.0
-                && actor.horizontal_speed * side as f32 >= 0.0
-                && x.checked_add(2 * side).is_some_and(|target| {
-                    (bounds.left..bounds.right).contains(&target) && solid(target, y)
-                });
-            if may_attach {
+                && actor.horizontal_speed * side as f32 >= 0.0;
+            let probe_wall = |feet| {
+                x.checked_add(2 * side).is_some_and(|target| {
+                    (bounds.left..bounds.right).contains(&target) && solid(target, feet)
+                })
+            };
+            let grab_y = if !may_attach {
+                None
+            } else if probe_wall(y) {
+                Some(y)
+            } else {
+                // A held grab from just under this one face samples two
+                // pixels up. Preserve both axes' fractional positions.
+                self.temple_b19_hanger.and_then(|(face, underside)| {
+                    let corrected = y.checked_sub(2)?;
+                    (side == 1
+                        && x == face
+                        && y == underside.checked_add(12)?
+                        && self.ordinary_dash.is_some()
+                        && actor.vertical.speed > 0.0
+                        && !solid(x, corrected)
+                        && probe_wall(corrected))
+                    .then_some(corrected)
+                })
+            };
+            if let Some(feet) = grab_y {
+                if feet != y {
+                    actor.vertical.axis =
+                        PixelAxis::from_snapshot(feet, actor.vertical.axis.remainder())?;
+                }
                 let snap = x.checked_add(side)?;
-                if !solid(snap, y) {
+                if !solid(snap, feet) {
                     actor.horizontal =
                         PixelAxis::from_snapshot(snap, actor.horizontal.remainder())?;
                 }
