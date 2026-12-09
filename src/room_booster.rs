@@ -58,6 +58,8 @@ impl RedBooster {
                     ),
                     // Only the west anchor used by the measured transport.
                     "lvl_b-06" => matches!(position, (Some(304), Some(88))),
+                    // The first catch past the onward lock, before the next obstacles.
+                    "lvl_b-19" => matches!(position, (Some(136), Some(96))),
                     _ => true,
                 }
             })
