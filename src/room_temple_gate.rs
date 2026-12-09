@@ -203,7 +203,11 @@ impl RoomRun {
         self.temple_floor_pressed = previous.temple_floor_pressed;
         self.temple_ceiling_pressed = previous.temple_ceiling_pressed;
         if let Some(gates) = &mut self.temple_ceiling {
-            for (pair, pressed) in gates.pairs.iter_mut().zip(self.temple_ceiling_pressed) {
+            for (pair, pressed) in gates
+                .pairs
+                .iter_mut()
+                .zip(&self.temple_ceiling_pressed[gates.first_slot..])
+            {
                 pair.opened_after = pressed.then_some(0);
             }
             self.collision.temple_passage_solids = gates.solids();
@@ -281,14 +285,20 @@ impl RoomRun {
     }
 }
 
-/// The two independent upward switches in a-05, paired to their nearest gates.
+/// The independently persistent upward switches and their measured gates.
 pub(super) struct CeilingPassages {
-    pairs: [TemplePassage; 2],
+    pairs: Vec<TemplePassage>,
+    first_slot: usize,
 }
 
 impl CeilingPassages {
-    pub(super) fn load(room: &Node<'_>) -> Result<Option<Self>, TerrainError> {
+    pub(super) fn load(room: &Node<'_>, name: &str) -> Result<Option<Self>, TerrainError> {
         const BAD: TerrainError = TerrainError("invalid Temple ceiling switch or gate");
+        let (expected, first_slot) = match name {
+            "lvl_a-05" => (2, 0),
+            "lvl_b-11" => (1, 2),
+            _ => return Ok(None),
+        };
         let entities = room
             .children
             .iter()
@@ -315,8 +325,8 @@ impl CeilingPassages {
                 .iter()
                 .any(|(key, value)| *key == name && *value == Value::Bool(true))
         };
-        if switches.len() != 2
-            || gates.len() != 2
+        if switches.len() != expected
+            || gates.len() != expected
             || switches
                 .iter()
                 .any(|switch| !flag(switch, "ceiling") || !flag(switch, "persistent"))
@@ -342,35 +352,47 @@ impl CeilingPassages {
                     .ok_or(BAD)?,
             )
         };
-        let gate_rects = [gate_rect(gates[0])?, gate_rect(gates[1])?];
-        let mut switch_rects = [rect(switches[0], 16, 8)?, rect(switches[1], 16, 8)?];
+        let gate_rects = gates
+            .into_iter()
+            .map(gate_rect)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut switch_rects = switches
+            .into_iter()
+            .map(|switch| rect(switch, 16, 8))
+            .collect::<Result<Vec<_>, _>>()?;
         switch_rects.sort_by_key(|switch| (switch.left, switch.top));
-        let nearest = |switch: SolidRect| {
+        let mut used = [false; 2];
+        let mut pairs = Vec::with_capacity(expected);
+        for switch in switch_rects {
             let distance = |gate: SolidRect| {
                 let x = i128::from(switch.left) - i128::from(gate.left);
                 let y = i128::from(switch.top) - i128::from(gate.top);
                 x * x + y * y
             };
-            let (a, b) = (distance(gate_rects[0]), distance(gate_rects[1]));
-            (a != b).then_some(usize::from(b < a)).ok_or(BAD)
-        };
-        let assigned = [nearest(switch_rects[0])?, nearest(switch_rects[1])?];
-        if assigned[0] == assigned[1] {
-            return Err(BAD);
-        }
-        Ok(Some(Self {
-            pairs: std::array::from_fn(|i| TemplePassage {
-                switch: switch_rects[i],
-                gate: gate_rects[assigned[i]],
+            let index = if let [a, b] = gate_rects.as_slice() {
+                let (a, b) = (distance(*a), distance(*b));
+                (a != b).then_some(usize::from(b < a)).ok_or(BAD)?
+            } else {
+                0
+            };
+            if std::mem::replace(&mut used[index], true) {
+                return Err(BAD);
+            }
+            pairs.push(TemplePassage {
+                switch,
+                gate: gate_rects[index],
                 opened_after: None,
-            }),
-        }))
+            });
+        }
+        Ok(Some(Self { pairs, first_slot }))
     }
 
     pub(super) fn solids(&self) -> [Option<SolidRect>; 4] {
-        let [a, b] = self.pairs[0].solids();
-        let [c, d] = self.pairs[1].solids();
-        [a, b, c, d]
+        let mut solids = [None; 4];
+        for (pair, slots) in self.pairs.iter().zip(solids.chunks_exact_mut(2)) {
+            slots.copy_from_slice(&pair.solids());
+        }
+        solids
     }
 }
 
@@ -383,7 +405,11 @@ impl RoomRun {
         let top = i64::from(actor.vertical.axis.position())
             - i64::from(self.bounds.top)
             - if crouched { 6 } else { 11 };
-        for (pair, pressed) in gates.pairs.iter_mut().zip(&mut self.temple_ceiling_pressed) {
+        for (pair, pressed) in gates
+            .pairs
+            .iter_mut()
+            .zip(&mut self.temple_ceiling_pressed[gates.first_slot..])
+        {
             if pair.opened_after.is_none()
                 && top == i64::from(pair.switch.bottom)
                 && x + 4 > i64::from(pair.switch.left)
@@ -401,6 +427,85 @@ impl RoomRun {
 mod tests {
     use super::*;
     use crate::{map::Map, movement::PixelAxis, vertical::NormalVertical};
+
+    #[test]
+    fn new_single_ceiling_pair_does_not_inherit_the_a05_pair_bits() {
+        let single = |slot| CeilingPassages {
+            pairs: vec![TemplePassage {
+                switch: SolidRect {
+                    left: 24,
+                    top: 24,
+                    right: 40,
+                    bottom: 32,
+                },
+                gate: SolidRect {
+                    left: 96,
+                    top: 24,
+                    right: 104,
+                    bottom: 64,
+                },
+                opened_after: None,
+            }],
+            first_slot: slot,
+        };
+        let rooms = vec![
+            Node {
+                name: "level",
+                attributes: vec![
+                    ("name", Value::Text("lvl_test_a".into())),
+                    ("x", Value::Int(0)),
+                    ("y", Value::Int(0)),
+                    ("width", Value::Int(128)),
+                    ("height", Value::Int(96)),
+                ],
+                children: vec![],
+            },
+            Node {
+                name: "level",
+                attributes: vec![
+                    ("name", Value::Text("lvl_test_b".into())),
+                    ("x", Value::Int(128)),
+                    ("y", Value::Int(0)),
+                    ("width", Value::Int(128)),
+                    ("height", Value::Int(96)),
+                ],
+                children: vec![],
+            },
+        ];
+        let m = Map {
+            name: "fixture",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: rooms,
+                }],
+            },
+        };
+        let actor = |x| NormalLocomotion {
+            horizontal: PixelAxis::new(x),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(43), 0.0),
+        };
+        let mut a = RoomRun::load(&m, "lvl_test_a", actor(32)).unwrap();
+        let mut b = RoomRun::load(&m, "lvl_test_b", actor(160)).unwrap();
+        a.temple_ceiling = Some(single(0));
+        b.temple_ceiling = Some(single(2));
+
+        b.press_temple_ceiling_switch(actor(160), false);
+        a.inherit_temple_gate(&b);
+        assert_eq!(a.temple_ceiling_pressed, [false, false, true]);
+        assert_eq!(a.temple_passage_markers().count(), 2);
+        b.inherit_temple_gate(&a);
+        assert_eq!(b.temple_passage_markers().count(), 0);
+
+        a.press_temple_ceiling_switch(actor(32), false);
+        b.inherit_temple_gate(&a);
+        assert_eq!(b.temple_ceiling_pressed, [true, false, true]);
+        assert_eq!(b.temple_passage_markers().count(), 0);
+    }
 
     #[test]
     fn separate_floor_switches_do_not_open_each_other_after_a_handoff() {
