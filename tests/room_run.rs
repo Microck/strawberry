@@ -6156,7 +6156,7 @@ fn temple_shelf_samples_held_launch_jump_without_changing_late_dash_inputs() {
 fn temple_b01b_swap_supports_an_idle_hand_without_enabling_other_rooms() {
     use strawberry_parity::{climb::ClimbMotion, movement::Direction, room_run::GripInput};
 
-    let settle = |name: &'static str, y: i32| {
+    let settle = |name: &'static str, y: i32, jump: bool| {
         let mut m = map();
         m.name = "5-MirrorTemple";
         let level = &mut m.root.children[0].children[0];
@@ -6187,12 +6187,13 @@ fn temple_b01b_swap_supports_an_idle_hand_without_enabling_other_rooms() {
             }],
         });
         let mut r = RoomRun::load(&m, name, checkpoint(28, y)).unwrap();
-        for _ in 0..15 {
+        r.enable_ordinary_dash();
+        for tick in 0..15 {
             r.step_with_lifecycle(
                 &m,
                 RoomInput {
                     direction: Direction::Neutral,
-                    jump_held: false,
+                    jump_held: jump && tick == 14,
                 },
                 GripInput {
                     held: true,
@@ -6205,9 +6206,11 @@ fn temple_b01b_swap_supports_an_idle_hand_without_enabling_other_rooms() {
     };
 
     // The feet intersect the face while the lower hand reaches its top edge.
-    assert_eq!(settle("lvl_b-01b", 31), (31, 0.0));
+    assert_eq!(settle("lvl_b-01b", 31, false), (31, 0.0));
     // Both hands start above the face, so the high grab still slips.
-    assert!(settle("lvl_b-01b", 28).0 > 28);
+    assert!(settle("lvl_b-01b", 28, false).0 > 28);
     // The same synthetic mover in another room keeps its prior response.
-    assert!(settle("lvl_b-02", 31).0 > 31);
+    assert!(settle("lvl_b-02", 31, false).0 > 31);
+    // Supporting the hand at home does not grant the extended-stop jump.
+    assert!(settle("lvl_b-01b", 31, true).1 >= 0.0);
 }
