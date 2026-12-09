@@ -5236,3 +5236,68 @@ fn mirror_shaft_ceiling_switches_open_only_their_own_gate_and_persist() {
         }
     }
 }
+
+#[test]
+fn temple_mounted_crystal_contact_uses_the_hurtbox_only_in_the_shaft() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let shaft = &mut m.root.children[0].children[0];
+    shaft.attributes[0].1 = Value::Text("lvl_a-05".into());
+    shaft.children[1].children = vec![
+        Node {
+            name: "swapBlock",
+            attributes: vec![
+                ("x", Value::Byte(80)),
+                ("y", Value::Byte(56)),
+                ("width", Value::Byte(16)),
+                ("height", Value::Byte(16)),
+            ],
+            children: vec![Node {
+                name: "node",
+                attributes: vec![("x", Value::Byte(112)), ("y", Value::Byte(56))],
+                children: vec![],
+            }],
+        },
+        Node {
+            name: "spinner",
+            attributes: vec![
+                ("x", Value::Byte(88)),
+                ("y", Value::Byte(56)),
+                ("attachToSolid", Value::Bool(true)),
+            ],
+            children: vec![],
+        },
+        Node {
+            name: "player",
+            attributes: vec![("x", Value::Byte(56)), ("y", Value::Byte(64))],
+            children: vec![],
+        },
+    ];
+    let run = |map: &Map<'_>, x, y| {
+        let mut room = RoomRun::load(map, "lvl_a-05", checkpoint(x, y)).unwrap();
+        room.enable_ordinary_dash();
+        let (_, phase) = room
+            .step_with_dash_buttons_lifecycle(
+                map,
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            room.is_temple_crystal_respawn(),
+            phase == LifecycleEvent::Died
+        );
+        phase
+    };
+    assert_eq!(run(&m, 88, 52), LifecycleEvent::Active);
+    assert_eq!(run(&m, 88, 53), LifecycleEvent::Died);
+    m.name = "not-MirrorTemple";
+    assert_eq!(run(&m, 88, 53), LifecycleEvent::Active);
+}

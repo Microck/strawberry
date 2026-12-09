@@ -1099,6 +1099,10 @@ impl Renderer {
                     },
                 )
             }))
+            .chain(
+                room.temple_crystal_centers()
+                    .map(|[x, y]| ([x - 8, y - 3, x + 8, y + 1], (187, 153, 241))),
+            )
             .chain(room.dash_refill_markers().map(|r| (r, (98, 228, 213))))
             .chain(room.dash_block_rectangles().map(|r| (r, (188, 144, 110))))
             .chain(room.crumble_rectangles().map(|(r, warning)| {
@@ -1912,6 +1916,8 @@ pub fn play(
                             c"Strawberry debug | Badeline caught up"
                         } else if room.is_rooftop_respawn() {
                             c"Strawberry debug | Oshiro caught up"
+                        } else if room.is_temple_crystal_respawn() {
+                            c"Strawberry debug | Hit Temple crystal"
                         } else if room.is_dust_respawn() {
                             c"Strawberry debug | Hit resort dust"
                         } else if room.is_fall_respawn() {

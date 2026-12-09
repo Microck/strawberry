@@ -54,6 +54,8 @@ pub use crate::{
 mod room_booster;
 #[path = "room_swap.rs"]
 mod room_swap;
+#[path = "room_temple_crystal.rs"]
+mod room_temple_crystal;
 #[path = "room_temple_gate.rs"]
 mod room_temple_gate;
 #[path = "room_temple_phone.rs"]
@@ -475,6 +477,8 @@ pub struct RoomRun {
     dead_end_down_portals: Vec<SolidRect>,
     dust_spinners: Vec<DustSpinner>,
     dust_death: bool,
+    temple_crystals: Vec<room_temple_crystal::MountedCrystal>,
+    temple_crystal_death: bool,
     rooftop_death: bool,
     lobby: Option<Lobby>,
     lobby_completed: bool,
@@ -786,6 +790,12 @@ impl RoomRun {
             },
             mirror_phone_done: false,
             ridge_movers,
+            temple_crystals: if map.name == "5-MirrorTemple" && name == "lvl_a-05" {
+                room_temple_crystal::MountedCrystal::load(room, &swap_blocks)?
+            } else {
+                Vec::new()
+            },
+            temple_crystal_death: false,
             swap_blocks,
             boosters: GreenBooster::load(room)?,
             boost_hold: None,
@@ -3864,6 +3874,11 @@ impl RoomRun {
                     && row.side_exit.is_none()
                     && !row.left_bounds
                     && self.advance_resort_dust();
+                let crystal_death = !handing_off
+                    && !dash_frozen
+                    && row.side_exit.is_none()
+                    && !row.left_bounds
+                    && self.touches_temple_crystal();
                 let player_height = self.collider_height();
                 let tendril_death = !handing_off
                     && !dash_frozen
@@ -3886,6 +3901,7 @@ impl RoomRun {
                 let death = if chaser_death
                     || moving_solid_crush
                     || dust_death
+                    || crystal_death
                     || rooftop_death
                     || tendril_death
                     || dead_end_descent
@@ -3913,6 +3929,7 @@ impl RoomRun {
                     }
                     self.badeline_death = chaser_death;
                     self.dust_death = dust_death;
+                    self.temple_crystal_death = crystal_death;
                     self.rooftop_death = rooftop_death;
                     self.actor.horizontal_speed = 0.0;
                     self.actor.vertical.speed = 0.0;
@@ -3922,6 +3939,7 @@ impl RoomRun {
                         fell: !chaser_death
                             && !moving_solid_crush
                             && !dust_death
+                            && !crystal_death
                             && !rooftop_death
                             && !tendril_death
                             && spike_death.is_none(),
