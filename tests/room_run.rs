@@ -5755,3 +5755,96 @@ fn temple_a08_key_has_a_contact_boundary_and_persists_over_a_round_trip() {
     assert_eq!(back.resort_key_count(), 1);
     assert_eq!(back.resort_lock_markers().count(), 0);
 }
+
+#[test]
+fn temple_a13_uses_the_key_before_releasing_its_collider() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent, SideExit},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let rooms = &mut m.root.children[0].children;
+    rooms[0].attributes[0].1 = Value::Text("lvl_a-08".into());
+    rooms[1].attributes[0].1 = Value::Text("lvl_a-13".into());
+    rooms[0].children[1].children = vec![Node {
+        name: "key",
+        attributes: vec![
+            ("id", Value::Byte(4)),
+            ("x", Value::Byte(32)),
+            ("y", Value::Byte(55)),
+        ],
+        children: vec![],
+    }];
+    rooms[1].children[1].children = vec![Node {
+        name: "lockBlock",
+        attributes: vec![
+            ("id", Value::Byte(5)),
+            ("x", Value::Byte(80)),
+            ("y", Value::Byte(32)),
+        ],
+        children: vec![],
+    }];
+    let tick = |r: &mut RoomRun, direction| {
+        let (row, event) = r
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(event, LifecycleEvent::Active);
+        row.side_exit
+    };
+
+    let mut without = RoomRun::load(&m, "lvl_a-13", checkpoint(282, 64)).unwrap();
+    without.enable_ordinary_dash();
+    for _ in 0..225 {
+        assert_eq!(tick(&mut without, Direction::Right), None);
+    }
+    assert_eq!(without.actor.horizontal.position(), 316);
+    assert_eq!(without.resort_lock_markers().count(), 1);
+    assert!(!without.resort_lock_opening());
+
+    let mut source = RoomRun::load(&m, "lvl_a-08", checkpoint(32, 64)).unwrap();
+    source.enable_ordinary_dash();
+    tick(&mut source, Direction::Neutral);
+    assert_eq!(source.resort_key_count(), 1);
+    let side = (0..160).find_map(|_| tick(&mut source, Direction::Right));
+    assert_eq!(side, Some(SideExit::Right));
+    let mut with = source.enter_side_room(&m, side.unwrap()).unwrap();
+    assert_eq!(with.name, "lvl_a-13");
+    assert!((0..100).any(|_| {
+        tick(&mut with, Direction::Right);
+        with.resort_lock_opening()
+    }));
+    for elapsed in 1..=139 {
+        assert_eq!(tick(&mut with, Direction::Right), None);
+        assert_eq!(with.resort_key_count(), usize::from(elapsed < 73));
+        assert_eq!(
+            with.resort_lock_markers().count(),
+            usize::from(elapsed < 139)
+        );
+        if elapsed < 139 {
+            assert!(with.actor.horizontal.position() <= 316);
+        }
+    }
+    for _ in 0..82 {
+        tick(&mut with, Direction::Right);
+    }
+    assert!(with.actor.horizontal.position() > 354);
+    let side = (0..200).find_map(|_| tick(&mut with, Direction::Left));
+    assert_eq!(side, Some(SideExit::Left));
+    let mut back = with.enter_side_room(&m, side.unwrap()).unwrap();
+    assert_eq!(back.name, "lvl_a-08");
+    assert_eq!(back.resort_key_count(), 0);
+    assert_eq!(back.resort_lock_markers().count(), 0);
+    let side = (0..75).find_map(|_| tick(&mut back, Direction::Right));
+    assert_eq!(side, Some(SideExit::Right));
+    let door = back.enter_side_room(&m, side.unwrap()).unwrap();
+    assert_eq!(door.name, "lvl_a-13");
+    assert_eq!(door.resort_lock_markers().count(), 0);
+}

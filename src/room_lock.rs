@@ -4,12 +4,37 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     map::Node,
-    room_collision::{coord, SolidRect},
+    room_collision::{coord, RoomCollision, SolidRect},
     terrain::TerrainError,
 };
 
 // A conservative fixed-rate preview of the key flying, turning and opening.
 const OPENING_TICKS: u8 = 115;
+// Active updates in the staged ordinary walk to the Temple lock. This
+// separates inventory use from collision release, not the key animation.
+const TEMPLE_CONSUME_TICK: u8 = 73;
+const TEMPLE_PASSABLE_TICK: u8 = 139;
+
+#[derive(Clone, Copy, Debug)]
+enum LockTiming {
+    Resort,
+    Temple,
+}
+
+impl LockTiming {
+    fn ticks(self) -> (u8, u8) {
+        match self {
+            Self::Resort => (OPENING_TICKS, OPENING_TICKS),
+            Self::Temple => (TEMPLE_CONSUME_TICK, TEMPLE_PASSABLE_TICK),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Opening {
+    key: Option<KeyId>,
+    elapsed: u8,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct KeyId {
@@ -28,7 +53,8 @@ pub(crate) struct KeyInventory {
 pub(crate) struct RoomLock {
     id: i32,
     pub solid: SolidRect,
-    start: Option<(KeyId, u8)>,
+    timing: LockTiming,
+    start: Option<Opening>,
     pub open: bool,
 }
 
@@ -54,7 +80,10 @@ impl RoomLock {
         if dx.unsigned_abs() > 60 || dy.unsigned_abs() > 60 || dx * dx + dy * dy >= 3600 {
             return false;
         }
-        self.start = Some((key.clone(), OPENING_TICKS));
+        self.start = Some(Opening {
+            key: Some(key.clone()),
+            elapsed: 0,
+        });
         true
     }
 
@@ -63,21 +92,24 @@ impl RoomLock {
     }
 
     pub fn step(&mut self, inventory: &mut KeyInventory, room: &str) {
-        let Some((_, ticks)) = &mut self.start else {
+        let Some(start) = &mut self.start else {
             return;
         };
-        *ticks -= 1;
-        if *ticks == 0 {
-            let Some((key, _)) = self.start.take() else {
-                return;
-            };
-            inventory.held.retain(|held| *held != key);
-            inventory.used.insert(key);
-            inventory
-                .opened
-                .entry(room.to_owned())
-                .or_default()
-                .insert(self.id);
+        start.elapsed += 1;
+        let (consume, passable) = self.timing.ticks();
+        if start.elapsed == consume {
+            if let Some(key) = start.key.take() {
+                inventory.held.retain(|held| *held != key);
+                inventory.used.insert(key);
+                inventory
+                    .opened
+                    .entry(room.to_owned())
+                    .or_default()
+                    .insert(self.id);
+            }
+        }
+        if start.elapsed == passable {
+            self.start = None;
             self.open = true;
         }
     }
@@ -160,6 +192,7 @@ pub(crate) fn load_locks(
             locks.push(RoomLock {
                 id,
                 solid: rect(x, y, 32).ok_or(BAD)?,
+                timing: LockTiming::Resort,
                 start: None,
                 open: inventory
                     .opened
@@ -176,17 +209,28 @@ pub(crate) fn load_locks(
 
 pub(crate) type RoomLockState = (KeyInventory, Vec<RoomKey>, Vec<RoomLock>);
 
-pub(crate) fn temple_key(
+pub(crate) fn temple_locks(
     room: &Node<'_>,
     name: &str,
     inventory: KeyInventory,
+    collision: &mut RoomCollision,
 ) -> Result<RoomLockState, TerrainError> {
-    let keys = if name == "lvl_a-08" {
-        load_locks(room, name, &inventory)?.0
-    } else {
-        Vec::new()
+    let (keys, locks) = match name {
+        "lvl_a-08" => (load_locks(room, name, &inventory)?.0, Vec::new()),
+        "lvl_a-13" => {
+            let (_, mut locks) = load_locks(room, name, &inventory)?;
+            for lock in &mut locks {
+                lock.timing = LockTiming::Temple;
+            }
+            collision.lock_solids = locks
+                .iter()
+                .map(|lock| (!lock.open).then_some(lock.solid))
+                .collect();
+            (Vec::new(), locks)
+        }
+        _ => (Vec::new(), Vec::new()),
     };
-    Ok((inventory, keys, Vec::new()))
+    Ok((inventory, keys, locks))
 }
 
 #[cfg(test)]
@@ -213,6 +257,7 @@ mod tests {
                 right: 80,
                 bottom: 32,
             },
+            timing: LockTiming::Resort,
             start: None,
             open: false,
         };

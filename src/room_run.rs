@@ -742,6 +742,9 @@ impl RoomRun {
             None
         };
         collision.gondola_solid = gondola.map(GondolaScene::floor);
+        let resort_locks = (map.name == "5-MirrorTemple")
+            .then(|| room_lock::temple_locks(room, name, KeyInventory::default(), &mut collision))
+            .transpose()?;
         Ok(Self {
             name: name.to_owned(),
             bounds,
@@ -769,9 +772,7 @@ impl RoomRun {
             dream_mirror: None,
             old_site_story: false,
             phone_scene: None,
-            resort_locks: (map.name == "5-MirrorTemple")
-                .then(|| room_lock::temple_key(room, name, KeyInventory::default()))
-                .transpose()?,
+            resort_locks,
             dead_end_down_portals: Vec::new(),
             dust_spinners: Vec::new(),
             dust_death: false,
@@ -1491,8 +1492,12 @@ impl RoomRun {
             if map.name == "5-MirrorTemple" {
                 if matches!(self.recovery, Recovery::Active) {
                     let room = Self::find_room(map, &next.name)?;
-                    next.resort_locks =
-                        Some(room_lock::temple_key(room, &next.name, inventory.clone())?);
+                    next.resort_locks = Some(room_lock::temple_locks(
+                        room,
+                        &next.name,
+                        inventory.clone(),
+                        &mut next.collision,
+                    )?);
                 }
                 return Ok(());
             }
