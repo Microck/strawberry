@@ -6912,3 +6912,65 @@ fn temple_b04_loads_only_the_measured_lower_crystal_pair() {
         assert_eq!(actual, expected, "contact from ({x}, {y})");
     }
 }
+
+#[test]
+fn temple_b06_selects_the_measured_west_booster() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    m.root.children[0].children.truncate(1);
+    let room = &mut m.root.children[0].children[0];
+    room.attributes = vec![
+        ("name", Value::Text("lvl_b-06".into())),
+        ("x", Value::Int(4160)),
+        ("y", Value::Int(-376)),
+        ("width", Value::Int(320)),
+        ("height", Value::Int(184)),
+    ];
+    room.children[0].attributes[0].1 = Value::Text(
+        format!(
+            "{}{}",
+            ("0".repeat(40)
+                + "
+")
+            .repeat(22),
+            "1".repeat(40)
+        )
+        .into(),
+    );
+    room.children[1].children = [(304, 88), (304, 124)]
+        .into_iter()
+        .map(|(x, y)| Node {
+            name: "booster",
+            attributes: vec![
+                ("x", Value::Int(x)),
+                ("y", Value::Int(y)),
+                ("red", Value::Bool(true)),
+            ],
+            children: vec![],
+        })
+        .collect();
+    for (x, expected) in [(4464, true), (4440, false)] {
+        let mut r = RoomRun::load(&m, "lvl_b-06", checkpoint(x, -313)).unwrap();
+        r.enable_ordinary_dash();
+        assert!(r.red_booster_markers().eq([[4456, -296, 4472, -280]]));
+        let caught = (0..32).any(|_| {
+            let (_, phase) = r
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput {
+                        direction: Direction::Neutral,
+                        jump_held: false,
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            assert_eq!(phase, LifecycleEvent::Active);
+            r.red_booster_markers().count() == 0
+        });
+        assert_eq!(caught, expected, "west booster observation from x={x}");
+    }
+}
