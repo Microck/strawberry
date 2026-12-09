@@ -46,9 +46,11 @@ impl RedBooster {
                 match name {
                     // Only the two boosters on the verified a-12 key loop.
                     "lvl_a-12" => matches!(position, (Some(64), Some(80)) | (Some(272), Some(168))),
-                    // The initial lower catch in this room is verified separately
-                    // from the two later launch points higher up the shaft.
-                    "lvl_b-02" => position == (Some(72), Some(448)),
+                    // Include only the three measured catches in the shaft.
+                    "lvl_b-02" => matches!(
+                        position,
+                        (Some(72), Some(448) | Some(136)) | (Some(248), Some(136))
+                    ),
                     _ => true,
                 }
             })
