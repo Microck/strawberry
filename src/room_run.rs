@@ -172,6 +172,30 @@ struct WallBoost {
 }
 
 #[derive(Clone, Copy)]
+struct WallRetention {
+    speed: f32,
+    remaining: f32,
+    retry_after_clip: bool,
+}
+
+impl WallRetention {
+    fn new(speed: f32, retry_after_clip: bool) -> Self {
+        Self {
+            speed,
+            remaining: 0.06,
+            retry_after_clip,
+        }
+    }
+
+    fn aged(self, dt: f32) -> Option<Self> {
+        (self.remaining > dt).then_some(Self {
+            remaining: self.remaining - dt,
+            ..self
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
 struct GripState {
     current: Option<AttachedClimb>,
     stamina: f32,
@@ -179,7 +203,7 @@ struct GripState {
     hop_wait: i32,
     forced_move: f32,
     forced_direction: Direction,
-    wall_retention: Option<(f32, f32)>,
+    wall_retention: Option<WallRetention>,
     wall_boost: Option<WallBoost>,
     crouched: bool,
     slide_remaining: f32,
@@ -5232,14 +5256,29 @@ impl RoomRun {
             } else {
                 Direction::Right
             };
+            let lift = self.zip_lift.boost();
+            // The measured west grab inherits the returning swap's prior rider lift.
+            // Keep the existing stopped-face and static-wall jump gates separate.
+            let returning_swap_jump = self.name == "lvl_b-01b"
+                && side == 1
+                && input.direction != Direction::Neutral
+                && lift[0] > 0.0
+                && lift[1] == 0.0
+                && self.swap_blocks.iter().any(|block| {
+                    let body = block.solid();
+                    !block.extending()
+                        && hand_x == body.left
+                        && (supports_hand(body, 7) || supports_hand(body, 11))
+                });
             let jump_from_grab = self.ordinary_dash.is_some()
                 && grip_input.held
                 && jump.pressed
                 && has_wall
-                && (collision.tile_blocks_posture(lx.checked_add(side)?, ly, false)
-                    || swap_hand(7, true)
-                    || swap_hand(11, true))
-                && self.zip_lift.boost() == [0.0; 2];
+                && (returning_swap_jump
+                    || lift == [0.0; 2]
+                        && (collision.tile_blocks_posture(lx.checked_add(side)?, ly, false)
+                            || swap_hand(7, true)
+                            || swap_hand(11, true)));
             if jump_from_grab {
                 grip.current = None;
                 if input.direction == away {
@@ -5261,12 +5300,16 @@ impl RoomRun {
                         actor.horizontal_speed += 40.0 * side as f32;
                     }
                 }
+                if returning_swap_jump {
+                    actor.horizontal_speed += lift[0];
+                }
                 actor.vertical.start_wall_jump();
                 tick.jumped = true;
                 let launch_speed = actor.horizontal_speed;
                 (tick.blocked_x, tick.blocked_y) = actor.integrate_velocity(dt, blocked)?;
                 if input.direction != away && tick.blocked_x && grip.wall_retention.is_none() {
-                    grip.wall_retention = Some((launch_speed, 0.06));
+                    grip.wall_retention =
+                        Some(WallRetention::new(launch_speed, returning_swap_jump));
                 }
             } else if can_hop || !has_wall || !grip_input.held || jump.pressed {
                 grip.current = None;
@@ -5319,15 +5362,19 @@ impl RoomRun {
                 grip.facing = if direction == Direction::Left { -1 } else { 1 };
             }
             let side = grip.facing;
-            if let Some((speed, timer)) = grip.wall_retention {
-                let approach = if speed < 0.0 { -1 } else { 1 };
-                grip.wall_retention = if actor.horizontal_speed * speed < 0.0 {
+            let mut retried_wall_speed = None;
+            if let Some(retention) = grip.wall_retention {
+                let approach = if retention.speed < 0.0 { -1 } else { 1 };
+                grip.wall_retention = if actor.horizontal_speed * retention.speed < 0.0 {
                     None
                 } else if !solid(x.checked_add(approach)?, y) {
-                    actor.horizontal_speed = speed;
+                    actor.horizontal_speed = retention.speed;
+                    if retention.retry_after_clip {
+                        retried_wall_speed = retention.aged(dt);
+                    }
                     None
                 } else {
-                    (timer > dt).then_some((speed, timer - dt))
+                    retention.aged(dt)
                 };
             }
             let may_attach = grip_input.held
@@ -5432,7 +5479,7 @@ impl RoomRun {
                     tick.jumped = true;
                     (tick.blocked_x, tick.blocked_y) = actor.integrate_velocity(dt, blocked)?;
                     if tick.blocked_x && grip.wall_retention.is_none() {
-                        grip.wall_retention = Some((speed, 0.06));
+                        grip.wall_retention = Some(WallRetention::new(speed, false));
                     }
                 } else if let Some(side) = wall_jump.filter(|_| !grip_input.held) {
                     let away = if side > 0 {
@@ -5487,8 +5534,17 @@ impl RoomRun {
                         },
                     )?;
                     tick = step;
-                    if tick.blocked_x && hit_dream_wall.get() && grip.wall_retention.is_none() {
-                        grip.wall_retention = Some((speed, 0.06));
+                    if tick.blocked_x && grip.wall_retention.is_none() {
+                        // A returning face can let the attempted run move only
+                        // one pixel. Retain the damped speed if it clips again.
+                        grip.wall_retention =
+                            if let Some(retention) = retried_wall_speed.filter(|_| !tick.jumped) {
+                                Some(WallRetention { speed, ..retention })
+                            } else if hit_dream_wall.get() {
+                                Some(WallRetention::new(speed, false))
+                            } else {
+                                None
+                            };
                     }
                 }
             }

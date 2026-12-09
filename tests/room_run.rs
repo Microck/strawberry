@@ -6214,3 +6214,110 @@ fn temple_b01b_swap_supports_an_idle_hand_without_enabling_other_rooms() {
     // Supporting the hand at home does not grant the extended-stop jump.
     assert!(settle("lvl_b-01b", 31, true).1 >= 0.0);
 }
+
+#[test]
+fn temple_b01b_jump_uses_the_returning_swap_face_lift() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::{Direction, PixelAxis},
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+
+    let play = |direction: Direction, jump: bool| {
+        let mut m = map();
+        m.name = "5-MirrorTemple";
+        let level = &mut m.root.children[0].children[0];
+        level.attributes = vec![
+            ("name", Value::Text("lvl_b-01b".into())),
+            ("x", Value::Int(0)),
+            ("y", Value::Int(0)),
+            ("width", Value::Int(96)),
+            ("height", Value::Int(64)),
+        ];
+        level.children[0].attributes[0].1 =
+            Value::Text(("000000000000\n".repeat(7) + "111111111111\n").into());
+        level.children.push(Node {
+            name: "entities",
+            attributes: vec![],
+            children: vec![Node {
+                name: "swapBlock",
+                attributes: vec![
+                    ("x", Value::Byte(64)),
+                    ("y", Value::Byte(24)),
+                    ("width", Value::Byte(16)),
+                    ("height", Value::Byte(32)),
+                ],
+                children: vec![Node {
+                    name: "node",
+                    attributes: vec![("x", Value::Byte(32)), ("y", Value::Byte(24))],
+                    children: vec![],
+                }],
+            }],
+        });
+        let mut run = RoomRun::load(&m, "lvl_b-01b", checkpoint(12, 56)).unwrap();
+        run.enable_ordinary_dash();
+        let tick = |run: &mut RoomRun, direction, grab, jump_held, dash| {
+            let (tick, life) = run
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput {
+                        direction,
+                        jump_held,
+                    },
+                    GripInput {
+                        held: grab,
+                        motion: if dash {
+                            ClimbMotion::Down
+                        } else {
+                            ClimbMotion::Hold
+                        },
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: dash,
+                            held: dash,
+                        },
+                        ..DashButtons::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(life, LifecycleEvent::Active);
+            assert!(tick.side_exit.is_none());
+            tick.motion.jumped
+        };
+        tick(&mut run, Direction::Neutral, false, false, true);
+        let mut reached_stop = false;
+        for _ in 0..35 {
+            tick(&mut run, Direction::Neutral, false, false, false);
+            if run.swap_block_rectangles().next().unwrap() == ([32, 24, 48, 56], true) {
+                reached_stop = true;
+                break;
+            }
+        }
+        assert!(reached_stop);
+        // Stage a hand next to the synthetic left face, then let the ordinary
+        // mover carry it and record its actual speed before the jump.
+        run.actor.horizontal = PixelAxis::new(28);
+        run.actor.vertical.axis = PixelAxis::new(31);
+        run.actor.horizontal_speed = 0.0;
+        run.actor.vertical.speed = 0.0;
+        for _ in 0..75 {
+            tick(&mut run, Direction::Neutral, true, false, false);
+            let ([left, _, _, _], holding) = run.swap_block_rectangles().next().unwrap();
+            if !holding && left >= 37 {
+                assert_eq!(i64::from(run.actor.horizontal.position()), left - 4);
+                break;
+            }
+        }
+        let ([left, _, _, _], holding) = run.swap_block_rectangles().next().unwrap();
+        assert!(!holding && (37..40).contains(&left));
+        let jumped = tick(&mut run, direction, true, jump, false);
+        (jumped, run.actor.horizontal_speed, run.actor.vertical.speed)
+    };
+
+    assert_eq!(play(Direction::Neutral, false), (false, 0.0, 0.0));
+    let (jumped, horizontal, vertical) = play(Direction::Left, true);
+    assert!(jumped && (-130.0..-80.0).contains(&horizontal));
+    assert_eq!(vertical, -105.0);
+    assert_eq!(play(Direction::Right, true), (true, 0.0, -105.0));
+}
