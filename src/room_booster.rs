@@ -390,23 +390,31 @@ impl RoomRun {
             (self.carried_red_booster?, [0; 2])
         };
         let mut cancel_buffer = 0;
-        // Only the northmost a-01 bubble's rightward launch into Up+Dash
-        // has been checked. Keep buffered input local to that flight.
         if let RedPhase::Flight {
-            aim: [1, 0],
+            aim,
             updates,
             cancel_buffer: previous,
         } = phase
         {
-            if self.name == "lvl_a-01"
-                && input.direction == Direction::Neutral
-                && grip.motion == ClimbMotion::Up
-                && self
-                    .red_boosters
-                    .iter()
-                    .enumerate()
-                    .all(|(other, bubble)| Some(other) == index || anchor[1] < bubble.anchor[1])
-            {
+            let from_a01 =
+                aim == [1, 0]
+                    && self.name == "lvl_a-01"
+                    && input.direction == Direction::Neutral
+                    && self.red_boosters.iter().enumerate().all(|(other, bubble)| {
+                        Some(other) == index || anchor[1] < bubble.anchor[1]
+                    });
+            let from_a12 = self.name == "lvl_a-12"
+                && matches!(
+                    (
+                        anchor[0].checked_sub(self.bounds.left),
+                        anchor[1].checked_sub(self.bounds.top),
+                        aim,
+                        input.direction,
+                    ),
+                    (Some(64), Some(80), [1, 0], Direction::Right)
+                        | (Some(272), Some(168), [-1, 0], Direction::Left)
+                );
+            if grip.motion == ClimbMotion::Up && (from_a01 || from_a12) {
                 let fresh = buttons.is_some_and(|b| b.ordinary.pressed && !b.crouch.pressed);
                 // The ordinary 0.08 s input window covers the press and
                 // four later updates at 60 Hz. Release cancels the buffer.
@@ -417,7 +425,8 @@ impl RoomRun {
                 } else {
                     0
                 };
-                if updates >= 10 && (pressed || cancel_buffer > 0) {
+                let ready = if from_a12 { 11 } else { 10 };
+                if updates >= ready && (from_a01 && pressed || cancel_buffer > 0) {
                     self.red_boosters.get_mut(index?)?.phase = RedPhase::Returning(60);
                     self.active_red_booster = None;
                     return self.step_dash_button(input, grip, true, buttons);
@@ -655,6 +664,105 @@ mod tests {
                 },
             );
             assert_eq!(r.carried_red_booster.is_none(), kicks);
+        }
+    }
+    #[test]
+    fn temple_a12_ordinary_diagonal_exit_respects_the_measured_buffer() {
+        use crate::room_run::DashInput;
+        let level = Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text("lvl_a-12".into())),
+                ("x", Value::Int(0)),
+                ("y", Value::Int(0)),
+                ("width", Value::Int(400)),
+                ("height", Value::Int(272)),
+            ],
+            children: vec![Node {
+                name: "solids",
+                attributes: vec![("innerText", Value::Text("0".repeat(50).into()))],
+                children: vec![],
+            }],
+        };
+        let map = Map {
+            name: "5-MirrorTemple",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![level],
+                }],
+            },
+        };
+        for (anchor, aim, direction) in [
+            ([64, 80], [1, 0], Direction::Right),
+            ([272, 168], [-1, 0], Direction::Left),
+        ] {
+            for (age, hold, crouch, stick, switch_at) in [
+                (10, 1, false, direction, None),
+                (11, 1, false, direction, Some(0)),
+                (7, 5, false, direction, Some(4)),
+                (6, 5, false, direction, None),
+                (11, 5, true, direction, None),
+                (11, 5, false, Direction::Neutral, None),
+            ] {
+                let actor = NormalLocomotion {
+                    horizontal: PixelAxis::new(anchor[0]),
+                    horizontal_speed: 240.0 * f32::from(aim[0]),
+                    vertical: NormalVertical::new(PixelAxis::new(anchor[1] + 7), 0.0),
+                };
+                let mut r = RoomRun::load(&map, "lvl_a-12", actor).unwrap();
+                r.enable_ordinary_dash();
+                r.red_boosters = vec![RedBooster {
+                    anchor,
+                    phase: RedPhase::Flight {
+                        aim,
+                        updates: age,
+                        cancel_buffer: 0,
+                    },
+                }];
+                r.active_red_booster = Some(0);
+                let mut exited = None;
+                for i in 0..7 {
+                    let dash = DashInput {
+                        pressed: i == 0,
+                        held: i < hold,
+                    };
+                    let buttons = if crouch {
+                        DashButtons {
+                            ordinary: DashInput::default(),
+                            crouch: dash,
+                        }
+                    } else {
+                        DashButtons {
+                            ordinary: dash,
+                            crouch: DashInput::default(),
+                        }
+                    };
+                    let (_, life) = r
+                        .step_with_dash_buttons_lifecycle(
+                            &map,
+                            RoomInput {
+                                direction: stick,
+                                jump_held: false,
+                            },
+                            GripInput {
+                                held: false,
+                                motion: ClimbMotion::Up,
+                            },
+                            buttons,
+                        )
+                        .unwrap();
+                    assert_eq!(life, LifecycleEvent::Active);
+                    if !r.red_booster_driving() {
+                        exited = Some(i);
+                        break;
+                    }
+                }
+                assert_eq!(exited, switch_at);
+            }
         }
     }
 }
