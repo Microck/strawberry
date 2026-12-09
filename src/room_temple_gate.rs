@@ -3,11 +3,12 @@
 use super::{RoomInput, RoomRun, RoomTick, REFERENCE_DT};
 use crate::{
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
-    map::{Node, Value},
+    map::{Map, Node, Value},
     movement::PixelAxis,
     room_collision::{coord, SolidRect},
     story,
     terrain::TerrainError,
+    vertical::NormalVertical,
 };
 
 const OPEN_TICKS: u8 = 23;
@@ -248,12 +249,16 @@ const B16_CURTAIN_DELAY: u8 = 54;
 const MIRROR_WALK_SPEED: f32 = 64.0;
 const MIRROR_WALK_ACCELERATION: f32 = 1000.0;
 const MIRROR_SIDE_OFFSET: i32 = 16;
+const MIRROR_DEPARTURE_OFFSET: i32 = 12;
+const MIRROR_DRIFT_TICKS: u16 = 401;
+const MIRROR_PULL_TICKS: u16 = 29;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MirrorTurn {
     West,
     East,
     Center,
+    Departure,
 }
 
 impl MirrorTurn {
@@ -262,11 +267,12 @@ impl MirrorTurn {
             Self::West => -MIRROR_SIDE_OFFSET,
             Self::East => MIRROR_SIDE_OFFSET,
             Self::Center => 0,
+            Self::Departure => MIRROR_DEPARTURE_OFFSET,
         }
     }
 
     fn direction(self) -> i8 {
-        if self == Self::East {
+        if matches!(self, Self::East | Self::Departure) {
             1
         } else {
             -1
@@ -277,7 +283,8 @@ impl MirrorTurn {
         match self {
             Self::West => MirrorLead::Pause(Self::East, 33),
             Self::East => MirrorLead::Pause(Self::Center, 34),
-            Self::Center => MirrorLead::GroundedStop,
+            Self::Center => MirrorLead::Pause(Self::Departure, 86),
+            Self::Departure => MirrorLead::DriftWait(32),
         }
     }
 }
@@ -289,7 +296,12 @@ enum MirrorLead {
     Walking,
     Pause(MirrorTurn, u8),
     Turning(MirrorTurn),
-    GroundedStop,
+    DriftWait(u16),
+    Drifting(u16),
+    PullWait(u16),
+    Pulling(u16),
+    VoidWait(u16),
+    VoidReady,
 }
 
 /// The B-16 mirror curtain is dormant until both local floor buttons
@@ -299,6 +311,7 @@ pub(super) struct TempleMirrorCurtain {
     paired_ticks: u8,
     lead: MirrorLead,
     turn_anchor: Option<PixelAxis>,
+    motion_anchor: Option<[PixelAxis; 2]>,
 }
 
 impl TempleMirrorCurtain {
@@ -325,8 +338,41 @@ impl TempleMirrorCurtain {
             paired_ticks: 0,
             lead: MirrorLead::Waiting,
             turn_anchor: None,
+            motion_anchor: None,
         })
     }
+}
+
+fn shifted_axis(origin: PixelAxis, offset: f64) -> Option<PixelAxis> {
+    let distance = f64::from(origin.remainder()) + offset;
+    let whole = distance.round_ties_even() as i32;
+    PixelAxis::from_snapshot(
+        origin.position().checked_add(whole)?,
+        (distance - f64::from(whole)) as f32,
+    )
+}
+
+fn mirror_drift(tick: u16) -> [f64; 2] {
+    // Measured per-update translation, independent of the grounded walk speed.
+    let n = f64::from(tick);
+    let triangle = n * (n - 1.0) / 2.0;
+    [n / 6.0 - triangle / 2400.0, -triangle / 4000.0]
+}
+
+fn mirror_pull(tick: u16) -> [f64; 2] {
+    // The local pull stops one update short of the end of its easing curve.
+    let eased = (1.0 - (std::f64::consts::PI * f64::from(tick) / 30.0).cos()) / 2.0;
+    [-46.0 * eased, -5.0 * eased]
+}
+
+fn translate_mirror_actor(
+    actor: &mut NormalLocomotion,
+    anchor: [PixelAxis; 2],
+    offset: [f64; 2],
+) -> Option<()> {
+    actor.horizontal = shifted_axis(anchor[0], offset[0])?;
+    actor.vertical.axis = shifted_axis(anchor[1], offset[1])?;
+    Some(())
 }
 
 impl RoomRun {
@@ -544,8 +590,16 @@ impl RoomRun {
                     * f64::from(direction);
                 // The measured short walks stop within one pixel of their
                 // authored stand positions, preserving the actor's carry.
-                if distance <= 1.0 {
+                let stop_distance = if turn == MirrorTurn::Departure {
+                    0.0
+                } else {
+                    1.0
+                };
+                if distance <= stop_distance {
                     actor.horizontal_speed = 0.0;
+                    if turn == MirrorTurn::Departure {
+                        curtain.motion_anchor = Some([actor.horizontal, actor.vertical.axis]);
+                    }
                     curtain.lead = turn.after();
                 } else {
                     actor.horizontal_speed = direction
@@ -553,11 +607,50 @@ impl RoomRun {
                 }
                 blocked
             }
-            MirrorLead::GroundedStop => {
-                // Later translation, presentation and room handoff do not
-                // run in this grounded preview.
+            MirrorLead::DriftWait(remaining) if remaining > 1 => {
+                curtain.lead = MirrorLead::DriftWait(remaining - 1);
                 (false, false)
             }
+            MirrorLead::DriftWait(_) | MirrorLead::Drifting(_) => {
+                let tick = match curtain.lead {
+                    MirrorLead::Drifting(previous) => previous + 1,
+                    _ => 1,
+                };
+                translate_mirror_actor(&mut actor, curtain.motion_anchor?, mirror_drift(tick))?;
+                if tick == MIRROR_DRIFT_TICKS {
+                    curtain.motion_anchor = Some([actor.horizontal, actor.vertical.axis]);
+                    curtain.lead = MirrorLead::PullWait(33);
+                } else {
+                    curtain.lead = MirrorLead::Drifting(tick);
+                }
+                (false, false)
+            }
+            MirrorLead::PullWait(remaining) if remaining > 1 => {
+                curtain.lead = MirrorLead::PullWait(remaining - 1);
+                (false, false)
+            }
+            MirrorLead::PullWait(_) | MirrorLead::Pulling(_) => {
+                let tick = match curtain.lead {
+                    MirrorLead::Pulling(previous) => previous + 1,
+                    _ => 1,
+                };
+                translate_mirror_actor(&mut actor, curtain.motion_anchor?, mirror_pull(tick))?;
+                curtain.lead = if tick == MIRROR_PULL_TICKS {
+                    MirrorLead::VoidWait(334)
+                } else {
+                    MirrorLead::Pulling(tick)
+                };
+                (false, false)
+            }
+            MirrorLead::VoidWait(remaining) => {
+                curtain.lead = if remaining > 1 {
+                    MirrorLead::VoidWait(remaining - 1)
+                } else {
+                    MirrorLead::VoidReady
+                };
+                (false, false)
+            }
+            MirrorLead::VoidReady => (false, false),
         };
         self.actor = actor;
         self.previous_jump_held = input.jump_held;
@@ -571,6 +664,33 @@ impl RoomRun {
             left_bounds: false,
             side_exit: None,
         })
+    }
+
+    /// Re-enter the authored void room after the grounded mirror sequence.
+    pub fn mirror_b16_void_room(&self, map: &Map<'_>) -> Result<Option<Self>, TerrainError> {
+        if self
+            .temple_b16_curtain
+            .as_ref()
+            .is_none_or(|curtain| curtain.lead != MirrorLead::VoidReady)
+        {
+            return Ok(None);
+        }
+        let name = "lvl_void";
+        let [x, y] = Self::spawn_at(map, name, 0)?;
+        let mut next = Self::load(
+            map,
+            name,
+            NormalLocomotion {
+                horizontal: PixelAxis::new(x),
+                horizontal_speed: 0.0,
+                vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+            },
+        )?;
+        next.enable_ordinary_dash();
+        self.inherit_temple_story(&mut next);
+        next.inherit_temple_gate(self);
+        next.temple_b16_void_waiting = true;
+        Ok(Some(next))
     }
 
     pub(super) fn advance_b16_floor_weight(&mut self) -> Option<()> {
@@ -1073,6 +1193,11 @@ mod tests {
                 {
                     let mut group = entities();
                     group.children.push(Node {
+                        name: "player",
+                        attributes: vec![("x", Value::Int(20)), ("y", Value::Int(136))],
+                        children: vec![],
+                    });
+                    group.children.push(Node {
                         name: "templeMirrorPortal",
                         attributes: vec![("x", Value::Int(160)), ("y", Value::Int(83))],
                         children: vec![],
@@ -1089,7 +1214,11 @@ mod tests {
                 children: vec![Node {
                     name: "levels",
                     attributes: vec![],
-                    children: vec![room("lvl_b-16".into()), room("lvl_b-15".into())],
+                    children: vec![
+                        room("lvl_b-16".into()),
+                        room("lvl_b-15".into()),
+                        room("lvl_void".into()),
+                    ],
                 }],
             },
         };
@@ -1220,11 +1349,8 @@ mod tests {
             })
             .unwrap();
             let phase = both.temple_b16_curtain.as_ref().unwrap().lead;
-            if matches!(phase, MirrorLead::Pause(..) | MirrorLead::GroundedStop)
-                && !matches!(
-                    previous,
-                    Some(MirrorLead::Pause(..) | MirrorLead::GroundedStop)
-                )
+            if matches!(phase, MirrorLead::Pause(..))
+                && !matches!(previous, Some(MirrorLead::Pause(..)))
             {
                 stops.push(both.actor.horizontal.position());
                 assert_eq!(both.actor.horizontal_speed, 0.0);
@@ -1238,6 +1364,18 @@ mod tests {
         assert_eq!(both.actor.horizontal_speed, 0.0);
         assert_eq!(both.actor.vertical.axis.position(), 116);
         assert!(both.mirror_b16_scene_locked());
+        assert!(both.mirror_b16_void_room(&map).unwrap().is_none());
+        for _ in 0..1000 {
+            both.step_b16_scene_lead(RoomInput {
+                direction: Direction::Right,
+                jump_held: true,
+            })
+            .unwrap();
+        }
+        let void = both.mirror_b16_void_room(&map).unwrap().unwrap();
+        assert_eq!(void.name, "lvl_void");
+        assert_eq!(void.actor.horizontal.position(), 20);
+        assert!(void.temple_b16_void_waiting);
         let mut reload = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
         reload.inherit_temple_gate(&both);
         assert_eq!(

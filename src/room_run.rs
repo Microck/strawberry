@@ -542,6 +542,7 @@ pub struct RoomRun {
     temple_behind_gate: Option<room_temple_gate::TempleBehindGate>,
     temple_b16_floor_switches: [Option<room_temple_gate::TempleFloorButton>; 2],
     temple_b16_curtain: Option<room_temple_gate::TempleMirrorCurtain>,
+    temple_b16_void_waiting: bool,
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
     temple_ceiling_pressed: [bool; 4],
     temple_switch_pressed: bool,
@@ -950,6 +951,7 @@ impl RoomRun {
             temple_behind_gate,
             temple_b16_floor_switches,
             temple_b16_curtain,
+            temple_b16_void_waiting: false,
             temple_ceiling,
             temple_ceiling_pressed: [false; 4],
             temple_switch_pressed: false,
@@ -3737,6 +3739,22 @@ impl RoomRun {
                     RoomTick {
                         motion: LocomotionTick {
                             before_move_grounded: true,
+                            jumped: false,
+                            blocked_x: false,
+                            blocked_y: false,
+                        },
+                        left_bounds: false,
+                        side_exit: None,
+                    },
+                    LifecycleEvent::Active,
+                ));
+            }
+            Recovery::Active if self.temple_b16_void_waiting => {
+                self.previous_jump_held = input.jump_held;
+                return Ok((
+                    RoomTick {
+                        motion: LocomotionTick {
+                            before_move_grounded: false,
                             jumped: false,
                             blocked_x: false,
                             blocked_y: false,
