@@ -5848,3 +5848,83 @@ fn temple_a13_uses_the_key_before_releasing_its_collider() {
     assert_eq!(door.name, "lvl_a-13");
     assert_eq!(door.resort_lock_markers().count(), 0);
 }
+
+#[test]
+fn temple_a12_uses_only_the_two_key_loop_boosters() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let room = &mut m.root.children[0].children[0];
+    room.attributes[0].1 = Value::Text("lvl_a-12".into());
+    room.attributes[3].1 = Value::Int(400);
+    room.attributes[4].1 = Value::Int(272);
+    room.children[0].attributes[0].1 =
+        Value::Text(format!("{}{}", ("0".repeat(50) + "\n").repeat(33), "1".repeat(50)).into());
+    room.children[1].children = [(64, 80), (272, 168), (360, 232)]
+        .into_iter()
+        .map(|(x, y)| Node {
+            name: "booster",
+            attributes: vec![
+                ("x", Value::Int(x)),
+                ("y", Value::Int(y)),
+                ("red", Value::Bool(true)),
+            ],
+            children: vec![],
+        })
+        .collect();
+    m.root.children[0].children.truncate(1);
+
+    for (x, y, direction, expected) in [
+        (64, 85, Direction::Right, 240.0),
+        (272, 173, Direction::Left, -240.0),
+    ] {
+        let mut r = RoomRun::load(&m, "lvl_a-12", checkpoint(x, y)).unwrap();
+        r.enable_ordinary_dash();
+        assert_eq!(r.red_booster_markers().count(), 2);
+        let step = |r: &mut RoomRun, direction, pressed| {
+            let (_, event) = r
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput {
+                        direction,
+                        jump_held: false,
+                    },
+                    GripInput::default(),
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed,
+                            held: pressed,
+                        },
+                        crouch: DashInput::default(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+        };
+        for _ in 0..8 {
+            step(&mut r, Direction::Neutral, false);
+        }
+        assert_eq!(r.red_booster_markers().count(), 1);
+        step(&mut r, direction, true);
+        for _ in 0..8 {
+            step(&mut r, direction, false);
+        }
+        assert_eq!(r.actor.horizontal_speed, expected);
+    }
+    let mut other = RoomRun::load(&m, "lvl_a-12", checkpoint(360, 237)).unwrap();
+    other.enable_ordinary_dash();
+    other
+        .step_with_dash_buttons_lifecycle(
+            &m,
+            RoomInput {
+                direction: Direction::Neutral,
+                jump_held: false,
+            },
+            GripInput::default(),
+            DashButtons::default(),
+        )
+        .unwrap();
+    assert_eq!(other.red_booster_markers().count(), 2);
+}
