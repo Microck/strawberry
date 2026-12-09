@@ -1,17 +1,138 @@
 //! Room-scoped Mirror Temple switches, gate collision, and persistence.
 
-use super::{RoomInput, RoomRun, RoomTick, REFERENCE_DT};
+use super::{
+    Bounds, ClimbMotion, Direction, GripInput, RoomInput, RoomRun, RoomTick, REFERENCE_DT,
+};
 use crate::{
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
     map::{Map, Node, Value},
     movement::PixelAxis,
-    room_collision::{coord, SolidRect},
+    room_collision::{coord, RoomCollision, SolidRect},
     story,
     terrain::TerrainError,
     vertical::NormalVertical,
 };
 
 const OPEN_TICKS: u8 = 23;
+
+const VOID_STEERING_TICK: u16 = 510;
+const SEEKER_HALF: i32 = 5;
+
+pub(super) struct TempleVoid {
+    age: u16,
+    x: PixelAxis,
+    y: PixelAxis,
+    speed: [f32; 2],
+}
+
+impl TempleVoid {
+    fn load(room: &Node<'_>, bounds: Bounds) -> Result<Self, TerrainError> {
+        const BAD: TerrainError = TerrainError("void needs one valid player seeker marker");
+        let mut markers = room
+            .children
+            .iter()
+            .filter(|node| node.name == "entities")
+            .flat_map(|group| &group.children)
+            .filter(|node| node.name == "playerSeeker");
+        let marker = markers.next().ok_or(BAD)?;
+        let x = coord(marker, "x")
+            .and_then(|x| bounds.left.checked_add(x))
+            .ok_or(BAD)?;
+        let y = coord(marker, "y")
+            .and_then(|y| bounds.top.checked_add(y))
+            .ok_or(BAD)?;
+        if markers.next().is_some() || Self::local_hull(bounds, x, y).is_none() {
+            return Err(BAD);
+        }
+        Ok(Self {
+            age: 0,
+            x: PixelAxis::new(x),
+            y: PixelAxis::new(y),
+            speed: [0.0; 2],
+        })
+    }
+
+    fn local_hull(bounds: Bounds, x: i32, y: i32) -> Option<SolidRect> {
+        let x = x.checked_sub(bounds.left)?;
+        let y = y.checked_sub(bounds.top)?;
+        let rect = SolidRect {
+            left: x.checked_sub(SEEKER_HALF)?,
+            top: y.checked_sub(SEEKER_HALF)?,
+            right: x.checked_add(SEEKER_HALF)?,
+            bottom: y.checked_add(SEEKER_HALF)?,
+        };
+        (rect.left >= 0
+            && rect.top >= 0
+            && rect.right <= bounds.right.checked_sub(bounds.left)?
+            && rect.bottom <= bounds.bottom.checked_sub(bounds.top)?)
+        .then_some(rect)
+    }
+
+    fn active(&self) -> bool {
+        self.age >= VOID_STEERING_TICK
+    }
+
+    fn advance(
+        &mut self,
+        input: RoomInput,
+        grip: GripInput,
+        bounds: Bounds,
+        collision: &RoomCollision,
+    ) -> Option<[bool; 2]> {
+        self.age = (self.age + 1).min(VOID_STEERING_TICK);
+        if !self.active() {
+            return Some([false; 2]);
+        }
+
+        let mut direction = [
+            match input.direction {
+                Direction::Left => -1.0,
+                Direction::Neutral => 0.0,
+                Direction::Right => 1.0,
+            },
+            match grip.motion {
+                ClimbMotion::Up => -1.0,
+                ClimbMotion::Hold => 0.0,
+                ClimbMotion::Down => 1.0,
+            },
+        ];
+        if direction.iter().all(|d| *d != 0.0) {
+            for axis in &mut direction {
+                *axis *= std::f32::consts::FRAC_1_SQRT_2;
+            }
+        }
+        for (speed, d) in self.speed.iter_mut().zip(direction) {
+            *speed += d * (600.0 * REFERENCE_DT);
+        }
+        let length = self.speed[0].hypot(self.speed[1]);
+        if length > 120.0 {
+            self.speed = self.speed.map(|v| v * (120.0 / length));
+        }
+        for (speed, d) in self.speed.iter_mut().zip(direction) {
+            if d == 0.0 {
+                *speed = speed.signum() * (speed.abs() - 400.0 * REFERENCE_DT).max(0.0);
+            }
+        }
+
+        // Separate centered seeker collider; the parked player does not move.
+        let blocked =
+            |x, y| Self::local_hull(bounds, x, y).is_none_or(|hull| collision.solid_overlaps(hull));
+        let y = self.y.position();
+        let dx = self
+            .x
+            .advance_until_blocked(self.speed[0] * REFERENCE_DT, |x| blocked(x, y))?;
+        let x = self.x.position();
+        let dy = self
+            .y
+            .advance_until_blocked(self.speed[1] * REFERENCE_DT, |y| blocked(x, y))?;
+        for (speed, hit) in self.speed.iter_mut().zip([dx.blocked, dy.blocked]) {
+            if hit {
+                *speed = 0.0;
+            }
+        }
+        Some([dx.blocked, dy.blocked])
+    }
+}
 
 // Slots 0 and 1 belong to the switch and its paired gate. b-00 also
 // uses the independent west gate in slot 2.
@@ -689,8 +810,38 @@ impl RoomRun {
         next.enable_ordinary_dash();
         self.inherit_temple_story(&mut next);
         next.inherit_temple_gate(self);
-        next.temple_b16_void_waiting = true;
+        next.temple_void = Some(TempleVoid::load(Self::find_room(map, name)?, next.bounds)?);
         Ok(Some(next))
+    }
+
+    pub(super) fn step_temple_void(
+        &mut self,
+        input: RoomInput,
+        grip: GripInput,
+    ) -> Result<RoomTick, TerrainError> {
+        let [blocked_x, blocked_y] = self
+            .temple_void
+            .as_mut()
+            .and_then(|state| state.advance(input, grip, self.bounds, &self.collision))
+            .ok_or(TerrainError("invalid void seeker movement"))?;
+        self.previous_jump_held = input.jump_held;
+        Ok(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: false,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
+    /// Whole-pixel center of the separate seeker when its controls are active.
+    #[cfg(feature = "sdl2")]
+    pub fn temple_void_seeker_center(&self) -> Option<[i32; 2]> {
+        let state = self.temple_void.as_ref().filter(|state| state.active())?;
+        Some([state.x.position(), state.y.position()])
     }
 
     pub(super) fn advance_b16_floor_weight(&mut self) -> Option<()> {
@@ -1198,6 +1349,11 @@ mod tests {
                         children: vec![],
                     });
                     group.children.push(Node {
+                        name: "playerSeeker",
+                        attributes: vec![("x", Value::Int(100)), ("y", Value::Int(100))],
+                        children: vec![],
+                    });
+                    group.children.push(Node {
                         name: "templeMirrorPortal",
                         attributes: vec![("x", Value::Int(160)), ("y", Value::Int(83))],
                         children: vec![],
@@ -1372,10 +1528,69 @@ mod tests {
             })
             .unwrap();
         }
-        let void = both.mirror_b16_void_room(&map).unwrap().unwrap();
+        let mut void = both.mirror_b16_void_room(&map).unwrap().unwrap();
         assert_eq!(void.name, "lvl_void");
         assert_eq!(void.actor.horizontal.position(), 20);
-        assert!(void.temple_b16_void_waiting);
+        let parked = void.actor;
+        let seeker = void.temple_void.as_ref().unwrap();
+        assert_eq!(
+            (seeker.age, seeker.x.position(), seeker.y.position()),
+            (0, 100, 100)
+        );
+        let input = |direction| RoomInput {
+            direction,
+            jump_held: true,
+        };
+        let grip = |motion| GripInput {
+            held: false,
+            motion,
+        };
+        for _ in 0..509 {
+            void.step_with_dash_buttons_lifecycle(
+                &map,
+                input(Direction::Right),
+                grip(ClimbMotion::Down),
+                DashButtons::default(),
+            )
+            .unwrap();
+        }
+        let seeker = void.temple_void.as_ref().unwrap();
+        assert!(!seeker.active());
+        assert_eq!(seeker.speed, [0.0; 2]);
+        assert_eq!(seeker.x, PixelAxis::new(100));
+        assert_eq!(seeker.y, PixelAxis::new(100));
+
+        void.step_temple_void(input(Direction::Right), grip(ClimbMotion::Down))
+            .unwrap();
+        let seeker = void.temple_void.as_ref().unwrap();
+        assert!(seeker.active());
+        assert!((seeker.x.remainder() - 0.1178516).abs() < 0.000001);
+        assert_eq!(seeker.x, seeker.y);
+        for _ in 1..16 {
+            void.step_temple_void(input(Direction::Right), grip(ClimbMotion::Down))
+                .unwrap();
+        }
+        let seeker = void.temple_void.as_ref().unwrap();
+        assert!((seeker.speed[0] - 84.852_81).abs() < 0.0001);
+        assert_eq!(seeker.speed[0], seeker.speed[1]);
+        void.step_temple_void(input(Direction::Neutral), grip(ClimbMotion::Down))
+            .unwrap();
+        let seeker = void.temple_void.as_ref().unwrap();
+        assert!((seeker.speed[0] - 73.340_6).abs() < 0.0001);
+        assert!((seeker.speed[1] - 89.436_22).abs() < 0.0001);
+
+        let mut hit = false;
+        for _ in 0..44 {
+            hit |= void
+                .step_temple_void(input(Direction::Neutral), grip(ClimbMotion::Down))
+                .unwrap()
+                .motion
+                .blocked_y;
+        }
+        let seeker = void.temple_void.as_ref().unwrap();
+        assert!(hit);
+        assert_eq!(seeker.y.position(), 131);
+        assert_eq!(void.actor, parked);
         let mut reload = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
         reload.inherit_temple_gate(&both);
         assert_eq!(

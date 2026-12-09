@@ -1010,16 +1010,24 @@ impl Renderer {
             .axis
             .position()
             .saturating_sub(room.bounds.top);
+        let seeker = room.temple_void_seeker_center();
+        let [camera_focus_x, camera_focus_y] = seeker.map_or([x, y], |[sx, sy]| {
+            [
+                sx.saturating_sub(room.bounds.left),
+                sy.saturating_sub(room.bounds.top),
+            ]
+        });
         let room_w = room.bounds.right - room.bounds.left;
         let room_h = room.bounds.bottom - room.bounds.top;
         let camera_x = room.rooftop_camera_left().map_or_else(
             || {
-                x.saturating_sub(WIDTH / 2)
+                camera_focus_x
+                    .saturating_sub(WIDTH / 2)
                     .clamp(0, (room_w - WIDTH).max(0))
             },
             |left| left.saturating_sub(room.bounds.left),
         );
-        let camera_y = y
+        let camera_y = camera_focus_y
             .saturating_sub(HEIGHT / 2)
             .clamp(0, (room_h - HEIGHT).max(0));
         self.color((21, 25, 38))?;
@@ -1080,6 +1088,10 @@ impl Renderer {
             .chain(room.green_booster_markers().map(|r| (r, (75, 181, 123))))
             .chain(room.red_booster_markers().map(|r| (r, (223, 70, 76))))
             .chain(room.temple_passage_markers().map(|r| (r, (188, 94, 125))))
+            .chain(seeker.map(|[sx, sy]| {
+                let (sx, sy) = (i64::from(sx), i64::from(sy));
+                ([sx - 5, sy - 5, sx + 5, sy + 5], (235, 119, 205))
+            }))
             .chain(room.zip_rectangles().map(|r| (r, (227, 164, 95))))
             .chain(room.falling_rectangles().map(|(r, warning)| {
                 (
