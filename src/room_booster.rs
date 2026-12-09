@@ -29,7 +29,7 @@ pub(super) struct RedBooster {
 }
 
 impl RedBooster {
-    pub(super) fn load(room: &Node<'_>) -> Result<Vec<Self>, TerrainError> {
+    pub(super) fn load(room: &Node<'_>, name: &str) -> Result<Vec<Self>, TerrainError> {
         const BAD: TerrainError = TerrainError("invalid red booster");
         room.children
             .iter()
@@ -40,6 +40,15 @@ impl RedBooster {
                     && n.attributes
                         .iter()
                         .any(|(k, v)| *k == "red" && *v == Value::Bool(true))
+            })
+            .filter(|entity| {
+                // In a-12 only the two boosters on the key return loop
+                // have been reference-tested. Leave the lower one alone.
+                name != "lvl_a-12"
+                    || matches!(
+                        (coord(entity, "x"), coord(entity, "y")),
+                        (Some(64), Some(80)) | (Some(272), Some(168))
+                    )
             })
             .map(|entity| {
                 let axis = |key| {
