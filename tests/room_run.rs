@@ -6950,6 +6950,11 @@ fn temple_b19_selects_the_measured_first_red_booster() {
     check_temple_west_booster("lvl_b-19", 5248, (136, 96), -306, &[-20, 20]);
 }
 
+#[test]
+fn temple_b19_selects_the_measured_second_red_booster() {
+    check_temple_west_booster("lvl_b-19", 5248, (488, 96), -306, &[-20, 20]);
+}
+
 fn check_temple_west_booster(
     room_name: &str,
     room_x: i32,
@@ -6963,26 +6968,27 @@ fn check_temple_west_booster(
     };
     let mut m = mirror_booster_and_gate_map();
     m.root.children[0].children.truncate(1);
+    let columns = ((anchor.0 + 40 + 7) / 8).max(40);
     let room = &mut m.root.children[0].children[0];
     room.attributes = vec![
         ("name", Value::Text(room_name.into())),
         ("x", Value::Int(room_x)),
         ("y", Value::Int(-376)),
-        ("width", Value::Int(320)),
+        ("width", Value::Int(columns * 8)),
         ("height", Value::Int(184)),
     ];
     room.children[0].attributes[0].1 = Value::Text(
         format!(
             "{}{}",
-            ("0".repeat(40)
+            ("0".repeat(columns as usize)
                 + "
 ")
             .repeat(22),
-            "1".repeat(40)
+            "1".repeat(columns as usize)
         )
         .into(),
     );
-    room.children[1].children = [anchor, (anchor.0, anchor.1 + 36)]
+    room.children[1].children = [anchor, (anchor.0, anchor.1 + 36), (anchor.0 + 24, anchor.1)]
         .into_iter()
         .map(|(x, y)| Node {
             name: "booster",
