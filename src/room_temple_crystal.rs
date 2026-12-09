@@ -22,6 +22,13 @@ impl TempleCrystal {
                 Self::load_stationary(room, [1784, -224])
             }
             ("5-MirrorTemple", "lvl_a-05") => Self::load_mounted(room, swaps),
+            ("5-MirrorTemple", "lvl_a-08") => {
+                // Both of these floor-level spinners have independent
+                // contact controls. The ceiling row is not yet covered.
+                let mut crystals = Self::load_stationary(room, [1832, -536])?;
+                crystals.extend(Self::load_stationary(room, [1848, -536])?);
+                Ok(crystals)
+            }
             _ => Ok(Vec::new()),
         }
     }
@@ -162,6 +169,40 @@ mod tests {
         assert!(!touches([0, 0], hurt(8, -2, 16, 7)));
         assert!(!touches([0, 0], hurt(6, -11, 14, -3)));
         assert!(!touches([0, 0], hurt(-4, 6, 4, 10)));
+    }
+
+    #[test]
+    fn upper_passage_loads_only_the_two_reference_checked_floor_spinners() {
+        let spinner = |x, y| Node {
+            name: "spinner",
+            attributes: vec![("x", Value::Int(x)), ("y", Value::Int(y))],
+            children: vec![],
+        };
+        let room = Node {
+            name: "level",
+            attributes: vec![("x", Value::Int(1800)), ("y", Value::Int(-560))],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: vec![
+                    spinner(32, 24),
+                    spinner(48, 24),
+                    spinner(64, 24),
+                    spinner(32, 8),
+                ],
+            }],
+        };
+        let crystals = TempleCrystal::load("5-MirrorTemple", "lvl_a-08", &room, &[]).unwrap();
+        assert_eq!(
+            crystals
+                .iter()
+                .map(|spinner| spinner.center(&[]))
+                .collect::<Vec<_>>(),
+            [[32, 24], [48, 24]]
+        );
+        assert!(TempleCrystal::load("synthetic", "lvl_a-08", &room, &[])
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
