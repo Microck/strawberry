@@ -5195,25 +5195,29 @@ impl RoomRun {
             let ceiling = solid(x, one_up);
             let (lx, ly) = local(x, y)?;
             let hand_x = lx.checked_add(if side > 0 { 4 } else { -5 })?;
-            let hand =
-                |dy: i32| {
-                    let hand_y = ly.saturating_sub(dy);
-                    let supports_hand = |r: SolidRect| {
-                        (r.left..r.right).contains(&hand_x) && (r.top..r.bottom).contains(&hand_y)
-                    };
-                    collision
-                        .terrain
-                        .tile_is_solid(hand_x.div_euclid(8), hand_y.div_euclid(8))
-                        || self.falling_blocks.iter().flatten().any(|block| {
-                            block.climb_fall() && block.solid().is_some_and(supports_hand)
-                        })
-                        || self.name == "lvl_b-01b"
-                            && self
-                                .swap_blocks
-                                .iter()
-                                .map(SwapBlock::solid)
-                                .any(supports_hand)
-                };
+            let supports_hand = |r: SolidRect, dy: i32| {
+                (r.left..r.right).contains(&hand_x)
+                    && (r.top..r.bottom).contains(&ly.saturating_sub(dy))
+            };
+            let swap_hand = |dy: i32, at_stop: bool| {
+                self.name == "lvl_b-01b"
+                    && self.swap_blocks.iter().any(|block| {
+                        (!at_stop
+                            || block.extending()
+                                && block.world_position([0, 0]) == Some([128.0, 96.0]))
+                            && supports_hand(block.solid(), dy)
+                    })
+            };
+            let hand = |dy: i32| {
+                let hand_y = ly.saturating_sub(dy);
+                collision
+                    .terrain
+                    .tile_is_solid(hand_x.div_euclid(8), hand_y.div_euclid(8))
+                    || self.falling_blocks.iter().flatten().any(|block| {
+                        block.climb_fall() && block.solid().is_some_and(|r| supports_hand(r, dy))
+                    })
+                    || swap_hand(dy, false)
+            };
             let slips_if_idle = !hand(7) && !hand(11);
             let can_hop = grip_input.held
                 && !jump.pressed
@@ -5232,7 +5236,9 @@ impl RoomRun {
                 && grip_input.held
                 && jump.pressed
                 && has_wall
-                && collision.tile_blocks_posture(lx.checked_add(side)?, ly, false)
+                && (collision.tile_blocks_posture(lx.checked_add(side)?, ly, false)
+                    || swap_hand(7, true)
+                    || swap_hand(11, true))
                 && self.zip_lift.boost() == [0.0; 2];
             if jump_from_grab {
                 grip.current = None;
