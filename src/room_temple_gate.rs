@@ -1,11 +1,12 @@
 //! Room-scoped Mirror Temple switches, gate collision, and persistence.
 
-use super::{RoomRun, REFERENCE_DT};
+use super::{RoomInput, RoomRun, RoomTick, REFERENCE_DT};
 use crate::{
-    locomotion::{CollisionProbe, NormalLocomotion},
+    locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
     map::{Node, Value},
     movement::PixelAxis,
     room_collision::{coord, SolidRect},
+    story,
     terrain::TerrainError,
 };
 
@@ -244,11 +245,20 @@ impl TempleFloorButton {
 const B16_CURTAIN_SLOT: usize = 2;
 const B16_CURTAIN_DELAY: u8 = 54;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MirrorLead {
+    Waiting,
+    First,
+    Walking,
+    FirstStop,
+}
+
 /// The B-16 mirror curtain is dormant until both local floor buttons
 /// have been pressed and the measured collision delay has elapsed.
 pub(super) struct TempleMirrorCurtain {
     rect: SolidRect,
     paired_ticks: u8,
+    lead: MirrorLead,
 }
 
 impl TempleMirrorCurtain {
@@ -273,6 +283,7 @@ impl TempleMirrorCurtain {
                 bottom: top + 12,
             },
             paired_ticks: 0,
+            lead: MirrorLead::Waiting,
         })
     }
 }
@@ -377,6 +388,112 @@ impl RoomRun {
         if curtain.paired_ticks == B16_CURTAIN_DELAY {
             self.collision.temple_passage_solids[B16_CURTAIN_SLOT] = Some(curtain.rect);
         }
+    }
+
+    pub(super) fn mirror_b16_scene_locked(&self) -> bool {
+        self.temple_b16_curtain
+            .as_ref()
+            .is_some_and(|curtain| curtain.lead != MirrorLead::Waiting)
+    }
+
+    pub(super) fn observe_b16_scene_entry(&mut self, before: NormalLocomotion) {
+        let Some(curtain) = &mut self.temple_b16_curtain else {
+            return;
+        };
+        let Some((x, y)) = self
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(self.bounds.left)
+            .zip(
+                self.actor
+                    .vertical
+                    .axis
+                    .position()
+                    .checked_sub(self.bounds.top),
+            )
+        else {
+            return;
+        };
+        let edge = curtain.rect.right - 8;
+        // The measured grounded east approach enters at the curtain lip.
+        // Airborne entry and the rest of the sequence have separate coverage.
+        if curtain.lead != MirrorLead::Waiting
+            || curtain.paired_ticks != B16_CURTAIN_DELAY
+            || before
+                .horizontal
+                .position()
+                .checked_sub(self.bounds.left)
+                .is_none_or(|x| x <= edge)
+            || x > edge
+            || !curtain.rect.supports(x, y)
+            || self.grip.crouched
+            || self.actor.horizontal_speed >= 0.0
+            || self.actor.vertical.speed != 0.0
+        {
+            return;
+        }
+        curtain.lead = MirrorLead::First;
+        self.grip.current = None;
+        self.grip.facing = -1;
+        self.jump_buffer = self.jump_buffer.map(|_| 0.0);
+        if let Some(dash) = self.ordinary_dash.as_mut() {
+            dash.active = None;
+            dash.button_buffer = 0.0;
+        }
+    }
+
+    pub(super) fn step_b16_scene_lead(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let curtain = self.temple_b16_curtain.as_mut()?;
+        let mut actor = self.actor;
+        let y = self.bounds.top;
+        let x = self.bounds.left;
+        let center = x.checked_add((curtain.rect.left + curtain.rect.right) / 2)?;
+        let collision = &self.collision;
+        let blocks = |probe, xx: i32, yy: i32| {
+            xx.checked_sub(x)
+                .zip(yy.checked_sub(y))
+                .is_none_or(|(xx, yy)| collision.blocks_posture(probe, xx, yy, false))
+        };
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+        let (blocked_x, blocked_y) =
+            if curtain.lead == MirrorLead::FirstStop || actor.horizontal.position() <= center {
+                // The first stop is the boundary of this preview. Keep the
+                // controls locked until later mirror choreography is implemented.
+                curtain.lead = MirrorLead::FirstStop;
+                actor.horizontal_speed = 0.0;
+                (false, false)
+            } else {
+                if curtain.lead == MirrorLead::First {
+                    // In the first dummy update, settle the carried speed before
+                    // the walking command takes over for the next update.
+                    story::settle(&mut actor, grounded, false, REFERENCE_DT);
+                }
+                let blocked = actor.integrate_velocity(REFERENCE_DT, blocks)?;
+                if actor.horizontal.position() <= center {
+                    actor.horizontal_speed = 0.0;
+                    curtain.lead = MirrorLead::FirstStop;
+                } else {
+                    actor.horizontal_speed =
+                        (actor.horizontal_speed - 1000.0 * REFERENCE_DT).max(-64.0);
+                    curtain.lead = MirrorLead::Walking;
+                }
+                blocked
+            };
+        self.actor = actor;
+        self.previous_jump_held = input.jump_held;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
     }
 
     pub(super) fn advance_b16_floor_weight(&mut self) -> Option<()> {
@@ -1006,6 +1123,28 @@ mod tests {
         assert!(both
             .collision
             .blocks_standing(CollisionProbe::Down, 160, 117));
+        let pass = |x, vx| NormalLocomotion {
+            horizontal: PixelAxis::new(x),
+            horizontal_speed: vx,
+            vertical: NormalVertical::new(PixelAxis::new(116), 0.0),
+        };
+        both.actor = pass(224, 0.0);
+        both.observe_b16_scene_entry(pass(226, -60.0));
+        assert!(!both.mirror_b16_scene_locked());
+        both.actor = pass(221, -90.0);
+        both.observe_b16_scene_entry(pass(223, -90.0));
+        assert!(both.mirror_b16_scene_locked());
+        for _ in 0..90 {
+            both.step_b16_scene_lead(RoomInput {
+                direction: Direction::Right,
+                jump_held: true,
+            })
+            .unwrap();
+        }
+        assert_eq!(both.actor.horizontal.position(), 160);
+        assert_eq!(both.actor.horizontal_speed, 0.0);
+        assert_eq!(both.actor.vertical.axis.position(), 116);
+        assert!(both.mirror_b16_scene_locked());
         let mut reload = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
         reload.inherit_temple_gate(&both);
         assert_eq!(
