@@ -61,8 +61,8 @@ pub enum DashTick {
     Contact { horizontal: bool, vertical: bool },
 }
 
-/// Straight flight in a stationary room. A contact ends this preview dash;
-/// the original game's state-specific correction and special exits are separate.
+/// Straight flight in a stationary room. Room callers may recognize scoped
+/// contacts which preserve the remaining dash rather than ending it.
 #[derive(Clone, Copy, Debug)]
 pub struct OrdinaryDash {
     age: u8,
@@ -70,6 +70,7 @@ pub struct OrdinaryDash {
     aim: [f32; 2],
     grounded_duck: bool,
     ground_slide: bool,
+    ceiling_clipped: bool,
 }
 
 impl OrdinaryDash {
@@ -83,6 +84,7 @@ impl OrdinaryDash {
             aim: [0.0; 2],
             grounded_duck: false,
             ground_slide: false,
+            ceiling_clipped: false,
         }
     }
 
@@ -155,6 +157,25 @@ impl OrdinaryDash {
         self.age < 14
     }
 
+    /// Preserve an up-right burst after the caller confirms the measured roof tile.
+    pub(crate) fn keep_roof_contact(&mut self, phase: DashTick) -> bool {
+        if self.aim[0] <= 0.0
+            || self.aim[1] >= 0.0
+            || !matches!(
+                phase,
+                DashTick::Contact {
+                    horizontal: false,
+                    vertical: true
+                }
+            )
+            || !(self.has_remaining_ticks() || self.ceiling_clipped)
+        {
+            return false;
+        }
+        self.ceiling_clipped = true;
+        true
+    }
+
     fn advance(
         &mut self,
         actor: &mut NormalLocomotion,
@@ -188,10 +209,18 @@ impl OrdinaryDash {
                 candidate.horizontal_speed = x * speed;
                 candidate.vertical.speed = if exit && y < 0.0 {
                     y * speed * 0.75
+                } else if next.ceiling_clipped {
+                    0.0
                 } else {
                     y * speed
                 };
-                let (horizontal, vertical) = candidate.integrate_velocity(REFERENCE_DT, blocked)?;
+                // The normal dash exit restores the upward component and can
+                // clear a four-pixel corner in the direction of travel.
+                let (horizontal, vertical) = candidate.integrate_with_upward_corner(
+                    REFERENCE_DT,
+                    exit && next.ceiling_clipped,
+                    blocked,
+                )?;
                 if horizontal || vertical {
                     if end_on_contact {
                         next.age = 14;

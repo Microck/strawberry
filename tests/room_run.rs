@@ -5947,3 +5947,117 @@ fn temple_a12_uses_only_the_two_key_loop_boosters() {
         .unwrap();
     assert_eq!(other.red_booster_markers().count(), 2);
 }
+
+#[test]
+fn temple_depths_roof_keeps_the_clipped_diagonal_burst_until_normal_exit() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+
+    let mut m = map();
+    m.name = "5-MirrorTemple";
+    let level = &mut m.root.children[0].children[0];
+    level.attributes = vec![
+        ("name", Value::Text("lvl_b-01".into())),
+        ("x", Value::Int(0)),
+        ("y", Value::Int(-16)),
+        ("width", Value::Int(96)),
+        ("height", Value::Int(64)),
+    ];
+    // Synthetic ceiling ends at x48; actor feet meet it at y11.
+    level.children[0].attributes[0].1 = Value::Text(
+        [
+            "000000000000",
+            "111111000000",
+            "000000000000",
+            "000000000000",
+            "000000000000",
+            "000000000000",
+            "111111111111",
+            "111111111111",
+        ]
+        .join("\n")
+        .into(),
+    );
+
+    for (x, clears) in [(16, false), (17, false), (18, true)] {
+        let mut r = RoomRun::load(&m, "lvl_b-01", checkpoint(x, 32)).unwrap();
+        r.enable_ordinary_dash();
+        for tick in 0..=14 {
+            let (row, life) = r
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput {
+                        direction: Direction::Right,
+                        jump_held: false,
+                    },
+                    GripInput {
+                        held: false,
+                        motion: ClimbMotion::Up,
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: tick == 0,
+                            held: tick == 0,
+                        },
+                        ..DashButtons::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(life, LifecycleEvent::Active);
+            assert!(row.side_exit.is_none());
+            match tick {
+                10 => assert_eq!(r.actor.vertical.speed, -169.705_63),
+                11..=13 => {
+                    assert_eq!(r.actor.vertical.axis.position(), 11);
+                    assert_eq!(r.actor.vertical.speed, 0.0);
+                    assert_eq!(r.actor.horizontal_speed, 169.705_63);
+                    assert_eq!(row.motion.blocked_y, tick == 11);
+                }
+                14 => {
+                    assert_eq!(r.actor.horizontal_speed, 113.137_085);
+                    assert_eq!(
+                        r.actor.vertical.axis.position(),
+                        if clears { 10 } else { 11 }
+                    );
+                    assert_eq!(
+                        r.actor.vertical.speed,
+                        if clears { -84.852_81 } else { 0.0 }
+                    );
+                    assert_eq!(row.motion.blocked_y, !clears);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    m.name = "synthetic-other-map";
+    let mut unrelated = RoomRun::load(&m, "lvl_b-01", checkpoint(17, 32)).unwrap();
+    unrelated.enable_ordinary_dash();
+    for tick in 0..=12 {
+        unrelated
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction: Direction::Right,
+                    jump_held: false,
+                },
+                GripInput {
+                    held: false,
+                    motion: ClimbMotion::Up,
+                },
+                DashButtons {
+                    ordinary: DashInput {
+                        pressed: tick == 0,
+                        held: tick == 0,
+                    },
+                    ..DashButtons::default()
+                },
+            )
+            .unwrap();
+    }
+    assert!(unrelated.actor.vertical.speed > 0.0);
+    assert!(unrelated.actor.horizontal_speed < 169.705_63);
+}
