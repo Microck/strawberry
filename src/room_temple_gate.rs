@@ -26,12 +26,19 @@ struct CrackRebound {
     age: u8,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeekerDash {
+    Unused,
+    Free,
+    Contact,
+}
+
 pub(super) struct TempleVoid {
     age: u16,
     x: PixelAxis,
     y: PixelAxis,
     speed: [f32; 2],
-    first_dash_used: bool,
+    dash: SeekerDash,
     cracks: Vec<SolidRect>,
     rebound: Option<CrackRebound>,
 }
@@ -82,7 +89,7 @@ impl TempleVoid {
             x: PixelAxis::new(x),
             y: PixelAxis::new(y),
             speed: [0.0; 2],
-            first_dash_used: false,
+            dash: SeekerDash::Unused,
             cracks,
             rebound: None,
         })
@@ -140,6 +147,14 @@ impl TempleVoid {
         }
         let [steer_x, steer_y] = direction;
         let speed_x = self.speed[0];
+        // Check the speed from the previous update, before this tick's
+        // decay. The original accepts a free repeat at +19, not +18.
+        // A powered contact is separate; its recharge is not modeled yet.
+        let can_dash = match self.dash {
+            SeekerDash::Unused => true,
+            SeekerDash::Free => speed_x.abs() <= 160.0,
+            SeekerDash::Contact => false,
+        };
         let rebounding = self.rebound.is_some();
         if let Some(rebound) = &mut self.rebound {
             let age = rebound.age;
@@ -155,13 +170,13 @@ impl TempleVoid {
             if rebound.age == CRACK_PAUSE_TICKS + CRACK_REBOUND_TICKS {
                 self.rebound = None;
             }
-        } else if dash_pressed && !self.first_dash_used && steer_x != 0.0 && steer_y == 0.0 {
-            self.first_dash_used = true;
+        } else if dash_pressed && can_dash && steer_x != 0.0 && steer_y == 0.0 {
+            self.dash = SeekerDash::Free;
             self.speed = [steer_x * 400.0, 0.0];
         } else if speed_x.abs() > 160.0 {
             self.speed[0] -= speed_x.signum() * (800.0 * REFERENCE_DT);
         } else if speed_x.abs() > 120.0 {
-            // The first dash has a short overspeed transition. Held input
+            // A dash has a short overspeed transition. Held input
             // still adds steering; neutral input adds the ordinary braking.
             self.speed[0] += steer_x * (600.0 * REFERENCE_DT);
             self.speed[0] -= speed_x.signum() * (700.0 * REFERENCE_DT);
@@ -204,8 +219,11 @@ impl TempleVoid {
                 hit_crack = crack_at(hull, &self.cracks);
                 hit_crack.is_some()
             })?;
-        let break_crack = !rebounding && self.first_dash_used && self.speed[0].abs() > 160.0;
-        if let Some(index) = hit_crack.filter(|_| break_crack) {
+        let powered = !rebounding && self.dash == SeekerDash::Free && self.speed[0].abs() > 160.0;
+        if dx.blocked && powered {
+            self.dash = SeekerDash::Contact;
+        }
+        if let Some(index) = hit_crack.filter(|_| powered) {
             self.cracks.remove(index);
             self.rebound = Some(CrackRebound {
                 direction: -self.speed[0].signum(),
@@ -1723,10 +1741,10 @@ mod tests {
             row(&mut dash, Direction::Right, pressed);
         }
         let seeker = dash.temple_void.as_ref().unwrap();
-        assert!(!seeker.first_dash_used && !seeker.active());
+        assert!(seeker.dash == SeekerDash::Unused && !seeker.active());
         row(&mut dash, Direction::Right, pressed);
         let seeker = dash.temple_void.as_ref().unwrap();
-        assert!(seeker.first_dash_used && seeker.active());
+        assert!(seeker.dash == SeekerDash::Free && seeker.active());
         assert_eq!(seeker.speed, [400.0, 0.0]);
         assert_eq!(seeker.x.position(), 107);
         for _ in 0..20 {
@@ -1742,6 +1760,35 @@ mod tests {
         assert_eq!(seeker.x.position(), 215);
         assert_eq!(dash.actor, parked);
 
+        for (delay, accepted) in [(2, false), (18, false), (19, true), (45, true)] {
+            let mut repeat = both.mirror_b16_void_room(&map).unwrap().unwrap();
+            for _ in 0..509 {
+                row(&mut repeat, Direction::Neutral, DashButtons::default());
+            }
+            row(&mut repeat, Direction::Right, pressed);
+            for _ in 1..delay {
+                let heading = if delay == 45 {
+                    Direction::Neutral
+                } else {
+                    Direction::Right
+                };
+                row(&mut repeat, heading, DashButtons::default());
+            }
+            row(&mut repeat, Direction::Left, pressed);
+            let seeker = repeat.temple_void.as_ref().unwrap();
+            let expected = if accepted {
+                -400.0
+            } else {
+                400.0 - 800.0 * REFERENCE_DT * delay as f32
+            };
+            assert!((seeker.speed[0] - expected).abs() < 0.002, "{delay}");
+            if !accepted {
+                row(&mut repeat, Direction::Left, DashButtons::default());
+                assert!(repeat.temple_void.as_ref().unwrap().speed[0] > 0.0);
+            }
+            assert_eq!(repeat.actor, parked);
+        }
+
         let mut contact = both.mirror_b16_void_room(&map).unwrap().unwrap();
         for _ in 0..550 {
             row(&mut contact, Direction::Left, DashButtons::default());
@@ -1754,6 +1801,7 @@ mod tests {
         let seeker = contact.temple_void.as_ref().unwrap();
         assert_eq!(seeker.x, PixelAxis::new(90));
         assert!(seeker.cracks.is_empty());
+        assert!(seeker.dash == SeekerDash::Contact);
         for _ in 0..9 {
             row(&mut contact, Direction::Left, DashButtons::default());
             assert_eq!(contact.temple_void.as_ref().unwrap().x, PixelAxis::new(90));
