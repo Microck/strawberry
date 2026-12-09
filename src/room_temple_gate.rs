@@ -245,12 +245,51 @@ impl TempleFloorButton {
 const B16_CURTAIN_SLOT: usize = 2;
 const B16_CURTAIN_DELAY: u8 = 54;
 
+const MIRROR_WALK_SPEED: f32 = 64.0;
+const MIRROR_WALK_ACCELERATION: f32 = 1000.0;
+const MIRROR_SIDE_OFFSET: i32 = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MirrorTurn {
+    West,
+    East,
+    Center,
+}
+
+impl MirrorTurn {
+    fn offset(self) -> i32 {
+        match self {
+            Self::West => -MIRROR_SIDE_OFFSET,
+            Self::East => MIRROR_SIDE_OFFSET,
+            Self::Center => 0,
+        }
+    }
+
+    fn direction(self) -> i8 {
+        if self == Self::East {
+            1
+        } else {
+            -1
+        }
+    }
+
+    fn after(self) -> MirrorLead {
+        match self {
+            Self::West => MirrorLead::Pause(Self::East, 33),
+            Self::East => MirrorLead::Pause(Self::Center, 34),
+            Self::Center => MirrorLead::GroundedStop,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MirrorLead {
     Waiting,
     First,
     Walking,
-    FirstStop,
+    Pause(MirrorTurn, u8),
+    Turning(MirrorTurn),
+    GroundedStop,
 }
 
 /// The B-16 mirror curtain is dormant until both local floor buttons
@@ -259,6 +298,7 @@ pub(super) struct TempleMirrorCurtain {
     rect: SolidRect,
     paired_ticks: u8,
     lead: MirrorLead,
+    turn_anchor: Option<PixelAxis>,
 }
 
 impl TempleMirrorCurtain {
@@ -284,6 +324,7 @@ impl TempleMirrorCurtain {
             },
             paired_ticks: 0,
             lead: MirrorLead::Waiting,
+            turn_anchor: None,
         })
     }
 }
@@ -458,30 +499,66 @@ impl RoomRun {
         let grounded = actor
             .vertical
             .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
-        let (blocked_x, blocked_y) =
-            if curtain.lead == MirrorLead::FirstStop || actor.horizontal.position() <= center {
-                // The first stop is the boundary of this preview. Keep the
-                // controls locked until later mirror choreography is implemented.
-                curtain.lead = MirrorLead::FirstStop;
-                actor.horizontal_speed = 0.0;
-                (false, false)
-            } else {
+        let speed_step = MIRROR_WALK_ACCELERATION * REFERENCE_DT;
+        let (blocked_x, blocked_y) = match curtain.lead {
+            MirrorLead::Waiting => return None,
+            MirrorLead::First | MirrorLead::Walking => {
                 if curtain.lead == MirrorLead::First {
-                    // In the first dummy update, settle the carried speed before
-                    // the walking command takes over for the next update.
+                    // In the first dummy update, settle the carried speed
+                    // before the walking command takes over for the next update.
                     story::settle(&mut actor, grounded, false, REFERENCE_DT);
                 }
                 let blocked = actor.integrate_velocity(REFERENCE_DT, blocks)?;
                 if actor.horizontal.position() <= center {
                     actor.horizontal_speed = 0.0;
-                    curtain.lead = MirrorLead::FirstStop;
+                    curtain.turn_anchor = Some(actor.horizontal);
+                    curtain.lead = MirrorLead::Pause(MirrorTurn::West, 18);
                 } else {
                     actor.horizontal_speed =
-                        (actor.horizontal_speed - 1000.0 * REFERENCE_DT).max(-64.0);
+                        (actor.horizontal_speed - speed_step).max(-MIRROR_WALK_SPEED);
                     curtain.lead = MirrorLead::Walking;
                 }
                 blocked
-            };
+            }
+            MirrorLead::Pause(turn, remaining) => {
+                if remaining > 1 {
+                    curtain.lead = MirrorLead::Pause(turn, remaining - 1);
+                } else {
+                    // The cue chooses the next velocity after a stopped
+                    // update; the first displacement is on the next tick.
+                    let direction = turn.direction();
+                    self.grip.facing = i32::from(direction);
+                    actor.horizontal_speed = f32::from(direction) * speed_step;
+                    curtain.lead = MirrorLead::Turning(turn);
+                }
+                (false, false)
+            }
+            MirrorLead::Turning(turn) => {
+                let anchor = curtain.turn_anchor?;
+                let target = anchor.position().checked_add(turn.offset())?;
+                let direction = f32::from(turn.direction());
+                let blocked = actor.integrate_velocity(REFERENCE_DT, blocks)?;
+                let distance = (f64::from(target) + f64::from(anchor.remainder())
+                    - f64::from(actor.horizontal.position())
+                    - f64::from(actor.horizontal.remainder()))
+                    * f64::from(direction);
+                // The measured short walks stop within one pixel of their
+                // authored stand positions, preserving the actor's carry.
+                if distance <= 1.0 {
+                    actor.horizontal_speed = 0.0;
+                    curtain.lead = turn.after();
+                } else {
+                    actor.horizontal_speed = direction
+                        * (actor.horizontal_speed.abs() + speed_step).min(MIRROR_WALK_SPEED);
+                }
+                blocked
+            }
+            MirrorLead::GroundedStop => {
+                // Later translation, presentation and room handoff do not
+                // run in this grounded preview.
+                (false, false)
+            }
+        };
         self.actor = actor;
         self.previous_jump_held = input.jump_held;
         Some(RoomTick {
@@ -1134,14 +1211,30 @@ mod tests {
         both.actor = pass(221, -90.0);
         both.observe_b16_scene_entry(pass(223, -90.0));
         assert!(both.mirror_b16_scene_locked());
-        for _ in 0..90 {
+        let mut stops = Vec::new();
+        let mut previous = None;
+        for _ in 0..270 {
             both.step_b16_scene_lead(RoomInput {
                 direction: Direction::Right,
                 jump_held: true,
             })
             .unwrap();
+            let phase = both.temple_b16_curtain.as_ref().unwrap().lead;
+            if matches!(phase, MirrorLead::Pause(..) | MirrorLead::GroundedStop)
+                && !matches!(
+                    previous,
+                    Some(MirrorLead::Pause(..) | MirrorLead::GroundedStop)
+                )
+            {
+                stops.push(both.actor.horizontal.position());
+                assert_eq!(both.actor.horizontal_speed, 0.0);
+            }
+            previous = Some(phase);
         }
-        assert_eq!(both.actor.horizontal.position(), 160);
+        assert_eq!(stops.len(), 4);
+        for (observed, expected) in stops.into_iter().zip([160, 144, 176, 160]) {
+            assert!(observed.abs_diff(expected) <= 1);
+        }
         assert_eq!(both.actor.horizontal_speed, 0.0);
         assert_eq!(both.actor.vertical.axis.position(), 116);
         assert!(both.mirror_b16_scene_locked());
