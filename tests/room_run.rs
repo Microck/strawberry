@@ -5066,7 +5066,7 @@ fn mirror_temple_return_gate_closes_only_when_cleared() {
         movement::Direction,
         room_run::{DashButtons, GripInput, SideExit},
     };
-    for (name, height) in [("lvl_a-01", 40), ("lvl_b-00", 32)] {
+    for (name, height) in [("lvl_a-01", 40), ("lvl_b-00", 32), ("lvl_b-01", 32)] {
         let mut m = mirror_booster_and_gate_map();
         m.root.children[0].children[1].attributes[0].1 = Value::Text(name.into());
         m.root.children[0].children[1].children[1]
