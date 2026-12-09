@@ -120,3 +120,104 @@ fn stops_at_the_wall_and_a_failed_step_can_be_retried() {
     assert_eq!(at_wall.horizontal_speed, 0.0);
     assert_eq!(dash.step(&mut at_wall, UP, clear), None);
 }
+
+#[test]
+fn temple_b09_admits_only_the_measured_upper_red_booster() {
+    use strawberry_parity::{
+        map::{Map, Node, Value},
+        room_run::{DashButtons, GripInput, LifecycleEvent, RoomInput, RoomRun},
+    };
+    let room = Node {
+        name: "level",
+        attributes: vec![
+            ("name", Value::Text("lvl_b-09".into())),
+            ("x", Value::Int(4160)),
+            ("y", Value::Int(-824)),
+            ("width", Value::Int(320)),
+            ("height", Value::Int(184)),
+        ],
+        children: vec![
+            Node {
+                name: "solids",
+                attributes: vec![(
+                    "innerText",
+                    Value::Text(
+                        format!(
+                            "\n\n\n\n1111{}{}{}",
+                            "0".repeat(36),
+                            "\n".repeat(18),
+                            "1".repeat(40)
+                        )
+                        .into(),
+                    ),
+                )],
+                children: vec![],
+            },
+            Node {
+                name: "entities",
+                attributes: vec![],
+                children: [(48, 40), (288, 128)]
+                    .into_iter()
+                    .map(|(x, y)| Node {
+                        name: "booster",
+                        attributes: vec![
+                            ("x", Value::Int(x)),
+                            ("y", Value::Int(y)),
+                            ("red", Value::Bool(true)),
+                        ],
+                        children: vec![],
+                    })
+                    .collect(),
+            },
+        ],
+    };
+    let map = Map {
+        name: "5-MirrorTemple",
+        root: Node {
+            name: "Map",
+            attributes: vec![],
+            children: vec![Node {
+                name: "levels",
+                attributes: vec![],
+                children: vec![room],
+            }],
+        },
+    };
+    let mark = [4200, -792, 4216, -776];
+    for (lead, expected) in [(15, false), (18, false), (40, true)] {
+        let mut start = actor(4168);
+        start.vertical = NormalVertical::new(PixelAxis::new(-792), 0.0);
+        let mut run = RoomRun::load(&map, "lvl_b-09", start).unwrap();
+        run.enable_ordinary_dash();
+        assert!(run.red_booster_markers().eq([mark]));
+        let mut caught = false;
+        let mut launched = false;
+        for update in 0..64 {
+            let (_, life) = run
+                .step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction: if update < lead || expected {
+                            Direction::Right
+                        } else {
+                            Direction::Neutral
+                        },
+                        jump_held: false,
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            assert_eq!(life, LifecycleEvent::Active);
+            caught |= run.red_booster_markers().next().is_none();
+            launched |= caught
+                && run.actor.horizontal_speed == 240.0
+                && run.actor.vertical.axis.position() == -777;
+        }
+        assert_eq!(
+            (caught, launched),
+            (expected, expected),
+            "right lead {lead}"
+        );
+    }
+}
