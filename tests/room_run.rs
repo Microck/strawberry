@@ -6915,6 +6915,21 @@ fn temple_b04_loads_only_the_measured_lower_crystal_pair() {
 
 #[test]
 fn temple_b06_selects_the_measured_west_booster() {
+    check_temple_west_booster("lvl_b-06", 4160, (304, 88), -313, &[-24]);
+}
+
+#[test]
+fn temple_b19_selects_the_measured_first_red_booster() {
+    check_temple_west_booster("lvl_b-19", 5248, (136, 96), -306, &[-20, 20]);
+}
+
+fn check_temple_west_booster(
+    room_name: &str,
+    room_x: i32,
+    anchor: (i32, i32),
+    start_y: i32,
+    misses: &[i32],
+) {
     use strawberry_parity::{
         movement::Direction,
         room_run::{DashButtons, GripInput, LifecycleEvent},
@@ -6923,8 +6938,8 @@ fn temple_b06_selects_the_measured_west_booster() {
     m.root.children[0].children.truncate(1);
     let room = &mut m.root.children[0].children[0];
     room.attributes = vec![
-        ("name", Value::Text("lvl_b-06".into())),
-        ("x", Value::Int(4160)),
+        ("name", Value::Text(room_name.into())),
+        ("x", Value::Int(room_x)),
         ("y", Value::Int(-376)),
         ("width", Value::Int(320)),
         ("height", Value::Int(184)),
@@ -6940,7 +6955,7 @@ fn temple_b06_selects_the_measured_west_booster() {
         )
         .into(),
     );
-    room.children[1].children = [(304, 88), (304, 124)]
+    room.children[1].children = [anchor, (anchor.0, anchor.1 + 36)]
         .into_iter()
         .map(|(x, y)| Node {
             name: "booster",
@@ -6952,10 +6967,16 @@ fn temple_b06_selects_the_measured_west_booster() {
             children: vec![],
         })
         .collect();
-    for (x, expected) in [(4464, true), (4440, false)] {
-        let mut r = RoomRun::load(&m, "lvl_b-06", checkpoint(x, -313)).unwrap();
+    let (x, y) = (room_x + anchor.0, -376 + anchor.1);
+    let (mx, my) = (i64::from(x), i64::from(y));
+    for (x, expected) in
+        std::iter::once((x, true)).chain(misses.iter().map(|offset| (x + offset, false)))
+    {
+        let mut r = RoomRun::load(&m, room_name, checkpoint(x, start_y)).unwrap();
         r.enable_ordinary_dash();
-        assert!(r.red_booster_markers().eq([[4456, -296, 4472, -280]]));
+        assert!(r
+            .red_booster_markers()
+            .eq([[mx - 8, my - 8, mx + 8, my + 8]]));
         let caught = (0..32).any(|_| {
             let (_, phase) = r
                 .step_with_dash_buttons_lifecycle(
