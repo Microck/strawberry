@@ -483,7 +483,7 @@ pub struct RoomRun {
     temple_depths_b01: bool,
     temple_depths_b07: bool,
     temple_depths_b09: bool,
-    temple_b19_rims: [Option<(i32, i32, f32)>; 4],
+    temple_b19_rims: [Option<(i32, i32, f32)>; 5],
     temple_b19_hanger: Option<(i32, i32)>,
     pub bounds: Bounds,
     pub collision: RoomCollision,
@@ -724,6 +724,7 @@ impl RoomRun {
                 ("spinner", 744, 92, 732, 0.25),
                 ("spikesUp", 912, 114, 908, 0.103_1),
                 ("spikesUp", 1144, 143, 1140, 0.25),
+                ("spikesUp", 1304, 163, 1300, 0.25),
             ]
             .map(|(kind, entity_x, tile_x, face_x, remainder)| {
                 room.children
@@ -746,7 +747,7 @@ impl RoomRun {
                     })
             })
         } else {
-            [None; 4]
+            [None; 5]
         };
         // The observed hanger ends at row 16, unlike neighboring walls.
         let temple_b19_hanger = (map.name == "5-MirrorTemple"

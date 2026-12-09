@@ -661,12 +661,15 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
         ("5-MirrorTemple", "spikesUp", 920, 114, false, 0.103_1),
         ("5-MirrorTemple", "spikesUp", 1144, 143, true, 0.25),
         ("5-MirrorTemple", "spikesUp", 1152, 143, false, 0.25),
+        ("5-MirrorTemple", "spikesUp", 1304, 163, true, 0.25),
+        ("5-MirrorTemple", "spikesUp", 1312, 163, false, 0.25),
     ] {
         let start_x = 5248 + tile as i32 * 8 - 4;
-        let width = tile + 11;
+        let width = tile + 13;
         let booster_x = match tile {
             114 => Some(936),
             143 => Some(1208),
+            163 => Some(1368),
             _ => None,
         };
         let map = Map {
