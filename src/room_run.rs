@@ -483,7 +483,7 @@ pub struct RoomRun {
     temple_depths_b01: bool,
     temple_depths_b07: bool,
     temple_depths_b09: bool,
-    temple_b19_first_rim: Option<(i32, i32)>,
+    temple_b19_rims: [Option<(i32, i32)>; 2],
     pub bounds: Bounds,
     pub collision: RoomCollision,
     pub actor: NormalLocomotion,
@@ -717,21 +717,30 @@ impl RoomRun {
             return Err(TerrainError("checkpoint is outside room"));
         }
         let mut collision = RoomCollision::from_room(room)?;
-        let temple_b19_first_rim = if (map.name, name) == ("5-MirrorTemple", "lvl_b-19") {
-            room.children
-                .iter()
-                .filter(|node| node.name == "entities")
-                .flat_map(|group| &group.children)
-                .find(|node| {
-                    node.name == "spikesUp"
-                        && coord(node, "x") == Some(360)
-                        && coord(node, "y") == Some(80)
-                        && coord(node, "width") == Some(8)
-                        && collision.terrain.tile_is_solid(45, 10)
-                })
-                .and_then(|_| Some((bounds.left.checked_add(356)?, bounds.top.checked_add(87)?)))
+        let temple_b19_rims = if (map.name, name) == ("5-MirrorTemple", "lvl_b-19") {
+            [("spikesUp", 360, 45, 356), ("spinner", 744, 92, 732)].map(
+                |(kind, entity_x, tile_x, face_x)| {
+                    room.children
+                        .iter()
+                        .filter(|node| node.name == "entities")
+                        .flat_map(|group| &group.children)
+                        .find(|node| {
+                            node.name == kind
+                                && coord(node, "x") == Some(entity_x)
+                                && coord(node, "y") == Some(80)
+                                && (kind != "spikesUp" || coord(node, "width") == Some(8))
+                                && collision.terrain.tile_is_solid(tile_x, 10)
+                        })
+                        .and_then(|_| {
+                            Some((
+                                bounds.left.checked_add(face_x)?,
+                                bounds.top.checked_add(87)?,
+                            ))
+                        })
+                },
+            )
         } else {
-            None
+            [None; 2]
         };
         let temple_gate = match (map.name, name) {
             ("5-MirrorTemple", "lvl_a-00") => room_temple_gate::TemplePassage::load(room)?,
@@ -818,7 +827,7 @@ impl RoomRun {
             temple_depths_b01: map.name == "5-MirrorTemple" && name == "lvl_b-01",
             temple_depths_b07: map.name == "5-MirrorTemple" && name == "lvl_b-07",
             temple_depths_b09: map.name == "5-MirrorTemple" && name == "lvl_b-09",
-            temple_b19_first_rim,
+            temple_b19_rims,
             bounds,
             collision,
             actor,
@@ -5262,14 +5271,18 @@ impl RoomRun {
             let wall_x = x.checked_add(side)?;
             let has_wall = solid(wall_x, y);
             let one_up = y.checked_sub(1)?;
-            // At the measured first spike-topped rim, uphill grip stops
-            // just short of the hop; a deliberate neutral climb jump can
-            // still leave the wall. This cap is not a solid or hazard.
+            // On these two measured right-hand rims, holding Up stops a
+            // grip short of hopping, but a deliberate jump can leave it.
+            // Neither grip boundary is a solid or a damage collider.
             const RIM_REMAINDER: f32 = 0.25;
-            let climb_cap = self.temple_b19_first_rim.and_then(|(face, cap)| {
-                (side == 1 && x == face && has_wall && grip_input.motion == ClimbMotion::Up)
-                    .then_some(cap)
-            });
+            let climb_cap = if side == 1 && has_wall && grip_input.motion == ClimbMotion::Up {
+                self.temple_b19_rims
+                    .into_iter()
+                    .flatten()
+                    .find_map(|(face, cap)| (x == face).then_some(cap))
+            } else {
+                None
+            };
             let at_rim = |axis: PixelAxis, cap| {
                 axis.position() < cap || axis.position() == cap && axis.remainder() <= RIM_REMAINDER
             };

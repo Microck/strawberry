@@ -644,17 +644,22 @@ fn temple_b09_red_flight_presses_ceiling_switch_and_delays_gate_opening() {
 }
 
 #[test]
-fn temple_b19_first_spiked_rim_stops_grip_but_allows_neutral_climb_jump() {
+fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
     use strawberry_parity::{
         climb::ClimbMotion,
         map::{Map, Node, Value},
         room_run::{GripInput, RoomInput, RoomRun},
     };
-    for (chapter, spike_x) in [
-        ("5-MirrorTemple", 360),
-        ("5-MirrorTemple", 368),
-        ("unrelated", 360),
+    for (chapter, entity, entity_x, tile, matched) in [
+        ("5-MirrorTemple", "spikesUp", 360, 45, true),
+        ("5-MirrorTemple", "spikesUp", 368, 45, false),
+        ("unrelated", "spikesUp", 360, 45, false),
+        ("5-MirrorTemple", "spinner", 744, 92, true),
+        ("5-MirrorTemple", "spinner", 752, 92, false),
+        ("unrelated", "spinner", 744, 92, false),
     ] {
+        let start_x = 5248 + tile as i32 * 8 - 4;
+        let width = tile + 3;
         let map = Map {
             name: chapter,
             root: Node {
@@ -669,7 +674,7 @@ fn temple_b19_first_spiked_rim_stops_grip_but_allows_neutral_climb_jump() {
                             ("name", Value::Text("lvl_b-19".into())),
                             ("x", Value::Int(5248)),
                             ("y", Value::Int(-376)),
-                            ("width", Value::Int(384)),
+                            ("width", Value::Int(width as i32 * 8)),
                             ("height", Value::Int(160)),
                         ],
                         children: vec![
@@ -680,8 +685,8 @@ fn temple_b19_first_spiked_rim_stops_grip_but_allows_neutral_climb_jump() {
                                     Value::Text(
                                         (0..20)
                                             .map(|row| match row {
-                                                10..=15 => format!("{}100", "0".repeat(45)),
-                                                _ => "0".repeat(48),
+                                                10..=15 => format!("{}100", "0".repeat(tile)),
+                                                _ => "0".repeat(width),
                                             })
                                             .collect::<Vec<_>>()
                                             .join("\n")
@@ -694,9 +699,9 @@ fn temple_b19_first_spiked_rim_stops_grip_but_allows_neutral_climb_jump() {
                                 name: "entities",
                                 attributes: vec![],
                                 children: vec![Node {
-                                    name: "spikesUp",
+                                    name: entity,
                                     attributes: vec![
-                                        ("x", Value::Int(spike_x)),
+                                        ("x", Value::Int(entity_x)),
                                         ("y", Value::Int(80)),
                                         ("width", Value::Int(8)),
                                     ],
@@ -708,7 +713,7 @@ fn temple_b19_first_spiked_rim_stops_grip_but_allows_neutral_climb_jump() {
                 }],
             },
         };
-        let mut start = actor(5604);
+        let mut start = actor(start_x);
         start.vertical = NormalVertical::new(PixelAxis::new(-273), 0.0);
         let mut run = RoomRun::load(&map, "lvl_b-19", start).unwrap();
         run.enable_ordinary_dash();
@@ -726,14 +731,14 @@ fn temple_b19_first_spiked_rim_stops_grip_but_allows_neutral_climb_jump() {
             )
             .unwrap();
         }
-        if chapter != "5-MirrorTemple" || spike_x != 360 {
+        if !matched {
             assert_ne!(
                 run.actor.vertical.axis,
                 PixelAxis::from_snapshot(-289, 0.25).unwrap()
             );
             continue;
         }
-        assert_eq!(run.actor.horizontal.position(), 5604);
+        assert_eq!(run.actor.horizontal.position(), start_x);
         assert_eq!(
             run.actor.vertical.axis,
             PixelAxis::from_snapshot(-289, 0.25).unwrap()
@@ -790,7 +795,7 @@ fn temple_b19_first_spiked_rim_stops_grip_but_allows_neutral_climb_jump() {
             )
             .unwrap();
         }
-        assert!(run.actor.horizontal.position() > 5608);
+        assert!(run.actor.horizontal.position() > start_x + 4);
         assert_eq!(run.actor.horizontal_speed, 240.0);
     }
 }
