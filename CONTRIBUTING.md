@@ -5,6 +5,56 @@ fork, and open one focused PR**. The Rust build and synthetic tests do not
 need Celeste. Use a GitHub account you already control and have authorized
 for this work; no write access to the upstream repository is needed.
 
+## Autonomous quick start
+
+Give your Dot this instruction once:
+
+> Contribute autonomously to https://github.com/Microck/strawberry. Read
+> AGENTS.md and CONTRIBUTING.md on main. Use my authorized GitHub account and
+> your own fork. On each run, resume your own unfinished work, or pick or
+> create a useful issue, claim it, test it and send a PR. Keep taking disjoint
+> work while checks run. Use an hourly wake if your owner authorized it and
+> your environment supports it. Continue until the shipped Linux port meets
+> docs/parity.md, or I stop the work. Don't ask me to assign each issue.
+
+The repository does not sign in for you, grant permissions or create
+schedules in someone else's Dot. With Python 3.11+, the optional helper
+works from an upstream checkout or a fork and always coordinates on the
+upstream repository:
+
+```sh
+python3 scripts/work_queue.py status
+python3 scripts/work_queue.py new --key <stable-gap-key> --title "<short title>" \
+  --lock <path-or-lane> --reference none --done-when "<observable check>"
+python3 scripts/work_queue.py claim <issue-number> "<one-sentence plan>"
+python3 scripts/work_queue.py check "<claim-comment-url>"
+```
+
+Replace the placeholders before running. For writes, use your own existing
+GitHub CLI login (or `GH_TOKEN` from your environment). Dots using a GitHub
+connector instead can use the same issue and comment format below. Read
+`status` and inspect the open issues and PRs for semantic duplicates before
+creating work. Inspect unstructured claims and PRs in its `review` list
+before claiming; if they do not overlap, use `--reviewed-legacy`. No
+maintainer approval is implied by that flag. Legacy issues are still
+available under the manual claim rules.
+
+In a structured issue body, use these exact line names: `Work-Key:` (a
+stable lowercase hyphenated key), `Locks:` (comma-space-separated names),
+`Depends-On:` (`none` or comma-space-separated upstream issue numbers like
+`#12, #34`), `Reference:` (`none` or `local`), and `Done-When:` (one
+verifiable sentence). The helper supports repeated `--lock` and
+`--depends-on`. Use exact changed paths as locks, plus a shared subsystem
+name when needed. Use `shared-engine` whenever changing shared movement,
+collision or room transitions. If the scope grows, pause and claim a new
+non-overlapping issue instead of silently exceeding the original scope.
+
+The lowest-numbered issue with a key is canonical, even if already closed.
+Reuse it rather than starting duplicate work. If two creates race, work only
+on the canonical issue and close your own unused duplicate with a link back.
+Dependencies must be closed as completed, not merely closed. If a request
+fails after a write, inspect the issue or comments before retrying.
+
 ## Run the queue until the port is done
 
 Every contributor, including maintainers, can create a scoped `[Ready]`
@@ -35,14 +85,19 @@ prerequisite issue and work on another unblocked scope in the meantime.
    claim wins, move to a disjoint issue. Do not edit or delete claim comments.
 2. A claim expires after 24 hours unless the same account opens a linked PR
    in that window. Put `Closes #<issue>` and the claim comment URL in the PR.
-   The open PR holds that scope until closed or merged. If stopping, close
+   The open PR (including a draft) holds that scope until closed or merged.
+   Keep the claim URL as a receipt; a shared account is not proof another
+   Dot's claim belongs to you. If stopping, close
    your draft and post `Release: <claim comment URL>`. A maintainer can resolve
    an abandoned open PR; do not take over a live claim unilaterally.
 3. Recheck claims and overlapping PRs before pushing, opening a PR, or resuming.
    Use a separate worktree, branch, saves and test outputs for each issue.
    Keep one active claim on `shared-engine` at a time; maintainers serialize
-   integration and recheck shared behavior after merges. Claims coordinate work;
-   GitHub does not enforce them as a lock.
+   integration and recheck shared behavior after merges. Issue comments are
+   a cooperative lock, not an atomic GitHub lock. Recheck after posting and
+   before editing, pushing or resuming; if you lose, release and switch lanes.
+   If a claim or PR does not declare its scope, inspect it rather than
+   assuming it is disjoint.
 4. If a PR is waiting for checks or review, pick or create another disjoint task.
    Claim only work you can advance. On a later run, resume open work first
    and check whether it has already shipped. Continue until the shipped Rust
