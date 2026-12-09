@@ -5,9 +5,9 @@ Engineering repository for a native Rust reimplementation of **Celeste
 then a complete base-game campaign. No part of the commercial game is included.
 With five earlier preview clears, the Linux blank-save replay opens the
 lower `b-09` gate, returns to `b-04` for the Depths key, and spends it at the
-`b-06` lock before riding the first two `b-19` red boosters to the far wall.
-The standalone chapter replay follows the same route. Mirror Temple has not
-been cleared.
+`b-06` lock before riding all five red boosters in `b-19` and reaching
+`b-14`. The standalone chapter replay follows the same route. Mirror Temple
+has not been cleared.
 Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks
