@@ -407,6 +407,9 @@ impl RoomRun {
                 }
                 if vertical && dash.resolved_aim()[1] > 0.0 {
                     self.press_temple_floor_switch(actor);
+                    if dash.aims_straight_down() {
+                        self.press_b16_west_switch(&mut actor, crouched);
+                    }
                     let x = actor.horizontal.position().checked_sub(bounds.left)?;
                     let y = actor.vertical.axis.position().checked_sub(bounds.top)?;
                     if self.bash_clutter_button(x, y) {
