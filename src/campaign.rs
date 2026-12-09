@@ -4,6 +4,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
+    os::{fd::AsRawFd, raw::c_int},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -35,6 +36,26 @@ fn validate_path(path: &Path) -> io::Result<()> {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
+    }
+}
+
+// The campaign preview is Linux-only. Lock the already opened parent
+// directory rather than leaving a sidecar lock file next to the save.
+fn lock_save_dir(path: &Path) -> io::Result<File> {
+    extern "C" {
+        fn flock(fd: c_int, operation: c_int) -> c_int;
+    }
+    const LOCK_EX: c_int = 2;
+    let dir = File::open(path)?;
+    loop {
+        // dir owns this descriptor until the transaction returns.
+        if unsafe { flock(dir.as_raw_fd(), LOCK_EX) } == 0 {
+            return Ok(dir);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
 }
 
@@ -98,14 +119,17 @@ impl CampaignProgress {
     }
 
     pub(crate) fn save(self, path: &Path) -> io::Result<()> {
-        // Preserve a newer checkpoint when a stale preview window is closed.
-        if Self::load(path)?.completed > self.completed {
-            return Ok(());
-        }
+        validate_path(path)?;
         let dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        let locked_dir = lock_save_dir(dir)?;
+        // Read under the same lock as replacement: two preview windows must not
+        // both approve their writes against the same earlier checkpoint.
+        if Self::load(path)?.completed > self.completed {
+            return Ok(());
+        }
         let dest = path.file_name().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -129,7 +153,7 @@ impl CampaignProgress {
             f.sync_all()?;
             drop(f);
             fs::rename(&temp, path)?;
-            File::open(dir)?.sync_all()
+            locked_dir.sync_all()
         })();
         if update.is_err() {
             let _ = fs::remove_file(temp);
@@ -268,6 +292,53 @@ mod tests {
                 io::ErrorKind::InvalidData
             );
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_waiting_writer_reads_the_newer_checkpoint_under_the_save_lock() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let dir = std::env::temp_dir().join(format!(
+            "strawberry-save-lock-test-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("progress.strawberry");
+        let old = CampaignProgress { completed: 2 };
+        let latest = CampaignProgress { completed: 5 };
+        old.save(&file).unwrap();
+
+        let lock = lock_save_dir(&dir).unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let stale_path = file.clone();
+        let waiting = thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            finished_tx.send(old.save(&stale_path)).unwrap();
+        });
+        ready_rx.recv().unwrap();
+        let before = finished_rx.recv_timeout(Duration::from_millis(40));
+        fs::write(&file, format!("{MAGIC}\ncomplete={}\n", latest.completed)).unwrap();
+        drop(lock);
+        let blocked = match before {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                finished_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap();
+                true
+            }
+            Ok(result) => {
+                result.unwrap();
+                false
+            }
+            Err(other) => panic!("save writer failed before releasing the lock: {other}"),
+        };
+        waiting.join().unwrap();
+        assert!(blocked);
+        assert_eq!(CampaignProgress::load(&file).unwrap(), latest);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 }
