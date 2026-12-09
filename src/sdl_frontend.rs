@@ -616,7 +616,15 @@ impl<'a> StageFrames<'a> {
         let resort_locks = if resort || temple {
             let fit = |s: Sprite| s.untrimmed_size.iter().all(|&d| (1..=128).contains(&d));
             Some([
-                assets.upload(renderer, "objects/door/lockdoor00", fit)?,
+                assets.upload(
+                    renderer,
+                    if temple {
+                        "objects/door/lockdoorTempleA00"
+                    } else {
+                        "objects/door/lockdoor00"
+                    },
+                    fit,
+                )?,
                 assets.upload(renderer, "collectables/key/idle00", fit)?,
             ])
         } else {
