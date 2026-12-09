@@ -150,6 +150,9 @@ pub(super) fn temple_tracks(room: &str) -> (Option<Track>, Option<Track>) {
             | "lvl_a-04"
             | "lvl_a-05"
             | "lvl_a-08"
+            | "lvl_a-12"
+            | "lvl_a-13"
+            | "lvl_b-00"
     ) {
         (Some(Track::TempleNormal), Some(Track::TempleInterior))
     } else {
@@ -525,7 +528,7 @@ mod tests {
 mod temple_tests {
     use super::*;
     #[test]
-    fn temple_tracks_continue_into_the_verified_shaft() {
+    fn temple_tracks_continue_through_the_verified_key_loop() {
         let expected = (Some(Track::TempleNormal), Some(Track::TempleInterior));
         assert_eq!(temple_tracks("lvl_a-00b"), expected);
         assert_eq!(temple_tracks("lvl_a-00d"), expected);
@@ -538,6 +541,10 @@ mod temple_tests {
         assert_eq!(temple_tracks("lvl_a-04"), expected);
         assert_eq!(temple_tracks("lvl_a-05"), expected);
         assert_eq!(temple_tracks("lvl_a-08"), expected);
+        for room in ["lvl_a-12", "lvl_a-13", "lvl_b-00"] {
+            assert_eq!(temple_tracks(room), expected);
+        }
+        assert_eq!(temple_tracks("lvl_b-01"), (None, None));
         assert_eq!(temple_tracks("lvl_a-06"), (None, None));
     }
 }
