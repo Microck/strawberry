@@ -5195,19 +5195,25 @@ impl RoomRun {
             let ceiling = solid(x, one_up);
             let (lx, ly) = local(x, y)?;
             let hand_x = lx.checked_add(if side > 0 { 4 } else { -5 })?;
-            let hand = |dy: i32| {
-                let hand_y = ly.saturating_sub(dy);
-                collision
-                    .terrain
-                    .tile_is_solid(hand_x.div_euclid(8), hand_y.div_euclid(8))
-                    || self.falling_blocks.iter().flatten().any(|block| {
-                        block.climb_fall()
-                            && block.solid().is_some_and(|r| {
-                                (r.left..r.right).contains(&hand_x)
-                                    && (r.top..r.bottom).contains(&hand_y)
-                            })
-                    })
-            };
+            let hand =
+                |dy: i32| {
+                    let hand_y = ly.saturating_sub(dy);
+                    let supports_hand = |r: SolidRect| {
+                        (r.left..r.right).contains(&hand_x) && (r.top..r.bottom).contains(&hand_y)
+                    };
+                    collision
+                        .terrain
+                        .tile_is_solid(hand_x.div_euclid(8), hand_y.div_euclid(8))
+                        || self.falling_blocks.iter().flatten().any(|block| {
+                            block.climb_fall() && block.solid().is_some_and(supports_hand)
+                        })
+                        || self.name == "lvl_b-01b"
+                            && self
+                                .swap_blocks
+                                .iter()
+                                .map(SwapBlock::solid)
+                                .any(supports_hand)
+                };
             let slips_if_idle = !hand(7) && !hand(11);
             let can_hop = grip_input.held
                 && !jump.pressed
