@@ -3,9 +3,10 @@
 Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
-Blank-save Linux replays record five preview clears and reach Mirror Temple's
-Depths passage `b-13`. A staged original replay also opens the `b-11` gate
-and crosses into `b-13`; full route timing and the Temple clear are not verified.
+Blank-save Linux replays record five preview clears and reach the lower
+moving block in Mirror Temple's Depths passage `b-13`. A staged original
+continuation from `b-11` reaches that block too. Full route timing and the
+Temple clear are not verified.
 Other replays reach the lower a-05 passage and activate the three swap blocks
 in a-02.
 In Golden Ridge, Enter stands in for gondola dialogue. Hold Space to rise
