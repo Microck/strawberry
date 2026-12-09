@@ -6977,17 +6977,8 @@ fn check_temple_west_booster(
         ("width", Value::Int(columns * 8)),
         ("height", Value::Int(184)),
     ];
-    room.children[0].attributes[0].1 = Value::Text(
-        format!(
-            "{}{}",
-            ("0".repeat(columns as usize)
-                + "
-")
-            .repeat(22),
-            "1".repeat(columns as usize)
-        )
-        .into(),
-    );
+    let empty = format!("{}\n", "0".repeat(columns as usize)).repeat(22);
+    room.children[0].attributes[0].1 = Value::Text((empty + &"1".repeat(columns as usize)).into());
     room.children[1].children = [anchor, (anchor.0, anchor.1 + 36), (anchor.0 + 24, anchor.1)]
         .into_iter()
         .map(|(x, y)| Node {
