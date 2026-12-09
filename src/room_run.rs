@@ -541,6 +541,7 @@ pub struct RoomRun {
     temple_gate: Option<room_temple_gate::TemplePassage>,
     temple_behind_gate: Option<room_temple_gate::TempleBehindGate>,
     temple_b16_floor_switches: [Option<room_temple_gate::TempleFloorButton>; 2],
+    temple_b16_curtain: Option<room_temple_gate::TempleMirrorCurtain>,
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
     temple_ceiling_pressed: [bool; 4],
     temple_switch_pressed: bool,
@@ -805,6 +806,11 @@ impl RoomRun {
                 collision.temple_passage_solids[slot] = Some(switch.marker());
             }
         }
+        let temple_b16_curtain = if map.name == "5-MirrorTemple" && name == "lvl_b-16" {
+            room_temple_gate::TempleMirrorCurtain::load_b16(room)
+        } else {
+            None
+        };
         let clouds = collision.load_clouds(room)?;
         let travel_platforms = collision.load_travel_platforms(room)?;
         let wind = Wind::from_room(room)?;
@@ -943,6 +949,7 @@ impl RoomRun {
             temple_gate,
             temple_behind_gate,
             temple_b16_floor_switches,
+            temple_b16_curtain,
             temple_ceiling,
             temple_ceiling_pressed: [false; 4],
             temple_switch_pressed: false,
@@ -3861,6 +3868,10 @@ impl RoomRun {
                         .gondola
                         .as_mut()
                         .is_some_and(|scene| scene.sample(self.actor));
+                if !handing_off {
+                    // This room timer advances even during the short dash pause.
+                    self.advance_b16_curtain();
+                }
                 let before_clouds = self.actor;
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;

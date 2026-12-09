@@ -241,6 +241,42 @@ impl TempleFloorButton {
     }
 }
 
+const B16_CURTAIN_SLOT: usize = 2;
+const B16_CURTAIN_DELAY: u8 = 54;
+
+/// The B-16 mirror curtain is dormant until both local floor buttons
+/// have been pressed and the measured collision delay has elapsed.
+pub(super) struct TempleMirrorCurtain {
+    rect: SolidRect,
+    paired_ticks: u8,
+}
+
+impl TempleMirrorCurtain {
+    pub(super) fn load_b16(room: &Node<'_>) -> Option<Self> {
+        let marker = room
+            .children
+            .iter()
+            .filter(|node| node.name == "entities")
+            .flat_map(|group| &group.children)
+            .find(|entity| {
+                entity.name == "templeMirrorPortal"
+                    && coord(entity, "x") == Some(160)
+                    && coord(entity, "y") == Some(83)
+            })?;
+        let x = coord(marker, "x")?;
+        let top = coord(marker, "y")? + 33;
+        Some(Self {
+            rect: SolidRect {
+                left: x - 70,
+                top,
+                right: x + 70,
+                bottom: top + 12,
+            },
+            paired_ticks: 0,
+        })
+    }
+}
+
 impl RoomRun {
     /// Temple gates and switches, with world-space rectangles.
     pub fn temple_passage_markers(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
@@ -322,6 +358,24 @@ impl RoomRun {
             gate.opened_after = Some(OPEN_TICKS);
             self.temple_floor_pressed[slot] = true;
             self.collision.temple_passage_solids[..2].copy_from_slice(&gate.solids());
+        }
+    }
+
+    pub(super) fn advance_b16_curtain(&mut self) {
+        let Some(curtain) = &mut self.temple_b16_curtain else {
+            return;
+        };
+        if !self
+            .temple_b16_floor_switches
+            .iter()
+            .all(|slot| slot.as_ref().is_some_and(|button| button.pressed))
+            || curtain.paired_ticks == B16_CURTAIN_DELAY
+        {
+            return;
+        }
+        curtain.paired_ticks += 1;
+        if curtain.paired_ticks == B16_CURTAIN_DELAY {
+            self.collision.temple_passage_solids[B16_CURTAIN_SLOT] = Some(curtain.rect);
         }
     }
 
@@ -822,7 +876,15 @@ mod tests {
                     )],
                     children: vec![],
                 },
-                entities(),
+                {
+                    let mut group = entities();
+                    group.children.push(Node {
+                        name: "templeMirrorPortal",
+                        attributes: vec![("x", Value::Int(160)), ("y", Value::Int(83))],
+                        children: vec![],
+                    });
+                    group
+                },
             ],
         };
         let map = Map {
@@ -847,7 +909,7 @@ mod tests {
             rows.sort_unstable();
             rows.into_iter().map(|r| r[1]).collect::<Vec<_>>()
         };
-        let drive = |run: &mut RoomRun, dash| {
+        let drive = |run: &mut RoomRun, dash, stop_at_press| {
             for tick in 0..65 {
                 let t = tops(run);
                 run.step_with_dash_buttons_lifecycle(
@@ -886,6 +948,9 @@ mod tests {
                     };
                     assert_eq!(run.actor.vertical.axis.position(), expected_y);
                     assert_eq!(run.actor.vertical.speed, 0.0);
+                    if dash && stop_at_press {
+                        break;
+                    }
                 }
             }
         };
@@ -899,19 +964,55 @@ mod tests {
         ] {
             let mut run = RoomRun::load(&map, "lvl_b-16", actor(x)).unwrap();
             run.enable_ordinary_dash();
-            drive(&mut run, dash);
+            drive(&mut run, dash, false);
             assert_eq!(tops(&run), marker_y);
             assert_eq!(run.actor.vertical.axis.position(), end_y);
         }
+        for slot in 0..2 {
+            let mut one = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
+            one.temple_b16_floor_switches[slot]
+                .as_mut()
+                .unwrap()
+                .pressed = true;
+            for _ in 0..100 {
+                one.advance_b16_curtain();
+            }
+            assert_eq!(one.collision.temple_passage_solids[B16_CURTAIN_SLOT], None);
+        }
         let mut both = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
         both.enable_ordinary_dash();
-        drive(&mut both, true);
+        drive(&mut both, true, false);
         assert_eq!(tops(&both), [134, 128]);
         both.actor = actor(280);
-        drive(&mut both, true);
+        drive(&mut both, true, true);
         assert_eq!(tops(&both), [134, 134]);
+        let mut remain = B16_CURTAIN_DELAY - both.temple_b16_curtain.as_ref().unwrap().paired_ticks;
+        assert!(remain > 0);
+        while remain > 1 {
+            both.advance_b16_curtain();
+            remain -= 1;
+            assert_eq!(both.collision.temple_passage_solids[B16_CURTAIN_SLOT], None);
+        }
+        both.advance_b16_curtain();
+        assert_eq!(
+            both.collision.temple_passage_solids[B16_CURTAIN_SLOT],
+            Some(SolidRect {
+                left: 90,
+                top: 116,
+                right: 230,
+                bottom: 128
+            })
+        );
+        assert!(both
+            .collision
+            .blocks_standing(CollisionProbe::Down, 160, 117));
         let mut reload = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
         reload.inherit_temple_gate(&both);
+        assert_eq!(
+            reload.collision.temple_passage_solids[B16_CURTAIN_SLOT],
+            None
+        );
+        assert_eq!(reload.temple_b16_curtain.as_ref().unwrap().paired_ticks, 0);
         assert_eq!(tops(&reload), [128, 128]);
         let other = RoomRun::load(&map, "lvl_b-15", actor(40)).unwrap();
         assert_eq!(other.temple_passage_markers().count(), 0);
