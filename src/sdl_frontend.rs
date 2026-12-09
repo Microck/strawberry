@@ -567,8 +567,10 @@ impl<'a> StageFrames<'a> {
         waking: bool,
         dream_scene: bool,
         old_site_story: bool,
-        resort: bool,
+        scene: Option<&SceneContent<'_>>,
     ) -> Result<Self, String> {
+        let resort = matches!(scene, Some(SceneContent::Resort(_)));
+        let temple = matches!(scene, Some(SceneContent::MirrorTemple(_)));
         let badeline = if old_site_story {
             let fit = |s: Sprite| s.untrimmed_size.iter().all(|&d| (1..=128).contains(&d));
             Some([
@@ -611,7 +613,7 @@ impl<'a> StageFrames<'a> {
         } else {
             None
         };
-        let resort_locks = if resort {
+        let resort_locks = if resort || temple {
             let fit = |s: Sprite| s.untrimmed_size.iter().all(|&d| (1..=128).contains(&d));
             Some([
                 assets.upload(renderer, "objects/door/lockdoor00", fit)?,
@@ -1579,7 +1581,7 @@ pub fn play(
             dialogue_kind == DialogueKind::Badeline,
             room.dream_blocks_enabled(),
             dialogue_kind == DialogueKind::Badeline,
-            matches!(story_content, Some(SceneContent::Resort(_))),
+            story_content.as_ref(),
         )?;
         (Some(frames), art, stage)
     } else {
@@ -2313,7 +2315,11 @@ pub fn play(
 
                 if keys_after != keys_before {
                     let status = if keys_after > keys_before {
-                        c"Strawberry debug | Resort key collected"
+                        if map.name == "5-MirrorTemple" {
+                            c"Strawberry debug | Mirror Temple key collected"
+                        } else {
+                            c"Strawberry debug | Resort key collected"
+                        }
                     } else {
                         c"Strawberry debug | Resort lock opened"
                     };
