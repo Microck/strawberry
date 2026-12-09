@@ -153,6 +153,9 @@ pub(super) fn temple_tracks(room: &str) -> (Option<Track>, Option<Track>) {
             | "lvl_a-12"
             | "lvl_a-13"
             | "lvl_b-00"
+            | "lvl_b-01"
+            | "lvl_b-01b"
+            | "lvl_b-02"
     ) {
         (Some(Track::TempleNormal), Some(Track::TempleInterior))
     } else {
@@ -544,7 +547,10 @@ mod temple_tests {
         for room in ["lvl_a-12", "lvl_a-13", "lvl_b-00"] {
             assert_eq!(temple_tracks(room), expected);
         }
-        assert_eq!(temple_tracks("lvl_b-01"), (None, None));
+        for room in ["lvl_b-01", "lvl_b-01b", "lvl_b-02"] {
+            assert_eq!(temple_tracks(room), expected);
+        }
+        assert_eq!(temple_tracks("lvl_b-03"), (None, None));
         assert_eq!(temple_tracks("lvl_a-06"), (None, None));
     }
 }
