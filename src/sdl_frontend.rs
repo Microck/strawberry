@@ -1545,6 +1545,8 @@ pub fn play(
     let temple_phone_assets = OnceCell::new();
     let mut temple_phone_dialogue: Option<DialogueScene<'_>> = None;
     let mut temple_phone_prompt = false;
+    let temple_theo_assets = OnceCell::new();
+    let mut temple_theo_dialogue: Option<DialogueScene<'_>> = None;
     let lobby_assets = OnceCell::new();
     let mut lobby_dialogue: Option<DialogueScene<'_>> = None;
     let hallway_assets: [OnceCell<DialogueAssets<'_>>; 2] =
@@ -1689,6 +1691,7 @@ pub fn play(
                             ended = false;
                             phone_dialogues = [None, None];
                             temple_phone_dialogue = None;
+                            temple_theo_dialogue = None;
                             temple_phone_prompt = false;
                             lobby_dialogue = None;
                             hallway_dialogue = None;
@@ -1838,6 +1841,7 @@ pub fn play(
                     .old_site_phone_state()
                     .is_some_and(|(_, active, _)| active);
                 let city_before = room.city_campfire_phase();
+                let theo_before = room.mirror_theo_locked();
                 let temple_talk = dash_edge
                     && dialogue_kind == DialogueKind::MirrorEntrance
                     && room.begin_mirror_phone();
@@ -1912,6 +1916,7 @@ pub fn play(
                     LifecycleEvent::Active => animation.update(
                         room.mirror_entrance_facing()
                             .or_else(|| room.mirror_phone_facing())
+                            .or_else(|| room.mirror_theo_facing())
                             .or_else(|| room.gondola_facing())
                             .or_else(|| room.city_campfire_facing())
                             .or_else(|| room.badeline_intro_facing())
@@ -2003,6 +2008,47 @@ pub fn play(
                         if phase == LifecycleEvent::Active {
                             unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                         }
+                    }
+                }
+                if !theo_before && room.mirror_theo_locked() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Theo mirror approach".as_ptr(),
+                        )
+                    };
+                } else if theo_before && !room.mirror_theo_locked() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Theo mirror scene finished, controls restored"
+                                .as_ptr(),
+                        )
+                    };
+                }
+                if room.mirror_theo_dialogue() {
+                    let kind = DialogueKind::MirrorTheo;
+                    if temple_theo_assets.get().is_none() {
+                        let content = story_path.ok_or("missing Theo mirror content")?;
+                        let _ =
+                            temple_theo_assets.set(DialogueAssets::load(&renderer, content, kind)?);
+                    }
+                    let assets = temple_theo_assets
+                        .get()
+                        .ok_or("missing Theo mirror dialogue")?;
+                    let dialogue = temple_theo_dialogue.get_or_insert_with(|| {
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Theo in the mirror, Enter for dialogue"
+                                    .as_ptr(),
+                            )
+                        };
+                        DialogueScene::new(assets, kind)
+                    });
+                    dialogue.advance(&mut room, confirm)?;
+                    if !room.mirror_theo_dialogue() {
+                        temple_theo_dialogue = None;
                     }
                 }
                 use strawberry_parity::room_run::CityCampfirePhase;
@@ -2637,6 +2683,11 @@ pub fn play(
                 }
                 if let (Some(assets), Some(dialogue)) =
                     (temple_phone_assets.get(), &temple_phone_dialogue)
+                {
+                    assets.draw(dialogue)?;
+                }
+                if let (Some(assets), Some(dialogue)) =
+                    (temple_theo_assets.get(), &temple_theo_dialogue)
                 {
                     assets.draw(dialogue)?;
                 }

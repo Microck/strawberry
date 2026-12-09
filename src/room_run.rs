@@ -60,6 +60,8 @@ mod room_temple_crystal;
 mod room_temple_gate;
 #[path = "room_temple_phone.rs"]
 mod room_temple_phone;
+#[path = "room_temple_theo.rs"]
+mod room_temple_theo;
 
 pub const REFERENCE_DT: f32 = 0.0166667;
 const DEATH_RELOAD_TICKS: u8 = 67;
@@ -493,6 +495,9 @@ pub struct RoomRun {
     mirror_entrance: Option<usize>,
     mirror_phone: Option<room_temple_phone::TemplePhone>,
     mirror_phone_done: bool,
+    mirror_theo: Option<room_temple_theo::TheoMirror>,
+    mirror_theo_story: bool,
+    mirror_theo_done: bool,
     ridge_movers: Vec<RidgeMover>,
     swap_blocks: Vec<SwapBlock>,
     boosters: Vec<GreenBooster>,
@@ -795,6 +800,9 @@ impl RoomRun {
                 None
             },
             mirror_phone_done: false,
+            mirror_theo: room_temple_theo::TheoMirror::load(map.name, name, room)?,
+            mirror_theo_story: false,
+            mirror_theo_done: false,
             ridge_movers,
             temple_crystals: room_temple_crystal::TempleCrystal::load(
                 map.name,
@@ -889,48 +897,6 @@ impl RoomRun {
         } else {
             11
         }
-    }
-
-    pub const MIRROR_ENTRANCE_CUES: [u16; 4] = [0, 1, 1, 2];
-
-    /// Only a new Mirror Temple preview starts this scene, not a room replay.
-    pub fn enable_mirror_entrance(&mut self, map: &Map<'_>) -> bool {
-        if map.name != "5-MirrorTemple" || self.name != "lvl_a-00b" {
-            return false;
-        }
-        self.mirror_entrance = Some(0);
-        self.grip.facing = -1;
-        true
-    }
-
-    pub fn mirror_entrance_facing(&self) -> Option<Direction> {
-        self.mirror_entrance.map(|cue| {
-            if cue == 0 {
-                Direction::Left
-            } else {
-                Direction::Right
-            }
-        })
-    }
-
-    pub fn mirror_entrance_cue(&mut self, id: u16) -> bool {
-        let Some(next) = &mut self.mirror_entrance else {
-            return false;
-        };
-        if Self::MIRROR_ENTRANCE_CUES.get(*next) != Some(&id) {
-            return false;
-        }
-        *next += 1;
-        self.grip.facing = 1;
-        true
-    }
-
-    pub fn mirror_entrance_finish(&mut self) -> bool {
-        if self.mirror_entrance != Some(Self::MIRROR_ENTRANCE_CUES.len()) {
-            return false;
-        }
-        self.mirror_entrance = None;
-        true
     }
 
     pub fn gondola_phase(&self) -> GondolaPhase {
@@ -3660,6 +3626,12 @@ impl RoomRun {
                 ));
             }
             Recovery::Active => {
+                if self.mirror_theo_locked() {
+                    let row = self
+                        .step_mirror_theo(input)
+                        .ok_or(TerrainError("invalid Theo mirror motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
                 if self.mirror_phone_facing().is_some() {
                     let row = self
                         .step_mirror_phone(input)
@@ -3988,6 +3960,7 @@ impl RoomRun {
                         }
                     }
                     self.sample_city_ending();
+                    self.observe_mirror_theo();
                     if let Some(hall) = &mut self.resort_hallway {
                         hall.observe(self.actor.horizontal.position());
                     }
@@ -4024,6 +3997,7 @@ impl RoomRun {
                 )?;
                 self.inherit_old_site_story(&mut fresh, map)?;
                 self.inherit_resort_locks(&mut fresh, map)?;
+                self.inherit_mirror_theo(&mut fresh);
                 if let Some(camera) = fresh.rooftop_camera_left() {
                     let mut boss = RooftopPursuit::new(
                         [camera.saturating_sub(48), y.saturating_sub(32)],
@@ -6156,7 +6130,7 @@ impl RoomRun {
         actor.vertical.finish_side_transition(y);
         let mut next = Self::load(map, name, actor)?;
         next.wind.inherit(&self.wind);
-        next.mirror_phone_done = self.mirror_phone_done;
+        self.inherit_temple_story(&mut next);
         next.inherit_temple_gate(self);
         self.inherit_old_site_story(&mut next, map)?;
         self.inherit_resort_locks(&mut next, map)?;
@@ -6262,7 +6236,7 @@ impl RoomRun {
         actor.vertical.axis = PixelAxis::new(target_y);
         let mut next = Self::load(map, name, actor)?;
         next.wind.inherit(&self.wind);
-        next.mirror_phone_done = self.mirror_phone_done;
+        self.inherit_temple_story(&mut next);
         next.inherit_temple_gate(self);
         self.inherit_old_site_story(&mut next, map)?;
         self.inherit_resort_locks(&mut next, map)?;
@@ -6349,7 +6323,7 @@ impl RoomRun {
         landing.vertical.axis = PixelAxis::new(target_y);
         let mut next = Self::load(map, name, landing)?;
         next.wind.inherit(&self.wind);
-        next.mirror_phone_done = self.mirror_phone_done;
+        self.inherit_temple_story(&mut next);
         next.inherit_temple_gate(self);
         self.inherit_old_site_story(&mut next, map)?;
         self.inherit_resort_locks(&mut next, map)?;

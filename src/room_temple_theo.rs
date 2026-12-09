@@ -1,0 +1,395 @@
+//! Mirror Temple arrival dialogue and the first Depths encounter.
+
+use super::{RoomInput, RoomRun, RoomTick, REFERENCE_DT};
+use crate::{
+    locomotion::{CollisionProbe, LocomotionTick},
+    map::{Map, Node, Value},
+    movement::Direction,
+    room_collision::coord,
+    story::{self, ScriptedWalk, WalkTarget},
+    terrain::TerrainError,
+};
+
+// Timed scripted gaps, separate from the player's dialogue confirmations.
+const BEFORE_DIALOGUE: u8 = 46;
+const AFTER_DIALOGUE: u8 = 28;
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Ready,
+    Approach(ScriptedWalk),
+    BeforeDialogue(u8),
+    Dialogue,
+    AfterDialogue(u8),
+    Leave(ScriptedWalk),
+}
+
+pub(super) struct TheoMirror {
+    trigger: i32,
+    stand: i32,
+    leave: i32,
+    phase: Phase,
+}
+
+impl TheoMirror {
+    pub(super) fn load(
+        chapter: &str,
+        name: &str,
+        room: &Node<'_>,
+    ) -> Result<Option<Self>, TerrainError> {
+        if (chapter, name) != ("5-MirrorTemple", "lvl_b-00") {
+            return Ok(None);
+        }
+        let mut actors = room
+            .children
+            .iter()
+            .filter(|entry| entry.name == "entities")
+            .flat_map(|group| &group.children)
+            .filter(|entry| {
+                entry.name == "npc"
+                    && entry.attributes.iter().any(|(label, value)| {
+                        *label == "npc"
+                            && matches!(value, Value::Text(kind) if kind == "theo_05_inmirror")
+                    })
+            });
+        let Some(theo) = actors.next() else {
+            return Ok(None);
+        };
+        const BAD: TerrainError = TerrainError("invalid Theo mirror position");
+        if actors.next().is_some() {
+            return Err(BAD);
+        }
+        let x = coord(room, "x")
+            .zip(coord(theo, "x"))
+            .and_then(|(origin, local)| origin.checked_add(local))
+            .ok_or(BAD)?;
+        Ok(Some(Self {
+            trigger: x.checked_sub(60).ok_or(BAD)?,
+            stand: x.checked_sub(19).ok_or(BAD)?,
+            leave: x.checked_add(24).ok_or(BAD)?,
+            phase: Phase::Ready,
+        }))
+    }
+}
+
+impl RoomRun {
+    pub const MIRROR_ENTRANCE_CUES: [u16; 4] = [0, 1, 1, 2];
+
+    /// Only a new Mirror Temple preview starts this scene, not a room replay.
+    pub fn enable_mirror_entrance(&mut self, map: &Map<'_>) -> bool {
+        if map.name != "5-MirrorTemple" || self.name != "lvl_a-00b" {
+            return false;
+        }
+        self.mirror_entrance = Some(0);
+        self.mirror_theo_story = true;
+        self.grip.facing = -1;
+        true
+    }
+
+    pub fn mirror_entrance_facing(&self) -> Option<Direction> {
+        self.mirror_entrance.map(|cue| {
+            if cue == 0 {
+                Direction::Left
+            } else {
+                Direction::Right
+            }
+        })
+    }
+
+    pub fn mirror_entrance_cue(&mut self, id: u16) -> bool {
+        let Some(next) = &mut self.mirror_entrance else {
+            return false;
+        };
+        if Self::MIRROR_ENTRANCE_CUES.get(*next) != Some(&id) {
+            return false;
+        }
+        *next += 1;
+        self.grip.facing = 1;
+        true
+    }
+
+    pub fn mirror_entrance_finish(&mut self) -> bool {
+        if self.mirror_entrance != Some(Self::MIRROR_ENTRANCE_CUES.len()) {
+            return false;
+        }
+        self.mirror_entrance = None;
+        true
+    }
+
+    pub(super) fn inherit_mirror_theo(&self, next: &mut Self) {
+        next.mirror_theo_story = self.mirror_theo_story;
+        next.mirror_theo_done = self.mirror_theo_done;
+    }
+
+    pub(super) fn inherit_temple_story(&self, next: &mut Self) {
+        self.inherit_mirror_theo(next);
+        next.mirror_phone_done = self.mirror_phone_done;
+    }
+
+    pub fn mirror_theo_locked(&self) -> bool {
+        !self.mirror_theo_done
+            && self
+                .mirror_theo
+                .as_ref()
+                .is_some_and(|scene| !matches!(scene.phase, Phase::Ready))
+    }
+
+    pub fn mirror_theo_dialogue(&self) -> bool {
+        !self.mirror_theo_done
+            && self
+                .mirror_theo
+                .as_ref()
+                .is_some_and(|scene| matches!(scene.phase, Phase::Dialogue))
+    }
+
+    pub fn finish_mirror_theo_dialogue(&mut self) -> bool {
+        if !self.mirror_theo_dialogue() {
+            return false;
+        }
+        self.mirror_theo.as_mut().unwrap().phase = Phase::AfterDialogue(AFTER_DIALOGUE);
+        true
+    }
+
+    pub(super) fn observe_mirror_theo(&mut self) {
+        if !self.mirror_theo_story || self.mirror_theo_done {
+            return;
+        }
+        let Some(scene) = self.mirror_theo.as_mut() else {
+            return;
+        };
+        let x = self.actor.horizontal.position();
+        if x < scene.trigger || !matches!(scene.phase, Phase::Ready) {
+            return;
+        }
+        scene.phase = Phase::Approach(ScriptedWalk::new(WalkTarget::Exact(scene.stand), x));
+        self.grip.facing = 1;
+        self.grip.crouched = false;
+        self.grip.current = None;
+        self.jump_buffer = self.jump_buffer.map(|_| 0.0);
+        if let Some(dash) = self.ordinary_dash.as_mut() {
+            dash.active = None;
+            dash.button_buffer = 0.0;
+        }
+    }
+
+    pub(super) fn step_mirror_theo(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let scene = self.mirror_theo.as_mut()?;
+        let mut actor = self.actor;
+        let origin = [self.bounds.left, self.bounds.top];
+        let collision = &self.collision;
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(origin[0])
+                .zip(y.checked_sub(origin[1]))
+                .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
+        };
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+        let moving = match scene.phase {
+            Phase::Approach(walk) | Phase::Leave(walk) => {
+                let y = actor.vertical.axis.position();
+                walk.drive(&mut actor, REFERENCE_DT, |x| {
+                    blocks(CollisionProbe::Horizontal, x, y)
+                })
+            }
+            _ => false,
+        };
+        story::settle(&mut actor, grounded, moving, REFERENCE_DT);
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
+        scene.phase = match scene.phase {
+            Phase::Approach(_) if !moving && actor.horizontal.position() == scene.stand => {
+                Phase::BeforeDialogue(BEFORE_DIALOGUE)
+            }
+            Phase::BeforeDialogue(1) => Phase::Dialogue,
+            Phase::BeforeDialogue(ticks) => Phase::BeforeDialogue(ticks - 1),
+            Phase::AfterDialogue(1) => Phase::Leave(ScriptedWalk::new(
+                WalkTarget::Exact(scene.leave),
+                actor.horizontal.position(),
+            )),
+            Phase::AfterDialogue(ticks) => Phase::AfterDialogue(ticks - 1),
+            Phase::Leave(_) if !moving && actor.horizontal.position() == scene.leave => {
+                self.mirror_theo_done = true;
+                Phase::Ready
+            }
+            phase => phase,
+        };
+        self.grip.facing = if actor.horizontal_speed < 0.0 { -1 } else { 1 };
+        self.actor = actor;
+        self.previous_jump_held = input.jump_held;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
+    pub fn mirror_theo_facing(&self) -> Option<Direction> {
+        self.mirror_theo_locked()
+            .then_some(if self.grip.facing < 0 {
+                Direction::Left
+            } else {
+                Direction::Right
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        locomotion::NormalLocomotion,
+        movement::PixelAxis,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+        vertical::NormalVertical,
+    };
+
+    #[test]
+    fn theo_dialogue_freezes_controls_and_does_not_repeat_on_return() {
+        let map = Map {
+            name: "5-MirrorTemple",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![Node {
+                        name: "level",
+                        attributes: vec![
+                            ("name", Value::Text("lvl_b-00".into())),
+                            ("x", Value::Int(200)),
+                            ("y", Value::Int(-40)),
+                            ("width", Value::Int(320)),
+                            ("height", Value::Int(128)),
+                        ],
+                        children: vec![
+                            Node {
+                                name: "solids",
+                                attributes: vec![(
+                                    "innerText",
+                                    Value::Text(
+                                        (("0".repeat(40) + "\n").repeat(10) + &"1".repeat(40))
+                                            .into(),
+                                    ),
+                                )],
+                                children: vec![],
+                            },
+                            Node {
+                                name: "entities",
+                                attributes: vec![],
+                                children: vec![Node {
+                                    name: "npc",
+                                    attributes: vec![
+                                        ("npc", Value::Text("theo_05_inmirror".into())),
+                                        ("x", Value::Int(144)),
+                                        ("y", Value::Int(80)),
+                                    ],
+                                    children: vec![],
+                                }],
+                            },
+                        ],
+                    }],
+                }],
+            },
+        };
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(283),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(40), 0.0),
+        };
+        let load = || {
+            let mut r = RoomRun::load(&map, "lvl_b-00", actor).unwrap();
+            r.enable_ordinary_dash();
+            r
+        };
+        let tick = |r: &mut RoomRun, direction, push| {
+            let (_, event) = r
+                .step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction,
+                        jump_held: push,
+                    },
+                    GripInput::default(),
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: push,
+                            held: push,
+                        },
+                        crouch: DashInput::default(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+        };
+        let mut assetless = load();
+        for _ in 0..15 {
+            tick(&mut assetless, Direction::Right, false);
+        }
+        assert!(assetless.actor.horizontal.position() > 284);
+        assert!(!assetless.mirror_theo_locked());
+
+        let mut room = load();
+        room.mirror_theo_story = true;
+        tick(&mut room, Direction::Neutral, false);
+        assert!(!room.mirror_theo_locked());
+        assert!(!room.finish_mirror_theo_dialogue());
+        assert!((0..10).any(|_| {
+            tick(&mut room, Direction::Right, false);
+            room.mirror_theo_locked()
+        }));
+        assert_eq!(room.actor.horizontal.position(), 284);
+        assert!((0..120).any(|_| {
+            tick(&mut room, Direction::Left, true);
+            room.mirror_theo_dialogue()
+        }));
+        assert_eq!(room.actor.horizontal.position(), 325);
+        for _ in 0..66 {
+            tick(&mut room, Direction::Left, true);
+            assert!(room.mirror_theo_dialogue());
+            assert_eq!(
+                (
+                    room.actor.horizontal.position(),
+                    room.actor.vertical.axis.position()
+                ),
+                (325, 40)
+            );
+        }
+        assert!(room.finish_mirror_theo_dialogue());
+        assert!(room.mirror_theo_locked());
+        assert!(!room.finish_mirror_theo_dialogue());
+        for _ in 0..18 {
+            tick(&mut room, Direction::Left, true);
+            assert_eq!(room.actor.horizontal.position(), 325);
+        }
+        assert!((0..140).any(|_| {
+            tick(&mut room, Direction::Left, true);
+            !room.mirror_theo_locked()
+        }));
+        assert_eq!(room.actor.horizontal.position(), 368);
+        assert!(room.mirror_theo_done);
+
+        assert!((0..100).any(|_| {
+            tick(&mut room, Direction::Left, false);
+            room.actor.horizontal.position() < 282
+        }));
+        assert!((0..40).any(|_| {
+            tick(&mut room, Direction::Right, false);
+            room.actor.horizontal.position() > 285
+        }));
+        assert!(!room.mirror_theo_locked());
+
+        let mut reloaded = load();
+        room.inherit_temple_story(&mut reloaded);
+        for _ in 0..15 {
+            tick(&mut reloaded, Direction::Right, false);
+        }
+        assert!(reloaded.mirror_theo_done);
+        assert!(!reloaded.mirror_theo_locked());
+    }
+}
