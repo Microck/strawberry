@@ -6480,3 +6480,64 @@ fn temple_b11_ceiling_gate_keeps_its_measured_delay_and_contact() {
         assert_eq!(gate_present(&run), !works);
     }
 }
+
+#[test]
+fn temple_b13_loads_only_the_measured_central_crystals() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let rooms = &mut m.root.children[0].children;
+    rooms.truncate(1);
+    let room = &mut rooms[0];
+    room.attributes = vec![
+        ("name", Value::Text("lvl_b-13".into())),
+        ("x", Value::Int(4480)),
+        ("y", Value::Int(-96)),
+        ("width", Value::Int(320)),
+        ("height", Value::Int(280)),
+    ];
+    room.children[0].attributes[0].1 = Value::Text(("0".repeat(40) + "\n").repeat(35).into());
+    room.children[1].children = [(160, 176), (160, 192), (160, 208), (184, 120), (296, 136)]
+        .into_iter()
+        .map(|(x, y)| Node {
+            name: "spinner",
+            attributes: vec![("x", Value::Int(x)), ("y", Value::Int(y))],
+            children: vec![],
+        })
+        .collect();
+    room.children[1].children.push(Node {
+        name: "player",
+        attributes: vec![("x", Value::Int(8)), ("y", Value::Int(232))],
+        children: vec![],
+    });
+
+    for (x, y, expected) in [
+        (4640, 82, LifecycleEvent::Died),
+        (4640, 102, LifecycleEvent::Died),
+        (4640, 122, LifecycleEvent::Died),
+        (4629, 122, LifecycleEvent::Died),
+        (4628, 122, LifecycleEvent::Active),
+        (4620, 102, LifecycleEvent::Active),
+        (4660, 102, LifecycleEvent::Active),
+    ] {
+        let mut r = RoomRun::load(&m, "lvl_b-13", checkpoint(x, y)).unwrap();
+        r.enable_ordinary_dash();
+        assert!(r
+            .temple_crystal_centers()
+            .eq([[4640, 80], [4640, 96], [4640, 112]]));
+        let (_, actual) = r
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(actual, expected, "contact at ({x}, {y})");
+    }
+}

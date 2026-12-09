@@ -36,6 +36,15 @@ impl TempleCrystal {
                 }
                 Ok(crystals)
             }
+            ("5-MirrorTemple", "lvl_b-13") => {
+                // Only the measured central column; side and upper crystals
+                // have separate collision controls.
+                let mut crystals = Vec::new();
+                for y in [80, 96, 112] {
+                    crystals.extend(Self::load_stationary(room, [4640, y])?);
+                }
+                Ok(crystals)
+            }
             _ => Ok(Vec::new()),
         }
     }
