@@ -10,7 +10,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RedPhase {
+pub(super) enum RedPhase {
     Ready,
     Holding(u8),
     Startup(u8),
@@ -213,7 +213,7 @@ impl RoomRun {
     }
 
     fn observe_red_booster(&mut self) -> bool {
-        if self.red_boosters.is_empty() || self.ordinary_dash.is_none() {
+        if self.ordinary_dash.is_none() {
             return false;
         }
         for bubble in &mut self.red_boosters {
@@ -224,7 +224,11 @@ impl RoomRun {
             };
         }
         let current = self.active_red_booster;
-        if current.is_some_and(|i| !matches!(self.red_boosters[i].phase, RedPhase::Flight { .. })) {
+        if current
+            .map(|i| self.red_boosters[i].phase)
+            .or(self.carried_red_booster)
+            .is_some_and(|phase| !matches!(phase, RedPhase::Flight { .. }))
+        {
             return true;
         }
         let x = i64::from(self.actor.horizontal.position());
@@ -240,13 +244,14 @@ impl RoomRun {
             dx < 10 && dy < 10 && dx * dx + dy * dy < 100
         });
         let Some(next) = next else {
-            return current.is_some();
+            return self.red_booster_driving();
         };
         if let Some(old) = current {
             self.red_boosters[old].phase = RedPhase::Returning(60);
         }
         self.red_boosters[next].phase = RedPhase::Holding(0);
         self.active_red_booster = Some(next);
+        self.carried_red_booster = None;
         self.actor.horizontal_speed = 0.0;
         self.actor.vertical.speed = 0.0;
         self.grip.current = None;
@@ -263,12 +268,39 @@ impl RoomRun {
     }
 
     pub(super) fn red_booster_driving(&self) -> bool {
-        self.active_red_booster.is_some()
+        self.active_red_booster.is_some() || self.carried_red_booster.is_some()
     }
 
     pub(super) fn red_booster_freezing(&self) -> bool {
         self.active_red_booster
-            .is_some_and(|i| matches!(self.red_boosters[i].phase, RedPhase::Startup(1..=4)))
+            .map(|i| self.red_boosters[i].phase)
+            .or(self.carried_red_booster)
+            .is_some_and(|phase| matches!(phase, RedPhase::Startup(1..=4)))
+    }
+
+    pub(super) fn carry_temple_north_flight(&self, next: &mut Self) {
+        if self.name != "lvl_a-01" || next.name != "lvl_a-08" {
+            return;
+        }
+        let Some(bubble) = self
+            .active_red_booster
+            .and_then(|i| self.red_boosters.get(i))
+        else {
+            return;
+        };
+        if bubble.anchor == [1760, -8]
+            && matches!(bubble.phase, RedPhase::Flight { aim: [0, -1], .. })
+        {
+            // The camera handoff completes first. The same red flight then
+            // has four stationary updates before its first resumed step.
+            next.carried_red_booster = Some(RedPhase::Startup(4));
+            next.actor.vertical.speed = self.actor.vertical.speed;
+            // The first destination update is already inside the native
+            // transition. There are 38 more no-control updates before restart.
+            if let Some(handoff) = &mut next.up_handoff {
+                handoff.remaining = 38;
+            }
+        }
     }
 
     pub(super) fn step_red_booster(
@@ -278,9 +310,13 @@ impl RoomRun {
         pressed: bool,
         buttons: Option<DashButtons>,
     ) -> Option<RoomTick> {
-        let index = self.active_red_booster?;
-        let b = self.red_boosters.get(index)?;
-        let (phase, anchor) = (b.phase, b.anchor);
+        let index = self.active_red_booster;
+        let (phase, anchor) = if let Some(i) = index {
+            let b = self.red_boosters.get(i)?;
+            (b.phase, b.anchor)
+        } else {
+            (self.carried_red_booster?, [0; 2])
+        };
         let mut cancel_buffer = 0;
         // Only the northmost a-01 bubble's rightward launch into Up+Dash
         // has been checked. Keep buffered input local to that flight.
@@ -297,7 +333,7 @@ impl RoomRun {
                     .red_boosters
                     .iter()
                     .enumerate()
-                    .all(|(other, bubble)| other == index || anchor[1] < bubble.anchor[1])
+                    .all(|(other, bubble)| Some(other) == index || anchor[1] < bubble.anchor[1])
             {
                 let fresh = buttons.is_some_and(|b| b.ordinary.pressed && !b.crouch.pressed);
                 // The ordinary 0.08 s input window covers the press and
@@ -310,7 +346,7 @@ impl RoomRun {
                     0
                 };
                 if updates >= 10 && (pressed || cancel_buffer > 0) {
-                    self.red_boosters[index].phase = RedPhase::Returning(60);
+                    self.red_boosters.get_mut(index?)?.phase = RedPhase::Returning(60);
                     self.active_red_booster = None;
                     return self.step_dash_button(input, grip, true, buttons);
                 }
@@ -358,6 +394,7 @@ impl RoomRun {
                 RedPhase::Startup(_) | RedPhase::Flight { .. } => {
                     let (aim, updates) = match phase {
                         RedPhase::Flight { aim, updates, .. } => (aim, updates),
+                        _ if index.is_none() => ([0, -1], 0),
                         _ => {
                             let x = match input.direction {
                                 Direction::Left => -1,
@@ -438,9 +475,17 @@ impl RoomRun {
                 }
                 _ => return None,
             };
-        self.red_boosters.get_mut(index)?.phase = phase;
-        if matches!(phase, RedPhase::Returning(_)) {
-            self.active_red_booster = None;
+        if let Some(i) = index {
+            self.red_boosters.get_mut(i)?.phase = phase;
+            if matches!(phase, RedPhase::Returning(_)) {
+                self.active_red_booster = None;
+            }
+        } else {
+            self.carried_red_booster = if matches!(phase, RedPhase::Returning(_)) {
+                None
+            } else {
+                Some(phase)
+            };
         }
         self.previous_jump_held = input.jump_held;
         let left_bounds = !self.in_bounds();

@@ -499,6 +499,7 @@ pub struct RoomRun {
     boost_hold: Option<usize>,
     red_boosters: Vec<room_booster::RedBooster>,
     active_red_booster: Option<usize>,
+    carried_red_booster: Option<room_booster::RedPhase>,
     temple_gate: Option<room_temple_gate::TemplePassage>,
     temple_behind_gate: Option<room_temple_gate::TempleBehindGate>,
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
@@ -811,6 +812,7 @@ impl RoomRun {
                 Vec::new()
             },
             active_red_booster: None,
+            carried_red_booster: None,
             boost_auto_pause: false,
             temple_gate,
             temple_behind_gate,
@@ -6377,6 +6379,9 @@ impl RoomRun {
             target_y,
             remaining: 40,
         });
+        if map.name == "5-MirrorTemple" {
+            self.carry_temple_north_flight(&mut next);
+        }
         next.previous_jump_held = self.previous_jump_held;
         next.jump_buffer = self.jump_buffer.map(|_| 0.0);
         next.grip.facing = self.grip.facing;
