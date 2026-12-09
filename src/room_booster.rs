@@ -333,6 +333,25 @@ impl RoomRun {
         }
     }
 
+    pub(super) fn carry_temple_east_flight(&self, next: &mut Self) {
+        if self.name != "lvl_b-19" || next.name != "lvl_b-14" {
+            return;
+        }
+        let Some(bubble) = self
+            .active_red_booster
+            .and_then(|i| self.red_boosters.get(i))
+        else {
+            return;
+        };
+        if bubble.anchor == [6616, -280]
+            && matches!(bubble.phase, RedPhase::Flight { aim: [1, 0], .. })
+        {
+            // The lateral handoff holds movement, then the same red flight
+            // resumes instead of restarting in normal movement.
+            next.carried_red_booster = Some(bubble.phase);
+        }
+    }
+
     fn try_carried_temple_wall_jump(&mut self, input: RoomInput) -> Option<RoomTick> {
         if self.name != "lvl_a-08"
             || self.actor.horizontal.position() != 1760
@@ -810,6 +829,82 @@ mod tests {
                 assert_eq!(r.actor.horizontal.position(), x);
                 assert_eq!(r.actor.vertical.axis.position(), y - 4);
                 assert_eq!(r.actor.vertical.speed, -240.0);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_last_eastward_temple_booster_survives_the_timed_side_handoff() {
+        use crate::room_run::SideExit;
+
+        let level = |name: &'static str, x, width| Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text(name.into())),
+                ("x", Value::Int(x)),
+                ("y", Value::Int(-376)),
+                ("width", Value::Int(width)),
+                ("height", Value::Int(184)),
+            ],
+            children: vec![],
+        };
+        for (map_name, anchor, aim, carries) in [
+            ("5-MirrorTemple", [6616, -280], [1, 0], true),
+            ("5-MirrorTemple", [6456, -280], [1, 0], false),
+            ("5-MirrorTemple", [6616, -280], [0, 1], false),
+            ("other", [6616, -280], [1, 0], false),
+        ] {
+            let map = Map {
+                name: map_name,
+                root: Node {
+                    name: "Map",
+                    attributes: vec![],
+                    children: vec![Node {
+                        name: "levels",
+                        attributes: vec![],
+                        children: vec![level("lvl_b-19", 5248, 1960), level("lvl_b-14", 7208, 320)],
+                    }],
+                },
+            };
+            let actor = NormalLocomotion {
+                horizontal: PixelAxis::new(7205),
+                horizontal_speed: 240.0,
+                vertical: NormalVertical::new(PixelAxis::new(-273), 0.0),
+            };
+            let mut from = RoomRun::load(&map, "lvl_b-19", actor).unwrap();
+            from.enable_ordinary_dash();
+            from.enable_timed_side_handoffs();
+            from.red_boosters = vec![RedBooster {
+                anchor,
+                phase: RedPhase::Flight {
+                    aim,
+                    updates: 180,
+                    cancel_buffer: 0,
+                },
+            }];
+            from.active_red_booster = Some(0);
+            from.ended = true;
+            let mut next = from.enter_side_room(&map, SideExit::Right).unwrap();
+            let input = RoomInput {
+                direction: Direction::Neutral,
+                jump_held: false,
+            };
+            for _ in 0..40 {
+                let row = next
+                    .step_with_dash(input, GripInput::default(), false)
+                    .unwrap();
+                assert!(!row.left_bounds);
+                assert_eq!(next.carried_red_booster.is_some(), carries);
+            }
+            assert_eq!(next.actor.horizontal.position(), 7212);
+            next.step_with_dash(input, GripInput::default(), false)
+                .unwrap();
+            assert_eq!(next.red_booster_driving(), carries);
+            if carries {
+                assert_eq!(next.actor.horizontal.position(), 7216);
+                assert_eq!(next.actor.horizontal_speed, 240.0);
+                assert_eq!(next.actor.vertical.axis.position(), -273);
+                assert_eq!(next.actor.vertical.speed, 0.0);
             }
         }
     }
