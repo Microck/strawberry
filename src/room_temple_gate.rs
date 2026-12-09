@@ -10,6 +10,24 @@ use crate::{
 
 const OPEN_TICKS: u8 = 23;
 
+// Slots 0 and 1 belong to the switch and its paired gate. b-00 also
+// uses the independent west gate in slot 2.
+const RETURN_GATE_SLOT: usize = 2;
+
+fn is_close_behind(entity: &Node<'_>) -> bool {
+    entity.attributes.iter().any(|(key, value)| {
+        *key == "type" && matches!(value, Value::Text(value) if value == "CloseBehindPlayer")
+    })
+}
+
+fn floor_switch_slot(room: &str) -> Option<usize> {
+    match room {
+        "lvl_a-08" => Some(0),
+        "lvl_b-00" => Some(1),
+        _ => None,
+    }
+}
+
 pub(super) struct TemplePassage {
     switch: SolidRect,
     gate: SolidRect,
@@ -34,7 +52,8 @@ impl TemplePassage {
             .flat_map(|group| &group.children);
         let switch_kind = if floor { "dashSwitchV" } else { "dashSwitchH" };
         let mut switches = entities.clone().filter(|entity| entity.name == switch_kind);
-        let mut gates = entities.filter(|entity| entity.name == "templeGate");
+        let mut gates =
+            entities.filter(|entity| entity.name == "templeGate" && !is_close_behind(entity));
         let (switch, gate) = match (switches.next(), gates.next()) {
             (Some(switch), Some(gate)) => (switch, gate),
             (None, None) => return Ok(None),
@@ -147,9 +166,9 @@ impl RoomRun {
     }
 
     pub(super) fn press_temple_floor_switch(&mut self, actor: NormalLocomotion) {
-        if self.name != "lvl_a-08" {
+        let Some(slot) = floor_switch_slot(&self.name) else {
             return;
-        }
+        };
         let Some(gate) = &mut self.temple_gate else {
             return;
         };
@@ -161,7 +180,7 @@ impl RoomRun {
             && x - 4 < i64::from(gate.switch.right)
         {
             gate.opened_after = Some(OPEN_TICKS);
-            self.temple_floor_pressed = true;
+            self.temple_floor_pressed[slot] = true;
             self.collision.temple_passage_solids[..2].copy_from_slice(&gate.solids());
         }
     }
@@ -190,7 +209,7 @@ impl RoomRun {
             self.collision.temple_passage_solids = gates.solids();
         }
         if self.name == "lvl_a-00" && self.temple_switch_pressed
-            || self.name == "lvl_a-08" && self.temple_floor_pressed
+            || floor_switch_slot(&self.name).is_some_and(|slot| self.temple_floor_pressed[slot])
         {
             if let Some(gate) = &mut self.temple_gate {
                 gate.opened_after = Some(0);
@@ -210,17 +229,12 @@ pub(super) struct TempleBehindGate {
 impl TempleBehindGate {
     pub(super) fn load(room: &Node<'_>) -> Result<Option<Self>, TerrainError> {
         const BAD: TerrainError = TerrainError("invalid Temple return gate");
-        let mut candidates =
-            room.children
-                .iter()
-                .filter(|n| n.name == "entities")
-                .flat_map(|group| &group.children)
-                .filter(|entity| {
-                    entity.name == "templeGate" && entity.attributes.iter().any(|(key, value)| {
-                        *key == "type"
-                            && matches!(value, Value::Text(value) if value == "CloseBehindPlayer")
-                    })
-                });
+        let mut candidates = room
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .flat_map(|group| &group.children)
+            .filter(|entity| entity.name == "templeGate" && is_close_behind(entity));
         let Some(gate) = candidates.next() else {
             return Ok(None);
         };
@@ -262,7 +276,7 @@ impl RoomRun {
         };
         if !gate.closed && x > gate.closure_x {
             gate.closed = true;
-            self.collision.temple_passage_solids[1] = Some(gate.solid);
+            self.collision.temple_passage_solids[RETURN_GATE_SLOT] = Some(gate.solid);
         }
     }
 }
@@ -380,5 +394,91 @@ impl RoomRun {
             }
         }
         self.collision.temple_passage_solids = gates.solids();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{map::Map, movement::PixelAxis, vertical::NormalVertical};
+
+    #[test]
+    fn separate_floor_switches_do_not_open_each_other_after_a_handoff() {
+        let room = |name| Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text(name)),
+                ("x", Value::Int(0)),
+                ("y", Value::Int(0)),
+                ("width", Value::Int(160)),
+                ("height", Value::Int(96)),
+            ],
+            children: vec![
+                Node {
+                    name: "solids",
+                    attributes: vec![("innerText", Value::Text("0".repeat(20).into()))],
+                    children: vec![],
+                },
+                Node {
+                    name: "entities",
+                    attributes: vec![],
+                    children: vec![
+                        Node {
+                            name: "dashSwitchV",
+                            attributes: vec![
+                                ("x", Value::Int(48)),
+                                ("y", Value::Int(40)),
+                                ("ceiling", Value::Bool(false)),
+                                ("persistent", Value::Bool(true)),
+                            ],
+                            children: vec![],
+                        },
+                        Node {
+                            name: "templeGate",
+                            attributes: vec![
+                                ("x", Value::Int(96)),
+                                ("y", Value::Int(32)),
+                                ("height", Value::Int(32)),
+                                ("type", Value::Text("NearestSwitch".into())),
+                            ],
+                            children: vec![],
+                        },
+                    ],
+                },
+            ],
+        };
+        let map = Map {
+            name: "5-MirrorTemple",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![room("lvl_a-08".into()), room("lvl_b-00".into())],
+                }],
+            },
+        };
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(56),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(40), 0.0),
+        };
+        for (start, other) in [("lvl_a-08", "lvl_b-00"), ("lvl_b-00", "lvl_a-08")] {
+            let mut first = RoomRun::load(&map, start, actor).unwrap();
+            first.press_temple_floor_switch(actor);
+            for _ in 0..OPEN_TICKS {
+                first.advance_temple_gate();
+            }
+            assert_eq!(first.temple_passage_markers().count(), 0);
+
+            let mut next = RoomRun::load(&map, other, actor).unwrap();
+            next.inherit_temple_gate(&first);
+            assert_eq!(next.temple_passage_markers().count(), 2);
+
+            let mut back = RoomRun::load(&map, start, actor).unwrap();
+            back.inherit_temple_gate(&next);
+            assert_eq!(back.temple_passage_markers().count(), 0);
+        }
     }
 }

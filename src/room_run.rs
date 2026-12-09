@@ -510,7 +510,7 @@ pub struct RoomRun {
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
     temple_ceiling_pressed: [bool; 2],
     temple_switch_pressed: bool,
-    temple_floor_pressed: bool,
+    temple_floor_pressed: [bool; 2],
     boost_auto_pause: bool,
     travel_platforms: Vec<TravelPlatform>,
     wind: Wind,
@@ -687,7 +687,9 @@ impl RoomRun {
         let mut collision = RoomCollision::from_room(room)?;
         let temple_gate = match (map.name, name) {
             ("5-MirrorTemple", "lvl_a-00") => room_temple_gate::TemplePassage::load(room)?,
-            ("5-MirrorTemple", "lvl_a-08") => room_temple_gate::TemplePassage::load_floor(room)?,
+            ("5-MirrorTemple", "lvl_a-08" | "lvl_b-00") => {
+                room_temple_gate::TemplePassage::load_floor(room)?
+            }
             _ => None,
         };
         let temple_behind_gate =
@@ -831,7 +833,7 @@ impl RoomRun {
             temple_ceiling,
             temple_ceiling_pressed: [false; 2],
             temple_switch_pressed: false,
-            temple_floor_pressed: false,
+            temple_floor_pressed: [false; 2],
             travel_platforms,
             wind,
             resort_buttons: Vec::new(),
