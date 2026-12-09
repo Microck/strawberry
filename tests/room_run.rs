@@ -5688,3 +5688,70 @@ fn mirror_central_upward_red_flight_survives_only_its_verified_room_handoff() {
         }
     }
 }
+
+#[test]
+fn temple_a08_key_has_a_contact_boundary_and_persists_over_a_round_trip() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent, SideExit},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let rooms = &mut m.root.children[0].children;
+    rooms[0].attributes[0].1 = Value::Text("lvl_a-08".into());
+    rooms[1].attributes[0].1 = Value::Text("lvl_a-12".into());
+    rooms[0].children[1].children = vec![Node {
+        name: "key",
+        attributes: vec![
+            ("id", Value::Byte(4)),
+            ("x", Value::Byte(32)),
+            ("y", Value::Byte(55)),
+        ],
+        children: vec![],
+    }];
+
+    let step = |r: &mut RoomRun, direction| {
+        let (row, event) = r
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(event, LifecycleEvent::Active);
+        row.side_exit
+    };
+    let stage = |x| {
+        let mut r = RoomRun::load(&m, "lvl_a-08", checkpoint(x, 64)).unwrap();
+        r.enable_ordinary_dash();
+        r
+    };
+    let mut miss = stage(43);
+    step(&mut miss, Direction::Neutral);
+    assert_eq!(miss.resort_key_count(), 0);
+    assert_eq!(miss.resort_lock_markers().count(), 1);
+    let mut r = stage(32);
+    for _ in 0..5 {
+        step(&mut r, Direction::Neutral);
+    }
+    assert_eq!(r.resort_key_count(), 1);
+    assert_eq!(r.resort_lock_markers().count(), 0);
+    let side = (0..160)
+        .find_map(|_| step(&mut r, Direction::Right))
+        .unwrap();
+    assert_eq!(side, SideExit::Right);
+    let mut next = r.enter_side_room(&m, side).unwrap();
+    assert_eq!(next.name, "lvl_a-12");
+    assert_eq!(next.resort_key_count(), 1);
+    let side = (0..45)
+        .find_map(|_| step(&mut next, Direction::Left))
+        .unwrap();
+    assert_eq!(side, SideExit::Left);
+    let back = next.enter_side_room(&m, side).unwrap();
+    assert_eq!(back.name, "lvl_a-08");
+    assert_eq!(back.resort_key_count(), 1);
+    assert_eq!(back.resort_lock_markers().count(), 0);
+}

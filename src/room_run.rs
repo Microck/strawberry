@@ -32,7 +32,7 @@ use crate::{
     ridge_gondola::GondolaScene,
     ridge_mover::RidgeMover,
     room_collision::{coord, BridgeSimulation, DashBlock, DreamRect, RoomCollision, SolidRect},
-    room_lock::{self, KeyInventory, RoomKey, RoomLock},
+    room_lock::{self, KeyInventory, RoomLock},
     spikes::{SpikeField, TriggerStrip},
     spring::FloorSpring,
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
@@ -473,7 +473,7 @@ pub struct RoomRun {
     dream_mirror: Option<DreamMirror>,
     old_site_story: bool,
     phone_scene: Option<PhoneScene>,
-    resort_locks: Option<(KeyInventory, Vec<RoomKey>, Vec<RoomLock>)>,
+    resort_locks: Option<room_lock::RoomLockState>,
     dead_end_down_portals: Vec<SolidRect>,
     dust_spinners: Vec<DustSpinner>,
     dust_death: bool,
@@ -769,7 +769,9 @@ impl RoomRun {
             dream_mirror: None,
             old_site_story: false,
             phone_scene: None,
-            resort_locks: None,
+            resort_locks: (map.name == "5-MirrorTemple")
+                .then(|| room_lock::temple_key(room, name, KeyInventory::default()))
+                .transpose()?,
             dead_end_down_portals: Vec::new(),
             dust_spinners: Vec::new(),
             dust_death: false,
@@ -1486,6 +1488,14 @@ impl RoomRun {
 
     fn inherit_resort_locks(&self, next: &mut Self, map: &Map<'_>) -> Result<(), TerrainError> {
         if let Some((inventory, _, _)) = &self.resort_locks {
+            if map.name == "5-MirrorTemple" {
+                if matches!(self.recovery, Recovery::Active) {
+                    let room = Self::find_room(map, &next.name)?;
+                    next.resort_locks =
+                        Some(room_lock::temple_key(room, &next.name, inventory.clone())?);
+                }
+                return Ok(());
+            }
             next.lobby_completed = self.lobby_completed;
             next.resort_hallway_completed = self.resort_hallway_completed;
             next.clutter_cleared = self.clutter_cleared;
