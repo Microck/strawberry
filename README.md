@@ -4,9 +4,10 @@ Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
 Blank-save Linux replays record five preview clears and reach Mirror Temple's
-Depths passage `b-01b`. The original upper route still diverges. Other replays
-reach the lower a-05 passage and activate the three swap blocks in a-02.
-The Temple clear and full reference parity are not verified.
+Depths passage `b-01b`. A staged original replay reaches the same room from
+the `b-01` entrance; full route timing and the Temple clear are not verified.
+Other replays reach the lower a-05 passage and activate the three swap blocks
+in a-02.
 In Golden Ridge, Enter stands in for gondola dialogue. Hold Space to rise
 and release to fall during the breathing trial; the original tutorial is
 not implemented. Run either chapter on its own with
