@@ -540,7 +540,7 @@ pub struct RoomRun {
     carried_red_booster: Option<room_booster::RedPhase>,
     temple_gate: Option<room_temple_gate::TemplePassage>,
     temple_behind_gate: Option<room_temple_gate::TempleBehindGate>,
-    temple_b16_west_switch: Option<room_temple_gate::TempleFloorButton>,
+    temple_b16_floor_switches: [Option<room_temple_gate::TempleFloorButton>; 2],
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
     temple_ceiling_pressed: [bool; 4],
     temple_switch_pressed: bool,
@@ -795,11 +795,15 @@ impl RoomRun {
         if let Some(gates) = &temple_ceiling {
             collision.temple_passage_solids = gates.solids();
         }
-        let temple_b16_west_switch = (map.name == "5-MirrorTemple" && name == "lvl_b-16")
-            .then(|| room_temple_gate::TempleFloorButton::load_b16_west(room))
-            .flatten();
-        if let Some(switch) = &temple_b16_west_switch {
-            collision.temple_passage_solids[0] = Some(switch.marker());
+        let temple_b16_floor_switches = if map.name == "5-MirrorTemple" && name == "lvl_b-16" {
+            [32, 272].map(|x| room_temple_gate::TempleFloorButton::load_b16(room, x))
+        } else {
+            [const { None }; 2]
+        };
+        for (slot, switch) in temple_b16_floor_switches.iter().enumerate() {
+            if let Some(switch) = switch {
+                collision.temple_passage_solids[slot] = Some(switch.marker());
+            }
         }
         let clouds = collision.load_clouds(room)?;
         let travel_platforms = collision.load_travel_platforms(room)?;
@@ -938,7 +942,7 @@ impl RoomRun {
             boost_auto_pause: false,
             temple_gate,
             temple_behind_gate,
-            temple_b16_west_switch,
+            temple_b16_floor_switches,
             temple_ceiling,
             temple_ceiling_pressed: [false; 4],
             temple_switch_pressed: false,

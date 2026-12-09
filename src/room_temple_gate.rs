@@ -176,21 +176,21 @@ impl TemplePassage {
     }
 }
 
-/// The west b-16 button has no paired gate and is local to this room load.
+/// A b-16 floor button has no paired gate and is local to this room load.
 pub(super) struct TempleFloorButton {
     rest: SolidRect,
     pressed: bool,
 }
 
 impl TempleFloorButton {
-    pub(super) fn load_b16_west(room: &Node<'_>) -> Option<Self> {
+    pub(super) fn load_b16(room: &Node<'_>, x: i32) -> Option<Self> {
         room.children
             .iter()
             .filter(|node| node.name == "entities")
             .flat_map(|group| &group.children)
             .any(|entity| {
                 entity.name == "dashSwitchV"
-                    && coord(entity, "x") == Some(32)
+                    && coord(entity, "x") == Some(x)
                     && coord(entity, "y") == Some(128)
                     && ["ceiling", "persistent"].into_iter().all(|flag| {
                         entity
@@ -201,9 +201,9 @@ impl TempleFloorButton {
             })
             .then_some(Self {
                 rest: SolidRect {
-                    left: 32,
+                    left: x,
                     top: 128,
-                    right: 48,
+                    right: x + 16,
                     bottom: 136,
                 },
                 pressed: false,
@@ -228,8 +228,9 @@ impl RoomRun {
             .flatten()
             .copied()
             .chain(
-                self.temple_b16_west_switch
-                    .as_ref()
+                self.temple_b16_floor_switches
+                    .iter()
+                    .flatten()
                     .filter(|s| s.pressed)
                     .map(TempleFloorButton::marker),
             )
@@ -301,10 +302,7 @@ impl RoomRun {
         }
     }
 
-    pub(super) fn press_b16_west_switch(&mut self, actor: &mut NormalLocomotion, crouched: bool) {
-        let Some(switch) = &mut self.temple_b16_west_switch else {
-            return;
-        };
+    pub(super) fn press_b16_floor_switch(&mut self, actor: &mut NormalLocomotion, crouched: bool) {
         let Some((x, y)) = actor
             .horizontal
             .position()
@@ -313,15 +311,26 @@ impl RoomRun {
         else {
             return;
         };
-        if switch.pressed
-            || y != switch.rest.top
-            || i64::from(x) + 4 <= i64::from(switch.rest.left)
-            || i64::from(x) - 4 >= i64::from(switch.rest.right)
-        {
+        let Some((slot, switch)) = self
+            .temple_b16_floor_switches
+            .iter_mut()
+            .enumerate()
+            .find_map(|(slot, entry)| {
+                entry
+                    .as_mut()
+                    .filter(|switch| {
+                        !switch.pressed
+                            && y == switch.rest.top
+                            && i64::from(x) + 4 > i64::from(switch.rest.left)
+                            && i64::from(x) - 4 < i64::from(switch.rest.right)
+                    })
+                    .map(|switch| (slot, switch))
+            })
+        else {
             return;
-        }
+        };
         switch.pressed = true;
-        self.collision.temple_passage_solids[0] = None;
+        self.collision.temple_passage_solids[slot] = None;
         // The unpaired switch yields on contact. Land on the backing floor
         // in that update, without snapping through other local collision.
         let mut drop = 0;
@@ -712,33 +721,36 @@ mod tests {
     }
 
     #[test]
-    fn west_floor_button_needs_a_down_dash_over_its_span() {
+    fn b16_floor_buttons_need_independent_downward_contact_and_reset_on_reload() {
         use crate::{
             climb::ClimbMotion,
             movement::Direction,
             room_run::{DashButtons, DashInput, GripInput, RoomInput},
         };
-        let entities = |switch_x| Node {
+        let entities = || Node {
             name: "entities",
             attributes: vec![],
-            children: vec![Node {
-                name: "dashSwitchV",
-                attributes: vec![
-                    ("x", Value::Int(switch_x)),
-                    ("y", Value::Int(128)),
-                    ("ceiling", Value::Bool(false)),
-                    ("persistent", Value::Bool(false)),
-                ],
-                children: vec![],
-            }],
+            children: [32, 272]
+                .into_iter()
+                .map(|switch_x| Node {
+                    name: "dashSwitchV",
+                    attributes: vec![
+                        ("x", Value::Int(switch_x)),
+                        ("y", Value::Int(128)),
+                        ("ceiling", Value::Bool(false)),
+                        ("persistent", Value::Bool(false)),
+                    ],
+                    children: vec![],
+                })
+                .collect(),
         };
-        let room = |name, switch_x| Node {
+        let room = |name| Node {
             name: "level",
             attributes: vec![
                 ("name", Value::Text(name)),
                 ("x", Value::Int(0)),
                 ("y", Value::Int(0)),
-                ("width", Value::Int(160)),
+                ("width", Value::Int(320)),
                 ("height", Value::Int(160)),
             ],
             children: vec![
@@ -746,11 +758,11 @@ mod tests {
                     name: "solids",
                     attributes: vec![(
                         "innerText",
-                        Value::Text((("0".repeat(20) + "\n").repeat(17) + &"1".repeat(20)).into()),
+                        Value::Text((("0".repeat(40) + "\n").repeat(17) + &"1".repeat(40)).into()),
                     )],
                     children: vec![],
                 },
-                entities(switch_x),
+                entities(),
             ],
         };
         let map = Map {
@@ -761,7 +773,7 @@ mod tests {
                 children: vec![Node {
                     name: "levels",
                     attributes: vec![],
-                    children: vec![room("lvl_b-16".into(), 32), room("lvl_b-15".into(), 32)],
+                    children: vec![room("lvl_b-16".into()), room("lvl_b-15".into())],
                 }],
             },
         };
@@ -770,15 +782,14 @@ mod tests {
             horizontal_speed: 0.0,
             vertical: NormalVertical::new(PixelAxis::new(109), 0.0),
         };
-        for (x, dash, pressed, y) in [
-            (40, true, true, 136),
-            (40, false, false, 128),
-            (54, true, false, 136),
-        ] {
-            let mut run = RoomRun::load(&map, "lvl_b-16", actor(x)).unwrap();
-            run.enable_ordinary_dash();
+        let tops = |run: &RoomRun| {
+            let mut rows = run.temple_passage_markers().collect::<Vec<_>>();
+            rows.sort_unstable();
+            rows.into_iter().map(|r| r[1]).collect::<Vec<_>>()
+        };
+        let drive = |run: &mut RoomRun, dash| {
             for tick in 0..65 {
-                let t = run.temple_passage_markers().next().unwrap()[1];
+                let t = tops(run);
                 run.step_with_dash_buttons_lifecycle(
                     &map,
                     RoomInput {
@@ -798,23 +809,37 @@ mod tests {
                     },
                 )
                 .unwrap();
-                // The first pressed frame already rests on the backing floor.
-                if t == 128 && run.temple_passage_markers().next().unwrap()[1] == 134 {
+                // Either button already rests on the backing floor at contact.
+                if t != tops(run) {
                     assert_eq!(run.actor.vertical.axis.position(), 136);
                     assert_eq!(run.actor.vertical.speed, 0.0);
                 }
             }
-            assert!(run.temple_passage_markers().eq([[
-                32,
-                if pressed { 134 } else { 128 },
-                48,
-                136
-            ]]));
-            assert_eq!(run.actor.vertical.axis.position(), y);
-            let mut reload = RoomRun::load(&map, "lvl_b-16", actor(x)).unwrap();
-            reload.inherit_temple_gate(&run);
-            assert!(reload.temple_passage_markers().eq([[32, 128, 48, 136]]));
+        };
+        for (x, dash, marker_y, end_y) in [
+            (40, true, [134, 128], 136),
+            (40, false, [128, 128], 128),
+            (54, true, [128, 128], 136),
+            (280, true, [128, 134], 136),
+            (280, false, [128, 128], 128),
+            (294, true, [128, 128], 136),
+        ] {
+            let mut run = RoomRun::load(&map, "lvl_b-16", actor(x)).unwrap();
+            run.enable_ordinary_dash();
+            drive(&mut run, dash);
+            assert_eq!(tops(&run), marker_y);
+            assert_eq!(run.actor.vertical.axis.position(), end_y);
         }
+        let mut both = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
+        both.enable_ordinary_dash();
+        drive(&mut both, true);
+        assert_eq!(tops(&both), [134, 128]);
+        both.actor = actor(280);
+        drive(&mut both, true);
+        assert_eq!(tops(&both), [134, 134]);
+        let mut reload = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
+        reload.inherit_temple_gate(&both);
+        assert_eq!(tops(&reload), [128, 128]);
         let other = RoomRun::load(&map, "lvl_b-15", actor(40)).unwrap();
         assert_eq!(other.temple_passage_markers().count(), 0);
     }
