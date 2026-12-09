@@ -2,8 +2,9 @@
 
 use super::RoomRun;
 use crate::{
-    locomotion::NormalLocomotion,
+    locomotion::{CollisionProbe, NormalLocomotion},
     map::{Node, Value},
+    movement::PixelAxis,
     room_collision::{coord, SolidRect},
     terrain::TerrainError,
 };
@@ -175,14 +176,63 @@ impl TemplePassage {
     }
 }
 
+/// The west b-16 button has no paired gate and is local to this room load.
+pub(super) struct TempleFloorButton {
+    rest: SolidRect,
+    pressed: bool,
+}
+
+impl TempleFloorButton {
+    pub(super) fn load_b16_west(room: &Node<'_>) -> Option<Self> {
+        room.children
+            .iter()
+            .filter(|node| node.name == "entities")
+            .flat_map(|group| &group.children)
+            .any(|entity| {
+                entity.name == "dashSwitchV"
+                    && coord(entity, "x") == Some(32)
+                    && coord(entity, "y") == Some(128)
+                    && ["ceiling", "persistent"].into_iter().all(|flag| {
+                        entity
+                            .attributes
+                            .iter()
+                            .any(|(key, value)| *key == flag && *value == Value::Bool(false))
+                    })
+            })
+            .then_some(Self {
+                rest: SolidRect {
+                    left: 32,
+                    top: 128,
+                    right: 48,
+                    bottom: 136,
+                },
+                pressed: false,
+            })
+    }
+
+    pub(super) fn marker(&self) -> SolidRect {
+        SolidRect {
+            top: self.rest.top + if self.pressed { 6 } else { 0 },
+            ..self.rest
+        }
+    }
+}
+
 impl RoomRun {
-    /// Closed Temple gate and undepressed switch, with world-space rectangles.
+    /// Temple gates and switches, with world-space rectangles.
     pub fn temple_passage_markers(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
         let [x, y] = [i64::from(self.bounds.left), i64::from(self.bounds.top)];
         self.collision
             .temple_passage_solids
             .iter()
             .flatten()
+            .copied()
+            .chain(
+                self.temple_b16_west_switch
+                    .as_ref()
+                    .filter(|s| s.pressed)
+                    .map(TempleFloorButton::marker),
+            )
             .map(move |rect| {
                 [
                     x + i64::from(rect.left),
@@ -248,6 +298,46 @@ impl RoomRun {
             gate.opened_after = Some(OPEN_TICKS);
             self.temple_floor_pressed[slot] = true;
             self.collision.temple_passage_solids[..2].copy_from_slice(&gate.solids());
+        }
+    }
+
+    pub(super) fn press_b16_west_switch(&mut self, actor: &mut NormalLocomotion, crouched: bool) {
+        let Some(switch) = &mut self.temple_b16_west_switch else {
+            return;
+        };
+        let Some((x, y)) = actor
+            .horizontal
+            .position()
+            .checked_sub(self.bounds.left)
+            .zip(actor.vertical.axis.position().checked_sub(self.bounds.top))
+        else {
+            return;
+        };
+        if switch.pressed
+            || y != switch.rest.top
+            || i64::from(x) + 4 <= i64::from(switch.rest.left)
+            || i64::from(x) - 4 >= i64::from(switch.rest.right)
+        {
+            return;
+        }
+        switch.pressed = true;
+        self.collision.temple_passage_solids[0] = None;
+        // The unpaired switch yields on contact. Land on the backing floor
+        // in that update, without snapping through other local collision.
+        let mut drop = 0;
+        for step in 1..=switch.rest.bottom - switch.rest.top {
+            if self
+                .collision
+                .blocks_posture(CollisionProbe::Down, x, y + step, crouched)
+            {
+                break;
+            }
+            drop = step;
+        }
+        if drop != 0 {
+            if let Some(world_y) = actor.vertical.axis.position().checked_add(drop) {
+                actor.vertical.axis = PixelAxis::new(world_y);
+            }
         }
     }
 
@@ -619,6 +709,114 @@ mod tests {
         b13_return.inherit_temple_gate(&a);
         assert_eq!(b13_return.temple_ceiling_pressed, [true; 4]);
         assert_eq!(b13_return.temple_passage_markers().count(), 0);
+    }
+
+    #[test]
+    fn west_floor_button_needs_a_down_dash_over_its_span() {
+        use crate::{
+            climb::ClimbMotion,
+            movement::Direction,
+            room_run::{DashButtons, DashInput, GripInput, RoomInput},
+        };
+        let entities = |switch_x| Node {
+            name: "entities",
+            attributes: vec![],
+            children: vec![Node {
+                name: "dashSwitchV",
+                attributes: vec![
+                    ("x", Value::Int(switch_x)),
+                    ("y", Value::Int(128)),
+                    ("ceiling", Value::Bool(false)),
+                    ("persistent", Value::Bool(false)),
+                ],
+                children: vec![],
+            }],
+        };
+        let room = |name, switch_x| Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text(name)),
+                ("x", Value::Int(0)),
+                ("y", Value::Int(0)),
+                ("width", Value::Int(160)),
+                ("height", Value::Int(160)),
+            ],
+            children: vec![
+                Node {
+                    name: "solids",
+                    attributes: vec![(
+                        "innerText",
+                        Value::Text((("0".repeat(20) + "\n").repeat(17) + &"1".repeat(20)).into()),
+                    )],
+                    children: vec![],
+                },
+                entities(switch_x),
+            ],
+        };
+        let map = Map {
+            name: "5-MirrorTemple",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![room("lvl_b-16".into(), 32), room("lvl_b-15".into(), 32)],
+                }],
+            },
+        };
+        let actor = |x| NormalLocomotion {
+            horizontal: PixelAxis::new(x),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(109), 0.0),
+        };
+        for (x, dash, pressed, y) in [
+            (40, true, true, 136),
+            (40, false, false, 128),
+            (54, true, false, 136),
+        ] {
+            let mut run = RoomRun::load(&map, "lvl_b-16", actor(x)).unwrap();
+            run.enable_ordinary_dash();
+            for tick in 0..65 {
+                let t = run.temple_passage_markers().next().unwrap()[1];
+                run.step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction: Direction::Neutral,
+                        jump_held: false,
+                    },
+                    GripInput {
+                        held: false,
+                        motion: ClimbMotion::Down,
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: dash && tick == 0,
+                            held: dash && tick < 8,
+                        },
+                        crouch: DashInput::default(),
+                    },
+                )
+                .unwrap();
+                // The first pressed frame already rests on the backing floor.
+                if t == 128 && run.temple_passage_markers().next().unwrap()[1] == 134 {
+                    assert_eq!(run.actor.vertical.axis.position(), 136);
+                    assert_eq!(run.actor.vertical.speed, 0.0);
+                }
+            }
+            assert!(run.temple_passage_markers().eq([[
+                32,
+                if pressed { 134 } else { 128 },
+                48,
+                136
+            ]]));
+            assert_eq!(run.actor.vertical.axis.position(), y);
+            let mut reload = RoomRun::load(&map, "lvl_b-16", actor(x)).unwrap();
+            reload.inherit_temple_gate(&run);
+            assert!(reload.temple_passage_markers().eq([[32, 128, 48, 136]]));
+        }
+        let other = RoomRun::load(&map, "lvl_b-15", actor(40)).unwrap();
+        assert_eq!(other.temple_passage_markers().count(), 0);
     }
 
     #[test]
