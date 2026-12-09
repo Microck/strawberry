@@ -347,3 +347,61 @@ fn temple_b09_lower_pillar_accepts_horizontal_dash_jump_after_leaving_support() 
         }
     }
 }
+
+#[test]
+fn temple_b09_lower_pillar_hyper_retains_the_measured_upward_dash() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        room_run::{DashButtons, DashInput, GripInput, RoomInput, RoomRun},
+    };
+    let map = temple_b09_upper_and_lower_fixture();
+    for (second_press, accepted) in [(14, false), (15, true), (30, true)] {
+        let mut start = actor(4334);
+        start.vertical = NormalVertical::new(PixelAxis::new(-664), 0.0);
+        let mut run = RoomRun::load(&map, "lvl_b-09", start).unwrap();
+        run.enable_ordinary_dash();
+        let mut caught = false;
+        for frame in 0..=second_press + 7 {
+            let pressing_dash = frame == 0 || frame == second_press;
+            let (row, _) = run
+                .step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction: if frame < second_press {
+                            Direction::Right
+                        } else {
+                            Direction::Neutral
+                        },
+                        jump_held: (10..17).contains(&frame),
+                    },
+                    GripInput {
+                        held: false,
+                        motion: if frame < 10 {
+                            ClimbMotion::Down
+                        } else if frame >= second_press {
+                            ClimbMotion::Up
+                        } else {
+                            ClimbMotion::Hold
+                        },
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: pressing_dash,
+                            held: pressing_dash,
+                        },
+                        crouch: DashInput::default(),
+                    },
+                )
+                .unwrap();
+            if frame == 10 {
+                assert!(row.motion.jumped && row.motion.before_move_grounded);
+                assert_eq!(
+                    (run.actor.horizontal_speed, run.actor.vertical.speed),
+                    (325.0, -52.5)
+                );
+            }
+            caught |= run.actor.vertical.speed == -240.0;
+        }
+        assert_eq!(caught, accepted, "second dash at {second_press}");
+    }
+}
