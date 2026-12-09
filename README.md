@@ -8,11 +8,11 @@ lower `b-09` gate, returns to `b-04` for the Depths key, and spends it at the
 `b-06` lock, rides all five red boosters in `b-19`, and climbs into `b-16`,
 where it rides the first red booster, presses both floor switches, and
 starts the grounded mirror scene from the curtain. Both the blank-save and
-standalone replays follow the scene into `void`, break the first cracked
-block, and reach the second block without breaking it. Separate replays
-match the original's free horizontal repeat-dash timing. Dash recharge
-after a cracked-block rebound and the void exit are not yet implemented.
-Mirror Temple is not cleared.
+standalone replays follow the scene into `void`, break the first two
+cracked blocks, and reach the intact third block. Separate replays match
+the original's free horizontal repeat-dash and first cracked-block
+recharge timing. The void exit is not implemented, and Mirror Temple is
+not cleared.
 Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks
