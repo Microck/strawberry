@@ -4939,28 +4939,30 @@ fn mirror_lower_booster_room_registers_and_captures_red_booster() {
         movement::Direction,
         room_run::{DashButtons, GripInput, LifecycleEvent},
     };
-    let mut m = mirror_booster_and_gate_map();
-    m.root.children[0].children[0].attributes[0].1 = Value::Text("lvl_a-03".into());
-    let mut room = RoomRun::load(&m, "lvl_a-03", checkpoint(32, 38)).unwrap();
-    room.enable_ordinary_dash();
-    assert_eq!(room.red_booster_markers().count(), 1);
-    let (_, life) = room
-        .step_with_dash_buttons_lifecycle(
-            &m,
-            RoomInput {
-                direction: Direction::Neutral,
-                jump_held: false,
-            },
-            GripInput::default(),
-            DashButtons::default(),
-        )
-        .unwrap();
-    assert_eq!(life, LifecycleEvent::Active);
-    assert_eq!(room.red_booster_markers().count(), 0);
+    for name in ["lvl_a-03", "lvl_a-05"] {
+        let mut m = mirror_booster_and_gate_map();
+        m.root.children[0].children[0].attributes[0].1 = Value::Text(name.into());
+        let mut room = RoomRun::load(&m, name, checkpoint(32, 38)).unwrap();
+        room.enable_ordinary_dash();
+        assert_eq!(room.red_booster_markers().count(), 1);
+        let (_, life) = room
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(life, LifecycleEvent::Active);
+        assert_eq!(room.red_booster_markers().count(), 0);
 
-    m.name = "synthetic-other-map";
-    let unrelated = RoomRun::load(&m, "lvl_a-03", checkpoint(32, 38)).unwrap();
-    assert_eq!(unrelated.red_booster_markers().count(), 0);
+        m.name = "synthetic-other-map";
+        let unrelated = RoomRun::load(&m, name, checkpoint(32, 38)).unwrap();
+        assert_eq!(unrelated.red_booster_markers().count(), 0);
+    }
 }
 
 #[test]
