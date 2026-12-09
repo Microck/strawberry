@@ -18,15 +18,22 @@ pub(super) struct TemplePassage {
 
 impl TemplePassage {
     pub(super) fn load(room: &Node<'_>) -> Result<Option<Self>, TerrainError> {
+        Self::load_oriented(room, false)
+    }
+
+    pub(super) fn load_floor(room: &Node<'_>) -> Result<Option<Self>, TerrainError> {
+        Self::load_oriented(room, true)
+    }
+
+    fn load_oriented(room: &Node<'_>, floor: bool) -> Result<Option<Self>, TerrainError> {
         const BAD: TerrainError = TerrainError("invalid Mirror Temple passage switch or gate");
         let entities = room
             .children
             .iter()
             .filter(|n| n.name == "entities")
             .flat_map(|group| &group.children);
-        let mut switches = entities
-            .clone()
-            .filter(|entity| entity.name == "dashSwitchH");
+        let switch_kind = if floor { "dashSwitchV" } else { "dashSwitchH" };
+        let mut switches = entities.clone().filter(|entity| entity.name == switch_kind);
         let mut gates = entities.filter(|entity| entity.name == "templeGate");
         let (switch, gate) = match (switches.next(), gates.next()) {
             (Some(switch), Some(gate)) => (switch, gate),
@@ -40,7 +47,7 @@ impl TemplePassage {
         };
         if switches.next().is_some()
             || gates.next().is_some()
-            || !flag(switch, "leftSide", false)
+            || !flag(switch, if floor { "ceiling" } else { "leftSide" }, false)
             || !flag(switch, "persistent", true)
             || !gate.attributes.iter().any(|(k, v)| {
                 *k == "type" && matches!(v, Value::Text(kind) if kind == "NearestSwitch")
@@ -48,20 +55,25 @@ impl TemplePassage {
         {
             return Err(BAD);
         }
-        let rect = |node, height: i32| {
+        let rect = |node, width: i32, height: i32| {
             let left = coord(node, "x").ok_or(BAD)?;
             let top = coord(node, "y").ok_or(BAD)?;
             Ok(SolidRect {
                 left,
                 top,
-                right: left.checked_add(8).ok_or(BAD)?,
+                right: left.checked_add(width).ok_or(BAD)?,
                 bottom: top.checked_add(height).ok_or(BAD)?,
             })
         };
         Ok(Some(Self {
-            switch: rect(switch, 16)?,
+            switch: if floor {
+                rect(switch, 16, 8)?
+            } else {
+                rect(switch, 8, 16)?
+            },
             gate: rect(
                 gate,
+                8,
                 coord(gate, "height")
                     .filter(|h| (1..=256).contains(h))
                     .ok_or(BAD)?,
@@ -97,6 +109,9 @@ impl RoomRun {
     }
 
     pub(super) fn press_temple_gate_switch(&mut self) -> bool {
+        if self.name != "lvl_a-00" {
+            return false;
+        }
         let Some(gate) = &mut self.temple_gate else {
             return false;
         };
@@ -131,6 +146,26 @@ impl RoomRun {
         true
     }
 
+    pub(super) fn press_temple_floor_switch(&mut self, actor: NormalLocomotion) {
+        if self.name != "lvl_a-08" {
+            return;
+        }
+        let Some(gate) = &mut self.temple_gate else {
+            return;
+        };
+        let x = i64::from(actor.horizontal.position()) - i64::from(self.bounds.left);
+        let y = i64::from(actor.vertical.axis.position()) - i64::from(self.bounds.top);
+        if gate.opened_after.is_none()
+            && y == i64::from(gate.switch.top)
+            && x + 4 > i64::from(gate.switch.left)
+            && x - 4 < i64::from(gate.switch.right)
+        {
+            gate.opened_after = Some(OPEN_TICKS);
+            self.temple_floor_pressed = true;
+            self.collision.temple_passage_solids[..2].copy_from_slice(&gate.solids());
+        }
+    }
+
     pub(super) fn advance_temple_gate(&mut self) {
         if let Some(gate) = &mut self.temple_gate {
             gate.opened_after = gate.opened_after.map(|ticks| ticks.saturating_sub(1));
@@ -146,6 +181,7 @@ impl RoomRun {
 
     pub(super) fn inherit_temple_gate(&mut self, previous: &RoomRun) {
         self.temple_switch_pressed = previous.temple_switch_pressed;
+        self.temple_floor_pressed = previous.temple_floor_pressed;
         self.temple_ceiling_pressed = previous.temple_ceiling_pressed;
         if let Some(gates) = &mut self.temple_ceiling {
             for (pair, pressed) in gates.pairs.iter_mut().zip(self.temple_ceiling_pressed) {
@@ -153,7 +189,9 @@ impl RoomRun {
             }
             self.collision.temple_passage_solids = gates.solids();
         }
-        if self.temple_switch_pressed {
+        if self.name == "lvl_a-00" && self.temple_switch_pressed
+            || self.name == "lvl_a-08" && self.temple_floor_pressed
+        {
             if let Some(gate) = &mut self.temple_gate {
                 gate.opened_after = Some(0);
                 self.collision.temple_passage_solids[..2].copy_from_slice(&gate.solids());

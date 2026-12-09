@@ -4941,7 +4941,12 @@ fn mirror_scoped_rooms_register_and_capture_red_boosters() {
     };
     for name in ["lvl_a-03", "lvl_a-05", "lvl_a-08"] {
         let mut m = mirror_booster_and_gate_map();
-        m.root.children[0].children[0].attributes[0].1 = Value::Text(name.into());
+        let room = &mut m.root.children[0].children[0];
+        room.attributes[0].1 = Value::Text(name.into());
+        // This fixture covers boosters without another room's gate pair.
+        room.children[1]
+            .children
+            .retain(|node| node.name == "booster");
         let mut room = RoomRun::load(&m, name, checkpoint(32, 38)).unwrap();
         room.enable_ordinary_dash();
         assert_eq!(room.red_booster_markers().count(), 1);
@@ -5510,5 +5515,90 @@ fn temple_stationary_crystal_accepts_contact_but_not_edge_tangency() {
             )
             .unwrap();
         assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn mirror_upper_floor_switch_requires_a_downward_contact_and_retracts_the_gate() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let room = &mut m.root.children[0].children[0];
+    room.attributes[0].1 = Value::Text("lvl_a-08".into());
+    let nodes = &mut room.children[1].children;
+    nodes.remove(0);
+    nodes[0].name = "dashSwitchV";
+    nodes[0].attributes = vec![
+        ("x", Value::Int(148)),
+        ("y", Value::Int(48)),
+        ("ceiling", Value::Bool(false)),
+        ("persistent", Value::Bool(true)),
+    ];
+    nodes[1].attributes[0].1 = Value::Int(112);
+    let step = |run: &mut RoomRun, direction, motion, pressed| {
+        let (_, phase) = run
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction,
+                    jump_held: false,
+                },
+                GripInput {
+                    held: false,
+                    motion,
+                },
+                DashButtons {
+                    ordinary: DashInput {
+                        pressed,
+                        held: pressed,
+                    },
+                    ..DashButtons::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(phase, LifecycleEvent::Active);
+    };
+
+    let mut closed = RoomRun::load(&m, "lvl_a-08", checkpoint(92, 64)).unwrap();
+    closed.enable_ordinary_dash();
+    for _ in 0..50 {
+        step(&mut closed, Direction::Right, ClimbMotion::Hold, false);
+    }
+    assert_eq!(closed.actor.horizontal.position(), 108);
+    assert_eq!(closed.temple_passage_markers().count(), 2);
+
+    for (x, direction, motion, pressed, opens) in [
+        (154, Direction::Neutral, ClimbMotion::Down, true, true),
+        (134, Direction::Neutral, ClimbMotion::Down, true, false),
+        (154, Direction::Neutral, ClimbMotion::Hold, false, false),
+        (154, Direction::Left, ClimbMotion::Hold, true, false),
+    ] {
+        let mut run = RoomRun::load(&m, "lvl_a-08", checkpoint(x, 32)).unwrap();
+        run.enable_ordinary_dash();
+        for update in 0..19 {
+            step(&mut run, direction, motion, pressed && update == 0);
+            if run.temple_passage_markers().count() == 1 {
+                break;
+            }
+        }
+        assert_eq!(
+            run.temple_passage_markers().count(),
+            if opens { 1 } else { 2 }
+        );
+        if opens {
+            for _ in 0..22 {
+                step(&mut run, Direction::Neutral, ClimbMotion::Hold, false);
+                assert_eq!(run.temple_passage_markers().count(), 1);
+            }
+            step(&mut run, Direction::Neutral, ClimbMotion::Hold, false);
+            assert_eq!(run.temple_passage_markers().count(), 0);
+            for _ in 0..49 {
+                step(&mut run, Direction::Left, ClimbMotion::Hold, false);
+            }
+            assert!(run.actor.horizontal.position() < 108);
+        }
     }
 }
