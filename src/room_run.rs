@@ -3748,6 +3748,12 @@ impl RoomRun {
                 ));
             }
             Recovery::Active => {
+                if self.mirror_b16_scene_locked() {
+                    let row = self
+                        .step_b16_scene_lead(input)
+                        .ok_or(TerrainError("invalid Temple curtain walk"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
                 if self.mirror_theo_locked() {
                     let row = self
                         .step_mirror_theo(input)
@@ -3879,6 +3885,7 @@ impl RoomRun {
                     self.advance_temple_behind_gate();
                     self.advance_b16_floor_weight()
                         .ok_or(TerrainError("invalid Temple button support"))?;
+                    self.observe_b16_scene_entry(before_clouds);
                 }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
                     if self.clutter_press.is_none() && !self.resort_buttons.is_empty() {
