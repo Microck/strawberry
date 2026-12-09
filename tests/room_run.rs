@@ -5118,3 +5118,121 @@ fn mirror_temple_return_gate_closes_only_when_cleared() {
     }
     assert_eq!(late.actor.horizontal.position(), 260);
 }
+
+#[test]
+fn mirror_shaft_ceiling_switches_open_only_their_own_gate_and_persist() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, SideExit},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let shaft = &mut m.root.children[0].children[0];
+    shaft.attributes[0].1 = Value::Text("lvl_a-05".into());
+    let switch = |x| Node {
+        name: "dashSwitchV",
+        attributes: vec![
+            ("x", Value::Int(x)),
+            ("y", Value::Int(32)),
+            ("ceiling", Value::Bool(true)),
+            ("persistent", Value::Bool(true)),
+        ],
+        children: vec![],
+    };
+    let gate = |x| Node {
+        name: "templeGate",
+        attributes: vec![
+            ("x", Value::Int(x)),
+            ("y", Value::Int(32)),
+            ("height", Value::Int(32)),
+            ("type", Value::Text("NearestSwitch".into())),
+        ],
+        children: vec![],
+    };
+    shaft.children[1].children = vec![gate(144), switch(24), gate(48), switch(160)];
+    let tick = |room: &mut RoomRun, horizontal, vertical, pressed| {
+        room.step_with_dash_buttons_lifecycle(
+            &m,
+            RoomInput {
+                direction: horizontal,
+                jump_held: false,
+            },
+            GripInput {
+                held: false,
+                motion: vertical,
+            },
+            DashButtons {
+                ordinary: DashInput {
+                    pressed,
+                    held: pressed,
+                },
+                ..DashButtons::default()
+            },
+        )
+        .unwrap()
+        .0
+    };
+    let normal = |room: &mut RoomRun, horizontal| tick(room, horizontal, ClimbMotion::Hold, false);
+    let load = |x| {
+        let mut r = RoomRun::load(&m, "lvl_a-05", checkpoint(x, 64)).unwrap();
+        r.enable_ordinary_dash();
+        r
+    };
+    let closed = [
+        [24, 32, 40, 40],
+        [48, 32, 56, 64],
+        [160, 32, 176, 40],
+        [144, 32, 152, 64],
+    ];
+    let mut negative = load(168);
+    tick(&mut negative, Direction::Left, ClimbMotion::Hold, true);
+    for _ in 0..28 {
+        normal(&mut negative, Direction::Neutral);
+    }
+    assert_eq!(
+        negative.temple_passage_markers().collect::<Vec<_>>(),
+        closed
+    );
+
+    for (x, contact, remaining) in [
+        (
+            32,
+            [closed[1], closed[2], closed[3]],
+            [closed[2], closed[3]],
+        ),
+        (
+            168,
+            [closed[0], closed[1], closed[3]],
+            [closed[0], closed[1]],
+        ),
+    ] {
+        let mut run = load(x);
+        assert_eq!(run.temple_passage_markers().collect::<Vec<_>>(), closed);
+        tick(&mut run, Direction::Neutral, ClimbMotion::Up, true);
+        for _ in 0..16 {
+            if run.temple_passage_markers().count() == 3 {
+                break;
+            }
+            tick(&mut run, Direction::Neutral, ClimbMotion::Up, false);
+        }
+        assert_eq!(run.temple_passage_markers().collect::<Vec<_>>(), contact);
+        for _ in 0..22 {
+            normal(&mut run, Direction::Neutral);
+        }
+        assert_eq!(run.temple_passage_markers().collect::<Vec<_>>(), contact);
+        normal(&mut run, Direction::Neutral);
+        assert_eq!(run.temple_passage_markers().collect::<Vec<_>>(), remaining);
+        if x == 168 {
+            let leave = (0..100).find_map(|_| normal(&mut run, Direction::Right).side_exit);
+            assert_eq!(leave, Some(SideExit::Right));
+            let mut other = run.enter_side_room(&m, SideExit::Right).unwrap();
+            let ret = (0..60).find_map(|_| normal(&mut other, Direction::Left).side_exit);
+            assert_eq!(ret, Some(SideExit::Left));
+            let again = other.enter_side_room(&m, SideExit::Left).unwrap();
+            assert_eq!(
+                again.temple_passage_markers().collect::<Vec<_>>(),
+                remaining
+            );
+        }
+    }
+}

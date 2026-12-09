@@ -497,6 +497,8 @@ pub struct RoomRun {
     active_red_booster: Option<usize>,
     temple_gate: Option<room_temple_gate::TemplePassage>,
     temple_behind_gate: Option<room_temple_gate::TempleBehindGate>,
+    temple_ceiling: Option<room_temple_gate::CeilingPassages>,
+    temple_ceiling_pressed: [bool; 2],
     temple_switch_pressed: bool,
     boost_auto_pause: bool,
     travel_platforms: Vec<TravelPlatform>,
@@ -682,8 +684,16 @@ impl RoomRun {
         } else {
             None
         };
+        let temple_ceiling = if map.name == "5-MirrorTemple" && name == "lvl_a-05" {
+            room_temple_gate::CeilingPassages::load(room)?
+        } else {
+            None
+        };
         if let Some(gate) = &temple_gate {
-            collision.temple_passage_solids = gate.solids();
+            collision.temple_passage_solids[..2].copy_from_slice(&gate.solids());
+        }
+        if let Some(gates) = &temple_ceiling {
+            collision.temple_passage_solids = gates.solids();
         }
         let clouds = collision.load_clouds(room)?;
         let travel_platforms = collision.load_travel_platforms(room)?;
@@ -790,6 +800,8 @@ impl RoomRun {
             boost_auto_pause: false,
             temple_gate,
             temple_behind_gate,
+            temple_ceiling,
+            temple_ceiling_pressed: [false; 2],
             temple_switch_pressed: false,
             travel_platforms,
             wind,
@@ -5425,6 +5437,9 @@ impl RoomRun {
             {
                 motion.blocked_x = horizontal;
                 motion.blocked_y = vertical;
+                if vertical && dash.resolved_aim()[1] < 0.0 {
+                    self.press_temple_ceiling_switch(actor, crouched);
+                }
                 if vertical && dash.resolved_aim()[1] > 0.0 {
                     let x = actor.horizontal.position().checked_sub(bounds.left)?;
                     let y = actor.vertical.axis.position().checked_sub(bounds.top)?;
