@@ -52,6 +52,10 @@ impl TempleCrystal {
                 crystals.extend(Self::load_stationary(room, [4016, -608])?);
                 Ok(crystals)
             }
+            ("5-MirrorTemple", "lvl_b-07") => {
+                // Both measured early approaches hit this east-opening crystal.
+                Self::load_stationary(room, [3752, -704])
+            }
             ("5-MirrorTemple", "lvl_b-13") => {
                 // The center column and the pair beside the upper swap
                 // block have separate controls; leave the wall rows out.
