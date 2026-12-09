@@ -718,6 +718,7 @@ impl RoomRun {
         let mut collision = RoomCollision::from_room(room)?;
         let temple_gate = match (map.name, name) {
             ("5-MirrorTemple", "lvl_a-00") => room_temple_gate::TemplePassage::load(room)?,
+            ("5-MirrorTemple", "lvl_b-09") => room_temple_gate::TemplePassage::load_b09(room),
             ("5-MirrorTemple", "lvl_a-08" | "lvl_b-00") => {
                 room_temple_gate::TemplePassage::load_floor(room)?
             }
@@ -738,9 +739,13 @@ impl RoomRun {
             None
         };
         if let Some(gate) = &temple_gate {
-            collision.temple_passage_solids[..2].copy_from_slice(&gate.solids());
-        }
-        if map.name == "5-MirrorTemple" && name == "lvl_b-09" {
+            let solids = if name == "lvl_b-09" {
+                gate.b09_solids()
+            } else {
+                gate.solids()
+            };
+            collision.temple_passage_solids[..2].copy_from_slice(&solids);
+        } else if map.name == "5-MirrorTemple" && name == "lvl_b-09" {
             collision.temple_passage_solids[room_temple_gate::B09_CLOSED_GATE_SLOT] =
                 room_temple_gate::load_b09_closed_gate(room);
         }

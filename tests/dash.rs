@@ -542,3 +542,103 @@ fn temple_b09_lower_booster_captures_upward_dash_and_launches_straight_up() {
         assert_eq!((caught, launched), (expected, expected), "{x}");
     }
 }
+
+#[test]
+fn temple_b09_red_flight_presses_ceiling_switch_and_delays_gate_opening() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        map::{Node, Value},
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent, RoomInput, RoomRun},
+    };
+    let mut map = temple_b09_upper_and_lower_fixture();
+    let room = &mut map.root.children[0].children[0];
+    let solids = room
+        .children
+        .iter_mut()
+        .find(|node| node.name == "solids")
+        .unwrap();
+    let Value::Text(tiles) = &mut solids.attributes[0].1 else {
+        unreachable!()
+    };
+    let mut rows: Vec<_> = tiles.lines().map(str::to_owned).collect();
+    rows[1] = format!("{}11{}", "0".repeat(35), "0".repeat(3));
+    *tiles = rows.join("\n").into();
+    let entities = room
+        .children
+        .iter_mut()
+        .find(|node| node.name == "entities")
+        .unwrap();
+    entities.children.extend([
+        Node {
+            name: "templeGate",
+            attributes: vec![
+                ("x", Value::Int(264)),
+                ("y", Value::Int(104)),
+                ("height", Value::Int(40)),
+                ("type", Value::Text("NearestSwitch".into())),
+            ],
+            children: vec![],
+        },
+        Node {
+            name: "dashSwitchV",
+            attributes: vec![
+                ("x", Value::Int(280)),
+                ("y", Value::Int(16)),
+                ("ceiling", Value::Bool(true)),
+                ("persistent", Value::Bool(false)),
+            ],
+            children: vec![],
+        },
+    ]);
+    let mut start = actor(4445);
+    start.vertical = NormalVertical::new(PixelAxis::new(-659), 142.5);
+    let mut run = RoomRun::load(&map, "lvl_b-09", start).unwrap();
+    run.enable_ordinary_dash();
+    let gate = [4424, -720, 4432, -680];
+    let switch = [4440, -808, 4456, -800];
+    assert!(run.temple_passage_markers().eq([gate, switch]));
+    let mut pressed = None;
+    let mut opened = false;
+    for frame in 0..100 {
+        let (_, life) = run
+            .step_with_dash_buttons_lifecycle(
+                &map,
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                },
+                GripInput {
+                    held: false,
+                    motion: ClimbMotion::Up,
+                },
+                DashButtons {
+                    ordinary: DashInput {
+                        pressed: frame == 0,
+                        held: frame == 0,
+                    },
+                    crouch: DashInput::default(),
+                },
+            )
+            .unwrap();
+        assert_eq!(life, LifecycleEvent::Active);
+        if pressed.is_none() && !run.temple_passage_markers().any(|m| m == switch) {
+            pressed = Some(frame);
+            assert_eq!(run.actor.vertical.axis.position(), -789);
+            assert_eq!(run.actor.vertical.speed, -240.0);
+        }
+        let age = pressed.map(|press| frame - press);
+        if age == Some(3) {
+            assert_eq!(run.actor.vertical.axis.position(), -797);
+            assert_eq!(run.actor.vertical.speed, 0.0);
+        }
+        if age == Some(23) {
+            assert!(run.temple_passage_markers().next().is_none());
+            opened = true;
+            break;
+        }
+        assert!(run.temple_passage_markers().any(|m| m == gate));
+    }
+    assert!(opened);
+    let reload = RoomRun::load(&map, "lvl_b-09", start).unwrap();
+    assert!(reload.temple_passage_markers().eq([gate, switch]));
+}
