@@ -3,8 +3,8 @@
 Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
-Blank-save Linux replays record five preview clears and reach the first
-Depths room in Mirror Temple after collecting and using the key. Other
+Blank-save Linux replays record five preview clears and reach Mirror Temple's
+second Depths room (`b-01`) after Theo's mirror scene and the east gate. Other
 replays reach the lower a-05 passage and activate the three swap blocks
 in a-02. The Temple clear and full reference parity are not verified.
 In Golden Ridge, Enter stands in for gondola dialogue. Hold Space to rise
