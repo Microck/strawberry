@@ -423,7 +423,21 @@ impl RoomRun {
                     (Some(64), Some(80), [1, 0], Direction::Right)
                         | (Some(272), Some(168), [-1, 0], Direction::Left)
                 );
-            if grip.motion == ClimbMotion::Up && (from_a01 || from_a12) {
+            // The measured central-shaft press leaves the rightward flight
+            // from the western upper Depths booster, not the other anchors.
+            let from_b02 = self.name == "lvl_b-02"
+                && anchor[0].checked_sub(self.bounds.left) == Some(72)
+                && anchor[1].checked_sub(self.bounds.top) == Some(136)
+                && aim == [1, 0]
+                && input.direction == Direction::Neutral
+                && matches!(
+                    self.actor
+                        .horizontal
+                        .position()
+                        .checked_sub(self.bounds.left),
+                    Some(152..=160)
+                );
+            if grip.motion == ClimbMotion::Up && (from_a01 || from_a12 || from_b02) {
                 let fresh = buttons.is_some_and(|b| b.ordinary.pressed && !b.crouch.pressed);
                 // The ordinary 0.08 s input window covers the press and
                 // four later updates at 60 Hz. Release cancels the buffer.

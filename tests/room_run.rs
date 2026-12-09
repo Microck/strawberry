@@ -6480,6 +6480,80 @@ fn temple_b02_upward_flight_chains_the_two_measured_upper_boosters() {
 }
 
 #[test]
+fn temple_b02_turns_the_measured_red_flight_up_only_on_the_center_press() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+    let m = temple_b02_booster_fixture();
+    for (x, press, turns) in [(140, true, false), (156, false, false), (156, true, true)] {
+        let mut r = RoomRun::load(&m, "lvl_b-02", checkpoint(72, 110)).unwrap();
+        r.enable_ordinary_dash();
+        let mut reached = false;
+        for _ in 0..100 {
+            let at_upper = !r
+                .red_booster_markers()
+                .any(|rect| rect == [64, 128, 80, 144]);
+            let (_, event) = r
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput {
+                        direction: if at_upper {
+                            Direction::Right
+                        } else {
+                            Direction::Neutral
+                        },
+                        jump_held: false,
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+            if r.actor.horizontal.position() == x && r.actor.horizontal_speed == 240.0 {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "cannot stage the measured horizontal flight");
+        let y = r.actor.vertical.axis.position();
+        for tick in 0..10 {
+            let pressed = press && tick == 0;
+            let (_, event) = r
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput {
+                        direction: Direction::Neutral,
+                        jump_held: false,
+                    },
+                    GripInput {
+                        held: false,
+                        motion: ClimbMotion::Up,
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed,
+                            held: pressed,
+                        },
+                        crouch: DashInput::default(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+        }
+        if turns {
+            assert_eq!(r.actor.horizontal.position(), x);
+            assert_eq!(r.actor.vertical.speed, -240.0);
+            assert!(r.actor.vertical.axis.position() < y);
+        } else {
+            assert_eq!(r.actor.vertical.axis.position(), y);
+            assert_eq!(r.actor.horizontal_speed, 240.0);
+        }
+    }
+}
+
+#[test]
 fn temple_b11_ceiling_gate_keeps_its_measured_delay_and_contact() {
     temple_depths_ceiling_gate_checks("lvl_b-11");
 }
