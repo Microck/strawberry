@@ -182,6 +182,10 @@ impl TempleVoid {
             self.speed[0] -= speed_x.signum() * (700.0 * REFERENCE_DT);
             if steer_x == 0.0 {
                 self.speed[0] -= speed_x.signum() * (400.0 * REFERENCE_DT);
+            } else if steer_x.signum() != speed_x.signum() {
+                // Reversing during this transition reaches the ordinary
+                // speed cap before steering can reduce it any further.
+                self.speed[0] = speed_x.signum() * self.speed[0].abs().max(120.0);
             }
         } else {
             for (speed, d) in self.speed.iter_mut().zip(direction) {
@@ -1785,6 +1789,10 @@ mod tests {
             if !accepted {
                 row(&mut repeat, Direction::Left, DashButtons::default());
                 assert!(repeat.temple_void.as_ref().unwrap().speed[0] > 0.0);
+            }
+            if delay == 18 {
+                row(&mut repeat, Direction::Left, DashButtons::default());
+                assert_eq!(repeat.temple_void.as_ref().unwrap().speed[0], 120.0);
             }
             assert_eq!(repeat.actor, parked);
         }
