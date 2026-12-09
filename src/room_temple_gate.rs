@@ -1,6 +1,6 @@
 //! Room-scoped Mirror Temple switches, gate collision, and persistence.
 
-use super::RoomRun;
+use super::{RoomRun, REFERENCE_DT};
 use crate::{
     locomotion::{CollisionProbe, NormalLocomotion},
     map::{Node, Value},
@@ -180,6 +180,8 @@ impl TemplePassage {
 pub(super) struct TempleFloorButton {
     rest: SolidRect,
     pressed: bool,
+    weight: f32,
+    weight_speed: f32,
 }
 
 impl TempleFloorButton {
@@ -207,12 +209,33 @@ impl TempleFloorButton {
                     bottom: 136,
                 },
                 pressed: false,
+                weight: 0.0,
+                weight_speed: 0.0,
             })
     }
 
+    fn advance_weight(&mut self, riding: bool) {
+        let acceleration = 200.0 * REFERENCE_DT;
+        if riding {
+            self.weight_speed = self.weight_speed.max(0.0) + acceleration;
+            self.weight = (self.weight + self.weight_speed * REFERENCE_DT).min(2.0);
+            if self.weight == 2.0 {
+                self.weight_speed = 0.0;
+            }
+        } else {
+            self.weight_speed = self.weight_speed.min(0.0) - acceleration;
+            self.weight = (self.weight + self.weight_speed * REFERENCE_DT).max(0.0);
+            if self.weight == 0.0 {
+                self.weight_speed = 0.0;
+            }
+        }
+    }
+
     pub(super) fn marker(&self) -> SolidRect {
+        let shift = self.weight.round_ties_even() as i32;
         SolidRect {
-            top: self.rest.top + if self.pressed { 6 } else { 0 },
+            top: self.rest.top + if self.pressed { 6 } else { shift },
+            bottom: self.rest.bottom + if self.pressed { 0 } else { shift },
             ..self.rest
         }
     }
@@ -302,6 +325,43 @@ impl RoomRun {
         }
     }
 
+    pub(super) fn advance_b16_floor_weight(&mut self) -> Option<()> {
+        if self.temple_b16_floor_switches.iter().all(Option::is_none) {
+            return Some(());
+        }
+        let x = self
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(self.bounds.left)?;
+        let y = self
+            .actor
+            .vertical
+            .axis
+            .position()
+            .checked_sub(self.bounds.top)?;
+        for (slot, switch) in self.temple_b16_floor_switches.iter_mut().enumerate() {
+            let Some(switch) = switch.as_mut().filter(|s| !s.pressed) else {
+                continue;
+            };
+            let before = switch.marker();
+            // Sample contact after player movement, including the landing
+            // and step-off updates. Carry the rider by the collider's whole
+            // pixels; keep the fractional actor carry separate.
+            let riding = self.actor.vertical.speed >= 0.0 && before.supports(x, y);
+            switch.advance_weight(riding);
+            let after = switch.marker();
+            self.collision.temple_passage_solids[slot] = Some(after);
+            if riding && before.top != after.top {
+                self.actor
+                    .vertical
+                    .axis
+                    .advance((after.top - before.top) as f32)?;
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn press_b16_floor_switch(&mut self, actor: &mut NormalLocomotion, crouched: bool) {
         let Some((x, y)) = actor
             .horizontal
@@ -320,7 +380,7 @@ impl RoomRun {
                     .as_mut()
                     .filter(|switch| {
                         !switch.pressed
-                            && y == switch.rest.top
+                            && y == switch.marker().top
                             && i64::from(x) + 4 > i64::from(switch.rest.left)
                             && i64::from(x) - 4 < i64::from(switch.rest.right)
                     })
@@ -811,17 +871,30 @@ mod tests {
                 .unwrap();
                 // Either button already rests on the backing floor at contact.
                 if t != tops(run) {
-                    assert_eq!(run.actor.vertical.axis.position(), 136);
+                    let expected_y = if dash {
+                        136
+                    } else {
+                        run.temple_b16_floor_switches
+                            .iter()
+                            .flatten()
+                            .find(|switch| {
+                                switch.rest.supports(run.actor.horizontal.position(), 128)
+                            })
+                            .unwrap()
+                            .marker()
+                            .top
+                    };
+                    assert_eq!(run.actor.vertical.axis.position(), expected_y);
                     assert_eq!(run.actor.vertical.speed, 0.0);
                 }
             }
         };
         for (x, dash, marker_y, end_y) in [
             (40, true, [134, 128], 136),
-            (40, false, [128, 128], 128),
+            (40, false, [130, 128], 130),
             (54, true, [128, 128], 136),
             (280, true, [128, 134], 136),
-            (280, false, [128, 128], 128),
+            (280, false, [128, 130], 130),
             (294, true, [128, 128], 136),
         ] {
             let mut run = RoomRun::load(&map, "lvl_b-16", actor(x)).unwrap();
@@ -842,6 +915,32 @@ mod tests {
         assert_eq!(tops(&reload), [128, 128]);
         let other = RoomRun::load(&map, "lvl_b-15", actor(40)).unwrap();
         assert_eq!(other.temple_passage_markers().count(), 0);
+    }
+
+    #[test]
+    fn b16_floor_weight_depresses_and_releases_at_observed_whole_pixels() {
+        let mut button = TempleFloorButton {
+            rest: SolidRect {
+                left: 0,
+                top: 16,
+                right: 16,
+                bottom: 24,
+            },
+            pressed: false,
+            weight: 0.0,
+            weight_speed: 0.0,
+        };
+        for top in [16, 16, 16, 17, 17, 17, 18, 18, 18] {
+            button.advance_weight(true);
+            assert_eq!(button.marker().top, top);
+            assert_eq!(button.marker().bottom, top + 8);
+        }
+        for top in [18, 18, 18, 17, 17, 17, 16, 16, 16] {
+            button.advance_weight(false);
+            assert_eq!(button.marker().top, top);
+        }
+        assert!(!button.pressed);
+        assert_eq!(button.marker(), button.rest);
     }
 
     #[test]

@@ -3866,6 +3866,8 @@ impl RoomRun {
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
                     self.advance_temple_behind_gate();
+                    self.advance_b16_floor_weight()
+                        .ok_or(TerrainError("invalid Temple button support"))?;
                 }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
                     if self.clutter_press.is_none() && !self.resort_buttons.is_empty() {
