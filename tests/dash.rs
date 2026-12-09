@@ -650,16 +650,18 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
         map::{Map, Node, Value},
         room_run::{GripInput, RoomInput, RoomRun},
     };
-    for (chapter, entity, entity_x, tile, matched) in [
-        ("5-MirrorTemple", "spikesUp", 360, 45, true),
-        ("5-MirrorTemple", "spikesUp", 368, 45, false),
-        ("unrelated", "spikesUp", 360, 45, false),
-        ("5-MirrorTemple", "spinner", 744, 92, true),
-        ("5-MirrorTemple", "spinner", 752, 92, false),
-        ("unrelated", "spinner", 744, 92, false),
+    for (chapter, entity, entity_x, tile, matched, remainder) in [
+        ("5-MirrorTemple", "spikesUp", 360, 45, true, 0.25),
+        ("5-MirrorTemple", "spikesUp", 368, 45, false, 0.25),
+        ("unrelated", "spikesUp", 360, 45, false, 0.25),
+        ("5-MirrorTemple", "spinner", 744, 92, true, 0.25),
+        ("5-MirrorTemple", "spinner", 752, 92, false, 0.25),
+        ("unrelated", "spinner", 744, 92, false, 0.25),
+        ("5-MirrorTemple", "spikesUp", 912, 114, true, 0.103_1),
+        ("5-MirrorTemple", "spikesUp", 920, 114, false, 0.103_1),
     ] {
         let start_x = 5248 + tile as i32 * 8 - 4;
-        let width = tile + 3;
+        let width = tile + 8;
         let map = Map {
             name: chapter,
             root: Node {
@@ -698,15 +700,38 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
                             Node {
                                 name: "entities",
                                 attributes: vec![],
-                                children: vec![Node {
-                                    name: entity,
-                                    attributes: vec![
-                                        ("x", Value::Int(entity_x)),
-                                        ("y", Value::Int(80)),
-                                        ("width", Value::Int(8)),
-                                    ],
-                                    children: vec![],
-                                }],
+                                children: [
+                                    Node {
+                                        name: entity,
+                                        attributes: vec![
+                                            ("x", Value::Int(entity_x)),
+                                            ("y", Value::Int(80)),
+                                            ("width", Value::Int(8)),
+                                        ],
+                                        children: vec![],
+                                    },
+                                    Node {
+                                        name: "booster",
+                                        attributes: vec![
+                                            ("x", Value::Int(936)),
+                                            ("y", Value::Int(96)),
+                                            ("red", Value::Bool(true)),
+                                        ],
+                                        children: vec![],
+                                    },
+                                    Node {
+                                        name: "booster",
+                                        attributes: vec![
+                                            ("x", Value::Int(960)),
+                                            ("y", Value::Int(96)),
+                                            ("red", Value::Bool(true)),
+                                        ],
+                                        children: vec![],
+                                    },
+                                ]
+                                .into_iter()
+                                .take(if tile == 114 { 3 } else { 1 })
+                                .collect(),
                             },
                         ],
                     }],
@@ -717,6 +742,9 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
         start.vertical = NormalVertical::new(PixelAxis::new(-273), 0.0);
         let mut run = RoomRun::load(&map, "lvl_b-19", start).unwrap();
         run.enable_ordinary_dash();
+        if tile == 114 {
+            assert!(run.red_booster_markers().eq([[6176, -288, 6192, -272]]));
+        }
         for _ in 0..40 {
             run.step_with_dash(
                 RoomInput {
@@ -734,14 +762,14 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
         if !matched {
             assert_ne!(
                 run.actor.vertical.axis,
-                PixelAxis::from_snapshot(-289, 0.25).unwrap()
+                PixelAxis::from_snapshot(-289, remainder).unwrap()
             );
             continue;
         }
         assert_eq!(run.actor.horizontal.position(), start_x);
         assert_eq!(
             run.actor.vertical.axis,
-            PixelAxis::from_snapshot(-289, 0.25).unwrap()
+            PixelAxis::from_snapshot(-289, remainder).unwrap()
         );
         assert_eq!(run.actor.vertical.speed, 0.0);
 
