@@ -5066,7 +5066,12 @@ fn mirror_temple_return_gate_closes_only_when_cleared() {
         movement::Direction,
         room_run::{DashButtons, GripInput, SideExit},
     };
-    for (name, height) in [("lvl_a-01", 40), ("lvl_b-00", 32), ("lvl_b-01", 32)] {
+    for (name, gate_x, height) in [
+        ("lvl_a-01", 8, 40),
+        ("lvl_b-00", 8, 32),
+        ("lvl_b-01", 8, 32),
+        ("lvl_b-02", 16, 32),
+    ] {
         let mut m = mirror_booster_and_gate_map();
         m.root.children[0].children[1].attributes[0].1 = Value::Text(name.into());
         m.root.children[0].children[1].children[1]
@@ -5074,7 +5079,7 @@ fn mirror_temple_return_gate_closes_only_when_cleared() {
             .push(Node {
                 name: "templeGate",
                 attributes: vec![
-                    ("x", Value::Byte(8)),
+                    ("x", Value::Byte(gate_x)),
                     ("y", Value::Byte(64 - height)),
                     ("height", Value::Byte(height)),
                     ("type", Value::Text("CloseBehindPlayer".into())),
@@ -5111,19 +5116,24 @@ fn mirror_temple_return_gate_closes_only_when_cleared() {
         let mut late = load();
         for _ in 0..60 {
             tick(&mut late, Direction::Right);
-            if late.actor.horizontal.position() > 264 {
+            if late.actor.horizontal.position() > 256 + i32::from(gate_x) {
                 break;
             }
             assert_eq!(late.temple_passage_markers().count(), 0);
         }
         assert_eq!(
             late.temple_passage_markers().collect::<Vec<_>>(),
-            vec![[248, i64::from(64 - height), 256, 64]]
+            vec![[
+                240 + i64::from(gate_x),
+                i64::from(64 - height),
+                248 + i64::from(gate_x),
+                64
+            ]]
         );
         for _ in 0..60 {
             assert_eq!(tick(&mut late, Direction::Left).side_exit, None);
         }
-        assert_eq!(late.actor.horizontal.position(), 260);
+        assert_eq!(late.actor.horizontal.position(), 252 + i32::from(gate_x));
     }
 }
 

@@ -694,7 +694,7 @@ impl RoomRun {
             _ => None,
         };
         let temple_behind_gate = if map.name == "5-MirrorTemple"
-            && matches!(name, "lvl_a-01" | "lvl_b-00" | "lvl_b-01")
+            && matches!(name, "lvl_a-01" | "lvl_b-00" | "lvl_b-01" | "lvl_b-02")
         {
             room_temple_gate::TempleBehindGate::load(room)?
         } else {
