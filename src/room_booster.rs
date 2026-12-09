@@ -457,7 +457,16 @@ impl RoomRun {
                         .checked_sub(self.bounds.left),
                     Some(176..=192)
                 );
-            if (grip.motion == ClimbMotion::Up && (from_a01 || from_a12 || from_b02))
+            // The lower red's measured return is already level with the
+            // west lip when this upward cancel clears the short wall.
+            let from_b09_west = self.temple_depths_b09
+                && anchor == [4448, -696]
+                && aim == [-1, 0]
+                && input.direction == Direction::Neutral
+                && matches!(self.actor.horizontal.position(), 4196..=4204)
+                && self.actor.vertical.axis.position() == -689;
+            if (grip.motion == ClimbMotion::Up
+                && (from_a01 || from_a12 || from_b02 || from_b09_west))
                 || (grip.motion == ClimbMotion::Down && from_b09)
             {
                 let fresh = buttons.is_some_and(|b| b.ordinary.pressed && !b.crouch.pressed);
@@ -635,6 +644,169 @@ mod tests {
     use crate::{
         locomotion::NormalLocomotion, map::Map, room_run::LifecycleEvent, vertical::NormalVertical,
     };
+
+    #[test]
+    fn temple_b09_lower_red_can_cancel_up_at_the_measured_west_lip() {
+        use crate::room_run::DashInput;
+        let level = Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text("lvl_b-09".into())),
+                ("x", Value::Int(4160)),
+                ("y", Value::Int(-824)),
+                ("width", Value::Int(320)),
+                ("height", Value::Int(184)),
+            ],
+            children: vec![Node {
+                name: "solids",
+                attributes: vec![("innerText", Value::Text("0".repeat(40).into()))],
+                children: vec![],
+            }],
+        };
+        let map = Map {
+            name: "5-MirrorTemple",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![level],
+                }],
+            },
+        };
+        for (x, y, anchor, direction, motion, pressed, cancels) in [
+            (
+                4204,
+                -689,
+                [4448, -696],
+                [-1, 0],
+                ClimbMotion::Up,
+                true,
+                true,
+            ),
+            (
+                4200,
+                -689,
+                [4448, -696],
+                [-1, 0],
+                ClimbMotion::Up,
+                true,
+                true,
+            ),
+            (
+                4196,
+                -689,
+                [4448, -696],
+                [-1, 0],
+                ClimbMotion::Up,
+                true,
+                true,
+            ),
+            (
+                4208,
+                -689,
+                [4448, -696],
+                [-1, 0],
+                ClimbMotion::Up,
+                true,
+                false,
+            ),
+            (
+                4204,
+                -688,
+                [4448, -696],
+                [-1, 0],
+                ClimbMotion::Up,
+                true,
+                false,
+            ),
+            (
+                4204,
+                -689,
+                [4208, -784],
+                [-1, 0],
+                ClimbMotion::Up,
+                true,
+                false,
+            ),
+            (
+                4204,
+                -689,
+                [4448, -696],
+                [1, 0],
+                ClimbMotion::Up,
+                true,
+                false,
+            ),
+            (
+                4204,
+                -689,
+                [4448, -696],
+                [-1, 0],
+                ClimbMotion::Down,
+                true,
+                false,
+            ),
+            (
+                4204,
+                -689,
+                [4448, -696],
+                [-1, 0],
+                ClimbMotion::Up,
+                false,
+                false,
+            ),
+        ] {
+            let actor = NormalLocomotion {
+                horizontal: PixelAxis::new(x),
+                horizontal_speed: (direction[0] as f32) * 240.0,
+                vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+            };
+            let mut r = RoomRun::load(&map, "lvl_b-09", actor).unwrap();
+            r.enable_ordinary_dash();
+            r.red_boosters.push(RedBooster {
+                anchor,
+                phase: RedPhase::Flight {
+                    aim: direction,
+                    updates: 60,
+                    cancel_buffer: 0,
+                },
+            });
+            r.active_red_booster = Some(0);
+            let input = RoomInput {
+                direction: Direction::Neutral,
+                jump_held: false,
+            };
+            let grip = GripInput {
+                held: false,
+                motion,
+            };
+            let buttons = DashButtons {
+                ordinary: DashInput {
+                    pressed,
+                    held: pressed,
+                },
+                crouch: DashInput::default(),
+            };
+            let (_, life) = r
+                .step_with_dash_buttons_lifecycle(&map, input, grip, buttons)
+                .unwrap();
+            assert_eq!(life, LifecycleEvent::Active);
+            assert_eq!(r.active_red_booster.is_none(), cancels);
+            if cancels {
+                for _ in 0..4 {
+                    let (_, life) = r
+                        .step_with_dash_buttons_lifecycle(&map, input, grip, DashButtons::default())
+                        .unwrap();
+                    assert_eq!(life, LifecycleEvent::Active);
+                }
+                assert_eq!(r.actor.horizontal.position(), x);
+                assert_eq!(r.actor.vertical.axis.position(), y - 4);
+                assert_eq!(r.actor.vertical.speed, -240.0);
+            }
+        }
+    }
 
     #[test]
     fn carried_red_wall_jump_needs_a_fresh_jump_and_the_nearby_wall() {
