@@ -6151,3 +6151,63 @@ fn temple_shelf_samples_held_launch_jump_without_changing_late_dash_inputs() {
     m.name = "synthetic-other-map";
     assert_eq!(play(&m, 2974, &control), (169.705_63, -169.705_63, false));
 }
+
+#[test]
+fn temple_b01b_swap_supports_an_idle_hand_without_enabling_other_rooms() {
+    use strawberry_parity::{climb::ClimbMotion, movement::Direction, room_run::GripInput};
+
+    let settle = |name: &'static str, y: i32| {
+        let mut m = map();
+        m.name = "5-MirrorTemple";
+        let level = &mut m.root.children[0].children[0];
+        level.attributes = vec![
+            ("name", Value::Text(name.into())),
+            ("x", Value::Int(0)),
+            ("y", Value::Int(0)),
+            ("width", Value::Int(96)),
+            ("height", Value::Int(64)),
+        ];
+        level.children[0].attributes[0].1 = Value::Text(("000000000000\n").repeat(8).into());
+        level.children.push(Node {
+            name: "entities",
+            attributes: vec![],
+            children: vec![Node {
+                name: "swapBlock",
+                attributes: vec![
+                    ("x", Value::Byte(32)),
+                    ("y", Value::Byte(24)),
+                    ("width", Value::Byte(16)),
+                    ("height", Value::Byte(32)),
+                ],
+                children: vec![Node {
+                    name: "node",
+                    attributes: vec![("x", Value::Byte(64)), ("y", Value::Byte(24))],
+                    children: vec![],
+                }],
+            }],
+        });
+        let mut r = RoomRun::load(&m, name, checkpoint(28, y)).unwrap();
+        for _ in 0..15 {
+            r.step_with_lifecycle(
+                &m,
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                },
+                GripInput {
+                    held: true,
+                    motion: ClimbMotion::Hold,
+                },
+            )
+            .unwrap();
+        }
+        (r.actor.vertical.axis.position(), r.actor.vertical.speed)
+    };
+
+    // The feet intersect the face while the lower hand reaches its top edge.
+    assert_eq!(settle("lvl_b-01b", 31), (31, 0.0));
+    // Both hands start above the face, so the high grab still slips.
+    assert!(settle("lvl_b-01b", 28).0 > 28);
+    // The same synthetic mover in another room keeps its prior response.
+    assert!(settle("lvl_b-02", 31).0 > 31);
+}
