@@ -4,10 +4,10 @@ Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
 Blank-save Linux reaches Mirror Temple's `b-04` key room through the `b-02`
-north shaft, uses the `b-07` dash refill, and enters `b-08` with five earlier
-preview clears. A separate staged route collects and uses the Depths key,
-then catches the first red booster in `b-19`. Other verified routes reach
-the three `b-03` boosters and the optional `b-22` cassette room. The blank-save
+north shaft, uses the `b-07` and `b-08` dash refills, and enters `b-09` with
+five earlier preview clears. Separate staged play collects and uses the Depths
+key and catches the first `b-19` red booster. Other verified routes catch all
+three `b-03` boosters and reach the optional `b-22` cassette room. The blank-save
 run has not joined the Depths key route or cleared the Temple.
 Other replays reach the lower a-05 passage and activate the three swap blocks
 in a-02.
