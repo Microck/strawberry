@@ -216,7 +216,7 @@ pub(crate) fn temple_locks(
     collision: &mut RoomCollision,
 ) -> Result<RoomLockState, TerrainError> {
     let (keys, locks) = match name {
-        "lvl_a-08" => (load_locks(room, name, &inventory)?.0, Vec::new()),
+        "lvl_a-08" | "lvl_b-04" => (load_locks(room, name, &inventory)?.0, Vec::new()),
         "lvl_a-13" => {
             let (_, mut locks) = load_locks(room, name, &inventory)?;
             for lock in &mut locks {

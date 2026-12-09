@@ -5720,20 +5720,35 @@ fn mirror_central_upward_red_flight_survives_only_its_verified_room_handoff() {
 
 #[test]
 fn temple_a08_key_has_a_contact_boundary_and_persists_over_a_round_trip() {
+    check_temple_key_round_trip("lvl_a-08", "lvl_a-12", 55, 64, (43, 64));
+}
+
+#[test]
+fn temple_b04_depths_key_is_not_picked_up_below_and_persists_over_a_round_trip() {
+    check_temple_key_round_trip("lvl_b-04", "lvl_b-05", 30, 39, (32, 63));
+}
+
+fn check_temple_key_round_trip(
+    pickup_room: &'static str,
+    adjacent_room: &'static str,
+    key_y: u8,
+    pickup_y: i32,
+    miss: (i32, i32),
+) {
     use strawberry_parity::{
         movement::Direction,
         room_run::{DashButtons, GripInput, LifecycleEvent, SideExit},
     };
     let mut m = mirror_booster_and_gate_map();
     let rooms = &mut m.root.children[0].children;
-    rooms[0].attributes[0].1 = Value::Text("lvl_a-08".into());
-    rooms[1].attributes[0].1 = Value::Text("lvl_a-12".into());
+    rooms[0].attributes[0].1 = Value::Text(pickup_room.into());
+    rooms[1].attributes[0].1 = Value::Text(adjacent_room.into());
     rooms[0].children[1].children = vec![Node {
         name: "key",
         attributes: vec![
             ("id", Value::Byte(4)),
             ("x", Value::Byte(32)),
-            ("y", Value::Byte(55)),
+            ("y", Value::Byte(key_y)),
         ],
         children: vec![],
     }];
@@ -5753,16 +5768,16 @@ fn temple_a08_key_has_a_contact_boundary_and_persists_over_a_round_trip() {
         assert_eq!(event, LifecycleEvent::Active);
         row.side_exit
     };
-    let stage = |x| {
-        let mut r = RoomRun::load(&m, "lvl_a-08", checkpoint(x, 64)).unwrap();
+    let stage = |x, y| {
+        let mut r = RoomRun::load(&m, pickup_room, checkpoint(x, y)).unwrap();
         r.enable_ordinary_dash();
         r
     };
-    let mut miss = stage(43);
+    let mut miss = stage(miss.0, miss.1);
     step(&mut miss, Direction::Neutral);
     assert_eq!(miss.resort_key_count(), 0);
     assert_eq!(miss.resort_lock_markers().count(), 1);
-    let mut r = stage(32);
+    let mut r = stage(32, pickup_y);
     for _ in 0..5 {
         step(&mut r, Direction::Neutral);
     }
@@ -5773,14 +5788,14 @@ fn temple_a08_key_has_a_contact_boundary_and_persists_over_a_round_trip() {
         .unwrap();
     assert_eq!(side, SideExit::Right);
     let mut next = r.enter_side_room(&m, side).unwrap();
-    assert_eq!(next.name, "lvl_a-12");
+    assert_eq!(next.name, adjacent_room);
     assert_eq!(next.resort_key_count(), 1);
     let side = (0..45)
         .find_map(|_| step(&mut next, Direction::Left))
         .unwrap();
     assert_eq!(side, SideExit::Left);
     let back = next.enter_side_room(&m, side).unwrap();
-    assert_eq!(back.name, "lvl_a-08");
+    assert_eq!(back.name, pickup_room);
     assert_eq!(back.resort_key_count(), 1);
     assert_eq!(back.resort_lock_markers().count(), 0);
 }
