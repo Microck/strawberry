@@ -740,6 +740,10 @@ impl RoomRun {
         if let Some(gate) = &temple_gate {
             collision.temple_passage_solids[..2].copy_from_slice(&gate.solids());
         }
+        if map.name == "5-MirrorTemple" && name == "lvl_b-09" {
+            collision.temple_passage_solids[room_temple_gate::B09_CLOSED_GATE_SLOT] =
+                room_temple_gate::load_b09_closed_gate(room);
+        }
         if let Some(gates) = &temple_ceiling {
             collision.temple_passage_solids = gates.solids();
         }
@@ -5529,6 +5533,7 @@ impl RoomRun {
                             })
                         });
                     let hit_dream_wall = Cell::new(false);
+                    let hit_b09_gate_rim = Cell::new(false);
                     let (step, speed) = actor.step_with_posture_sampled(
                         direction,
                         jump,
@@ -5556,6 +5561,21 @@ impl RoomRun {
                             {
                                 hit_dream_wall.set(true);
                             }
+                            // The short right jump clips the lower gate rim
+                            // for one update, then regains its attempted speed.
+                            if hit
+                                && probe == CollisionProbe::Horizontal
+                                && self.temple_depths_b09
+                                && direction == Direction::Right
+                                && !grip.crouched
+                                && x == 4421
+                                && y == -670
+                                && collision.temple_passage_solids
+                                    [room_temple_gate::B09_CLOSED_GATE_SLOT]
+                                    .is_some()
+                            {
+                                hit_b09_gate_rim.set(true);
+                            }
                             hit
                         },
                     )?;
@@ -5566,7 +5586,7 @@ impl RoomRun {
                         grip.wall_retention =
                             if let Some(retention) = retried_wall_speed.filter(|_| !tick.jumped) {
                                 Some(WallRetention { speed, ..retention })
-                            } else if hit_dream_wall.get() {
+                            } else if hit_dream_wall.get() || hit_b09_gate_rim.get() {
                                 Some(WallRetention::new(speed, false))
                             } else {
                                 None

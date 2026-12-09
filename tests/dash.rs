@@ -405,3 +405,90 @@ fn temple_b09_lower_pillar_hyper_retains_the_measured_upward_dash() {
         assert_eq!(caught, accepted, "second dash at {second_press}");
     }
 }
+
+#[test]
+fn temple_b09_closed_gate_rim_clips_then_restores_the_short_jump_speed() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        map::{Node, Value},
+        room_run::{DashButtons, DashInput, GripInput, RoomInput, RoomRun},
+    };
+    for added_gate in [false, true] {
+        let mut map = temple_b09_upper_and_lower_fixture();
+        if added_gate {
+            let room = &mut map.root.children[0].children[0];
+            let entities = room
+                .children
+                .iter_mut()
+                .find(|node| node.name == "entities")
+                .unwrap();
+            entities.children.push(Node {
+                name: "templeGate",
+                attributes: vec![
+                    ("x", Value::Int(264)),
+                    ("y", Value::Int(104)),
+                    ("height", Value::Int(40)),
+                    ("type", Value::Text("NearestSwitch".into())),
+                ],
+                children: vec![],
+            });
+        }
+        let mut start = actor(4334);
+        start.horizontal = PixelAxis::from_snapshot(4334, -0.5).unwrap();
+        start.vertical = NormalVertical::new(PixelAxis::new(-664), 0.0);
+        let mut run = RoomRun::load(&map, "lvl_b-09", start).unwrap();
+        run.enable_ordinary_dash();
+        assert_eq!(
+            run.temple_passage_markers().next(),
+            added_gate.then_some([4424, -720, 4432, -680])
+        );
+        for frame in 0..=29 {
+            let (row, _) = run
+                .step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction: Direction::Right,
+                        jump_held: (10..17).contains(&frame),
+                    },
+                    GripInput {
+                        held: false,
+                        motion: if frame < 10 {
+                            ClimbMotion::Down
+                        } else {
+                            ClimbMotion::Hold
+                        },
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: frame == 0,
+                            held: frame == 0,
+                        },
+                        crouch: DashInput::default(),
+                    },
+                )
+                .unwrap();
+            let a = run.actor;
+            let x = a.horizontal.position() as f32 + a.horizontal.remainder();
+            let y = a.vertical.axis.position() as f32 + a.vertical.axis.remainder();
+            match frame {
+                23 => {
+                    let expected_x = if added_gate { 4420.0 } else { 4423.126 };
+                    assert!((x - expected_x).abs() < 0.002, "{x}");
+                    assert_eq!(row.motion.blocked_x, added_gate);
+                    assert_eq!(y, -669.25);
+                }
+                24 => {
+                    let expected_x = if added_gate { 4424.406 } else { 4427.532 };
+                    assert!((x - expected_x).abs() < 0.002, "{x}");
+                    assert!((a.horizontal_speed - 264.333).abs() < 0.002);
+                }
+                29 => {
+                    let expected_x = if added_gate { 4_445.35 } else { 4448.476 };
+                    assert!((x - expected_x).abs() < 0.002, "{x}");
+                    assert!((y + 658.75).abs() < 0.002);
+                }
+                _ => {}
+            }
+        }
+    }
+}
