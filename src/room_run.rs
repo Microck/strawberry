@@ -919,6 +919,7 @@ impl RoomRun {
                         | "lvl_b-03"
                         | "lvl_b-06"
                         | "lvl_b-09"
+                        | "lvl_b-16"
                         | "lvl_b-19"
                 ) {
                 room_booster::RedBooster::load(room, name)?
