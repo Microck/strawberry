@@ -5362,3 +5362,102 @@ fn temple_upward_red_flight_slides_a_narrow_corner_without_ignoring_a_ceiling() 
         }
     }
 }
+
+#[test]
+fn temple_north_red_cancel_reuses_the_normal_upward_dash_after_charge() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent},
+    };
+    for (name, y, elapsed, held_ticks, cancel_after) in [
+        ("lvl_a-01", 39, 9, 1, None),
+        ("lvl_a-01", 39, 10, 0, None),
+        ("lvl_a-01", 39, 10, 1, Some(0)),
+        ("lvl_a-01", 39, 6, 8, Some(4)),
+        ("lvl_a-01", 39, 4, 8, None),
+        ("lvl_a-01", 55, 10, 1, None),
+        ("lvl_a-05", 39, 10, 1, None),
+    ] {
+        let mut m = mirror_booster_and_gate_map();
+        m.root.children[0].children.truncate(1);
+        let room = &mut m.root.children[0].children[0];
+        room.attributes[0].1 = Value::Text(name.into());
+        let entities = &mut room.children[1].children;
+        entities.truncate(1);
+        entities.push(Node {
+            name: "booster",
+            attributes: vec![
+                ("red", Value::Bool(true)),
+                ("x", Value::Byte(32)),
+                ("y", Value::Byte(48)),
+            ],
+            children: vec![],
+        });
+
+        let mut room = RoomRun::load(&m, name, checkpoint(32, y)).unwrap();
+        room.enable_ordinary_dash();
+        let step = |room: &mut RoomRun, direction, motion, pressed, held| {
+            let (_, event) = room
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput {
+                        direction,
+                        jump_held: false,
+                    },
+                    GripInput {
+                        held: false,
+                        motion,
+                    },
+                    DashButtons {
+                        ordinary: DashInput { pressed, held },
+                        ..DashButtons::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+        };
+        let pos = |room: &RoomRun| {
+            (
+                room.actor.horizontal.position(),
+                room.actor.vertical.axis.position(),
+            )
+        };
+
+        step(
+            &mut room,
+            Direction::Neutral,
+            ClimbMotion::Hold,
+            false,
+            false,
+        );
+        assert_eq!(room.red_booster_markers().count(), 1);
+        step(&mut room, Direction::Right, ClimbMotion::Hold, true, true);
+        for _ in 0..3 + elapsed {
+            step(&mut room, Direction::Right, ClimbMotion::Hold, false, false);
+        }
+        let (x, y) = pos(&room);
+        assert_eq!(x, 32 + 4 * elapsed);
+        for now in 0..10 {
+            step(
+                &mut room,
+                Direction::Neutral,
+                ClimbMotion::Up,
+                now == 0 && held_ticks > 0,
+                now < held_ticks,
+            );
+            let expected = match cancel_after {
+                Some(cancel) if now >= cancel => {
+                    let rise = 4 * (now - cancel - 3).max(0);
+                    (x + 4 * cancel, y - rise)
+                }
+                _ => (x + 4 * (now + 1), y),
+            };
+            assert_eq!(pos(&room), expected, "{name} age {elapsed} tick {now}");
+            if cancel_after.is_some_and(|cancel| now == cancel + 4) {
+                assert_eq!(room.actor.vertical.speed, -240.0);
+            }
+        }
+        assert_eq!(room.red_booster_markers().count(), 1);
+    }
+}
