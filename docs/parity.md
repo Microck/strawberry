@@ -40,7 +40,8 @@ parity until separately tested.
 4. **Campaign:** expand fixture and smoke coverage chapter by chapter, review
    remaining differences, then validate the exact distributed binary.
 
-Use one focused branch/PR at a time, keep fixtures reproducible, and document
-every known mismatch. Do not bring Releste source into the repository unless
+Use one focused branch/PR per claim, keep fixtures reproducible, and document
+every known mismatch. See [contributor coordination](../CONTRIBUTING.md) for
+parallel work on independent scopes. Do not bring Releste source into the repository unless
 its license for the exact revision and any provenance concerns are resolved;
 design and published behavior can be assessed separately.

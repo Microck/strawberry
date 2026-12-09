@@ -4,7 +4,8 @@ from pathlib import Path
 
 ALLOWED = {
     ".gitignore", ".github/workflows/ci.yml", "Cargo.toml", "Cargo.lock",
-    "rust-toolchain.toml", "README.md", "docs/parity.md", "docs/trace-v1.md",
+    "rust-toolchain.toml", "README.md", "AGENTS.md", "CONTRIBUTING.md",
+    "docs/parity.md", "docs/trace-v1.md",
     "src/lib.rs", "src/main.rs", "tests/parity.rs", "tests/fixtures/same.tsv",
     "tests/fixtures/changed.tsv", "scripts/check_tracked.py",
     "scripts/check_reference.py", "scripts/test_check_reference.py",
