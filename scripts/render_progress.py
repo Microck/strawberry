@@ -47,7 +47,7 @@ CHECKED = {
     "vertical": ("vertical-oracle", "update_fall_cap update_velocity move_axis"),
     "wind": ("wind-motion", "step"),
 }
-PREVIEWS = set(CHECKED) | {"campaign", "lib", "resort_lobby", "resort_clutter", "resort_pursuit", "room_lock", "sdl_audio", "sdl_dialogue", "sdl_frontend", "sdl_menu", "sdl_terrain"}
+PREVIEWS = set(CHECKED) | {"campaign", "lib", "resort_lobby", "resort_clutter", "resort_pursuit", "room_lock", "room_ordinary_dash", "sdl_audio", "sdl_dialogue", "sdl_frontend", "sdl_menu", "sdl_terrain"}
 PALETTE = {
     "checked": ("#26bd42", "#16802d", "Reference-tested"),
     "partial": ("#4e95e8", "#285587", "In progress"),
