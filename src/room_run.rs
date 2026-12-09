@@ -477,7 +477,7 @@ pub struct RoomRun {
     dead_end_down_portals: Vec<SolidRect>,
     dust_spinners: Vec<DustSpinner>,
     dust_death: bool,
-    temple_crystals: Vec<room_temple_crystal::MountedCrystal>,
+    temple_crystals: Vec<room_temple_crystal::TempleCrystal>,
     temple_crystal_death: bool,
     rooftop_death: bool,
     lobby: Option<Lobby>,
@@ -790,11 +790,12 @@ impl RoomRun {
             },
             mirror_phone_done: false,
             ridge_movers,
-            temple_crystals: if map.name == "5-MirrorTemple" && name == "lvl_a-05" {
-                room_temple_crystal::MountedCrystal::load(room, &swap_blocks)?
-            } else {
-                Vec::new()
-            },
+            temple_crystals: room_temple_crystal::TempleCrystal::load(
+                map.name,
+                name,
+                room,
+                &swap_blocks,
+            )?,
             temple_crystal_death: false,
             swap_blocks,
             boosters: GreenBooster::load(room)?,
