@@ -452,6 +452,7 @@ struct SpawnRedirect {
 
 pub struct RoomRun {
     pub name: String,
+    temple_depths_roof: bool,
     pub bounds: Bounds,
     pub collision: RoomCollision,
     pub actor: NormalLocomotion,
@@ -756,6 +757,7 @@ impl RoomRun {
             .transpose()?;
         Ok(Self {
             name: name.to_owned(),
+            temple_depths_roof: map.name == "5-MirrorTemple" && name == "lvl_b-01",
             bounds,
             collision,
             actor,
@@ -5448,6 +5450,14 @@ impl RoomRun {
                     }
                 }
             }
+            let roof = self.temple_depths_roof
+                && actor.vertical.axis.position() == 11
+                && collision.tile_blocks_posture(
+                    actor.horizontal.position().checked_sub(bounds.left)?,
+                    10i32.checked_sub(bounds.top)?,
+                    crouched,
+                )
+                && dash.keep_roof_contact(phase);
             if let DashTick::Contact {
                 horizontal,
                 vertical,
@@ -5506,15 +5516,16 @@ impl RoomRun {
                     }
                 }
             }
-            let tile_side = tile_contact.get()
-                && matches!(
-                    phase,
-                    DashTick::Contact {
-                        horizontal: true,
-                        vertical: false
-                    }
-                );
-            if phase == DashTick::Exit || tile_side && !dash.has_remaining_ticks() {
+            let continuing_tile = roof
+                || tile_contact.get()
+                    && matches!(
+                        phase,
+                        DashTick::Contact {
+                            horizontal: true,
+                            vertical: false
+                        }
+                    );
+            if phase == DashTick::Exit || continuing_tile && !dash.has_remaining_ticks() {
                 // A free dash leaves automatic jump enabled until landing or
                 // another launch. Near the apex the normal gravity step still
                 // treats Jump as held, even if the player released the button.
@@ -5540,7 +5551,9 @@ impl RoomRun {
                 }
             }
             control.active = match phase {
-                DashTick::Contact { .. } if tile_side && dash.has_remaining_ticks() => Some(dash),
+                DashTick::Contact { .. } if continuing_tile && dash.has_remaining_ticks() => {
+                    Some(dash)
+                }
                 DashTick::Contact { .. } | DashTick::Exit => None,
                 _ => Some(dash),
             };
