@@ -6666,7 +6666,7 @@ fn temple_b13_loads_measured_center_and_upper_crystals_only() {
 }
 
 #[test]
-fn temple_b03_first_crystal_edges_and_two_boosters_are_scoped() {
+fn temple_b03_first_crystal_edges_and_three_boosters_are_scoped() {
     use strawberry_parity::{
         movement::Direction,
         room_run::{DashButtons, GripInput, LifecycleEvent},
@@ -6692,6 +6692,7 @@ fn temple_b03_first_crystal_edges_and_two_boosters_are_scoped() {
         ("booster", 144, 144),
         ("booster", 32, 112),
         ("booster", 184, 32),
+        ("booster", 200, 32),
     ]
     .into_iter()
     .map(|(name, x, y)| {
@@ -6710,9 +6711,11 @@ fn temple_b03_first_crystal_edges_and_two_boosters_are_scoped() {
         let mut r = RoomRun::load(&m, "lvl_b-03", checkpoint(x, y)).unwrap();
         r.enable_ordinary_dash();
         assert!(r.temple_crystal_centers().eq([[3736, -480], [3688, -504]]));
-        assert!(r
-            .red_booster_markers()
-            .eq([[3656, -512, 3672, -496], [3544, -544, 3560, -528]]));
+        assert!(r.red_booster_markers().eq([
+            [3656, -512, 3672, -496],
+            [3544, -544, 3560, -528],
+            [3696, -624, 3712, -608],
+        ]));
         r
     };
     let step = |r: &mut RoomRun| {
@@ -6742,11 +6745,14 @@ fn temple_b03_first_crystal_edges_and_two_boosters_are_scoped() {
     }
     let first = [3656, -512, 3672, -496];
     let second = [3544, -544, 3560, -528];
+    let third = [3696, -624, 3712, -608];
     for (x, y, anchor, expected) in [
         (3664, -531, first, true),
         (3650, -515, first, false),
         (3552, -566, second, true),
         (3573, -566, second, false),
+        (3704, -646, third, true),
+        (3725, -646, third, false),
     ] {
         let mut r = begin(x, y);
         let caught = (0..35).any(|_| {

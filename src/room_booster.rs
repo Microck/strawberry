@@ -51,9 +51,11 @@ impl RedBooster {
                         position,
                         (Some(72), Some(448) | Some(136)) | (Some(248), Some(136))
                     ),
-                    "lvl_b-03" => {
-                        matches!(position, (Some(144), Some(144)) | (Some(32), Some(112)))
-                    }
+                    // Only the three measured boosters on the west key approach.
+                    "lvl_b-03" => matches!(
+                        position,
+                        (Some(144), Some(144)) | (Some(32), Some(112)) | (Some(184), Some(32))
+                    ),
                     _ => true,
                 }
             })
