@@ -850,7 +850,13 @@ impl RoomRun {
             red_boosters: if map.name == "5-MirrorTemple"
                 && matches!(
                     name,
-                    "lvl_a-00" | "lvl_a-01" | "lvl_a-03" | "lvl_a-05" | "lvl_a-08" | "lvl_a-12"
+                    "lvl_a-00"
+                        | "lvl_a-01"
+                        | "lvl_a-03"
+                        | "lvl_a-05"
+                        | "lvl_a-08"
+                        | "lvl_a-12"
+                        | "lvl_b-02"
                 ) {
                 room_booster::RedBooster::load(room, name)?
             } else {

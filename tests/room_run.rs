@@ -6321,3 +6321,69 @@ fn temple_b01b_jump_uses_the_returning_swap_face_lift() {
     assert_eq!(vertical, -105.0);
     assert_eq!(play(Direction::Right, true), (true, 0.0, -105.0));
 }
+
+#[test]
+fn temple_b02_loads_and_launches_only_the_lower_booster() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let rooms = &mut m.root.children[0].children;
+    rooms.truncate(1);
+    let room = &mut rooms[0];
+    room.attributes = vec![
+        ("name", Value::Text("lvl_b-02".into())),
+        ("x", Value::Int(0)),
+        ("y", Value::Int(0)),
+        ("width", Value::Int(320)),
+        ("height", Value::Int(520)),
+    ];
+    room.children[0].attributes[0].1 =
+        Value::Text(format!("{}{}", ("0".repeat(40) + "\n").repeat(64), "1".repeat(40)).into());
+    room.children[1].children = [(72, 448), (72, 136), (248, 136)]
+        .into_iter()
+        .map(|(x, y)| Node {
+            name: "booster",
+            attributes: vec![
+                ("x", Value::Int(x)),
+                ("y", Value::Int(y)),
+                ("red", Value::Bool(true)),
+            ],
+            children: vec![],
+        })
+        .collect();
+
+    for (x, y, caught) in [
+        (72, 408, true),
+        (90, 408, false),
+        (72, 96, false),
+        (248, 96, false),
+    ] {
+        let mut r = RoomRun::load(&m, "lvl_b-02", checkpoint(x, y)).unwrap();
+        r.enable_ordinary_dash();
+        assert!(r.red_booster_markers().eq([[64, 440, 80, 456]]));
+        let mut launched = false;
+        for _ in 0..52 {
+            let (row, event) = r
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    RoomInput {
+                        direction: Direction::Neutral,
+                        jump_held: false,
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+            assert!(row.side_exit.is_none());
+            if r.actor.horizontal_speed == 240.0 {
+                launched = true;
+                break;
+            }
+        }
+        assert_eq!(launched, caught);
+        assert_eq!(r.red_booster_markers().count(), usize::from(!caught));
+    }
+}

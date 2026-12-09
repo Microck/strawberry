@@ -42,13 +42,15 @@ impl RedBooster {
                         .any(|(k, v)| *k == "red" && *v == Value::Bool(true))
             })
             .filter(|entity| {
-                // In a-12 only the two boosters on the key return loop
-                // have been reference-tested. Leave the lower one alone.
-                name != "lvl_a-12"
-                    || matches!(
-                        (coord(entity, "x"), coord(entity, "y")),
-                        (Some(64), Some(80)) | (Some(272), Some(168))
-                    )
+                let position = (coord(entity, "x"), coord(entity, "y"));
+                match name {
+                    // Only the two boosters on the verified a-12 key loop.
+                    "lvl_a-12" => matches!(position, (Some(64), Some(80)) | (Some(272), Some(168))),
+                    // The initial lower catch in this room is verified separately
+                    // from the two later launch points higher up the shaft.
+                    "lvl_b-02" => position == (Some(72), Some(448)),
+                    _ => true,
+                }
             })
             .map(|entity| {
                 let axis = |key| {
