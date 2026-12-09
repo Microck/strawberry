@@ -155,7 +155,7 @@ fn temple_b09_upper_and_lower_fixture() -> strawberry_parity::map::Map<'static> 
             Node {
                 name: "entities",
                 attributes: vec![],
-                children: [(48, 40), (288, 128)]
+                children: [(48, 40), (288, 128), (280, 85)]
                     .into_iter()
                     .map(|(x, y)| Node {
                         name: "booster",
@@ -185,7 +185,7 @@ fn temple_b09_upper_and_lower_fixture() -> strawberry_parity::map::Map<'static> 
 }
 
 #[test]
-fn temple_b09_admits_only_the_measured_upper_red_booster() {
+fn temple_b09_upper_booster_remains_independent_of_lower() {
     use strawberry_parity::room_run::{DashButtons, GripInput, LifecycleEvent, RoomInput, RoomRun};
     let map = temple_b09_upper_and_lower_fixture();
     let mark = [4200, -792, 4216, -776];
@@ -194,7 +194,9 @@ fn temple_b09_admits_only_the_measured_upper_red_booster() {
         start.vertical = NormalVertical::new(PixelAxis::new(-792), 0.0);
         let mut run = RoomRun::load(&map, "lvl_b-09", start).unwrap();
         run.enable_ordinary_dash();
-        assert!(run.red_booster_markers().eq([mark]));
+        assert!(run
+            .red_booster_markers()
+            .eq([mark, [4440, -704, 4456, -688]]));
         let mut caught = false;
         let mut launched = false;
         for update in 0..64 {
@@ -214,7 +216,7 @@ fn temple_b09_admits_only_the_measured_upper_red_booster() {
                 )
                 .unwrap();
             assert_eq!(life, LifecycleEvent::Active);
-            caught |= run.red_booster_markers().next().is_none();
+            caught |= !run.red_booster_markers().any(|marker| marker == mark);
             launched |= caught
                 && run.actor.horizontal_speed == 240.0
                 && run.actor.vertical.axis.position() == -777;
@@ -490,5 +492,53 @@ fn temple_b09_closed_gate_rim_clips_then_restores_the_short_jump_speed() {
                 _ => {}
             }
         }
+    }
+}
+
+#[test]
+fn temple_b09_lower_booster_captures_upward_dash_and_launches_straight_up() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        room_run::{DashButtons, DashInput, GripInput, LifecycleEvent, RoomInput, RoomRun},
+    };
+    let map = temple_b09_upper_and_lower_fixture();
+    let lower = [4440, -704, 4456, -688];
+    for (x, expected) in [(4432, false), (4445, true), (4448, true), (4464, false)] {
+        let mut start = actor(x);
+        start.vertical = NormalVertical::new(PixelAxis::new(-659), 142.5);
+        let mut run = RoomRun::load(&map, "lvl_b-09", start).unwrap();
+        run.enable_ordinary_dash();
+        let mut caught = false;
+        let mut launched = false;
+        for update in 0..=37 {
+            let (_, life) = run
+                .step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction: Direction::Neutral,
+                        jump_held: false,
+                    },
+                    GripInput {
+                        held: false,
+                        motion: ClimbMotion::Up,
+                    },
+                    DashButtons {
+                        ordinary: DashInput {
+                            pressed: update == 0,
+                            held: update == 0,
+                        },
+                        crouch: DashInput::default(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(life, LifecycleEvent::Active);
+            caught |= !run.red_booster_markers().any(|marker| marker == lower);
+            launched |= caught
+                && run.actor.horizontal.position() == 4448
+                && run.actor.vertical.axis.position() == -693
+                && run.actor.horizontal_speed == 0.0
+                && run.actor.vertical.speed == -240.0;
+        }
+        assert_eq!((caught, launched), (expected, expected), "{x}");
     }
 }
