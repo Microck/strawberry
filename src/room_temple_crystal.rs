@@ -46,6 +46,12 @@ impl TempleCrystal {
                 }
                 Ok(crystals)
             }
+            ("5-MirrorTemple", "lvl_b-04") => {
+                // Only the two measured contacts at the base of the shaft.
+                let mut crystals = Self::load_stationary(room, [3984, -608])?;
+                crystals.extend(Self::load_stationary(room, [4016, -608])?);
+                Ok(crystals)
+            }
             ("5-MirrorTemple", "lvl_b-13") => {
                 // The center column and the pair beside the upper swap
                 // block have separate controls; leave the wall rows out.

@@ -6846,3 +6846,69 @@ fn temple_b03_first_crystal_edges_and_three_boosters_are_scoped() {
         assert_eq!(caught, expected, "booster catch from ({x}, {y})");
     }
 }
+
+#[test]
+fn temple_b04_loads_only_the_measured_lower_crystal_pair() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    m.root.children[0].children.truncate(1);
+    let room = &mut m.root.children[0].children[0];
+    room.attributes = vec![
+        ("name", Value::Text("lvl_b-04".into())),
+        ("x", Value::Int(3840)),
+        ("y", Value::Int(-744)),
+        ("width", Value::Int(320)),
+        ("height", Value::Int(216)),
+    ];
+    room.children[0].attributes[0].1 = Value::Text(
+        format!(
+            "{}{}",
+            ("0".repeat(40)
+                + "
+")
+            .repeat(26),
+            "1".repeat(40)
+        )
+        .into(),
+    );
+    room.children[1].children = [(144, 136), (176, 136), (144, 120), (176, 120)]
+        .into_iter()
+        .map(|(x, y)| Node {
+            name: "spinner",
+            attributes: vec![("x", Value::Int(x)), ("y", Value::Int(y))],
+            children: vec![],
+        })
+        .chain([Node {
+            name: "player",
+            attributes: vec![("x", Value::Int(120)), ("y", Value::Int(200))],
+            children: vec![],
+        }])
+        .collect();
+    for (x, y, expected) in [
+        (3990, -595, LifecycleEvent::Died),
+        (3995, -600, LifecycleEvent::Died),
+        (4005, -599, LifecycleEvent::Died),
+        (4010, -594, LifecycleEvent::Died),
+        (4000, -600, LifecycleEvent::Active),
+        (4000, -620, LifecycleEvent::Active),
+    ] {
+        let mut r = RoomRun::load(&m, "lvl_b-04", checkpoint(x, y)).unwrap();
+        r.enable_ordinary_dash();
+        assert!(r.temple_crystal_centers().eq([[3984, -608], [4016, -608]]));
+        let (_, actual) = r
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(actual, expected, "contact from ({x}, {y})");
+    }
+}
