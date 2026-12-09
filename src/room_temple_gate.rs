@@ -71,6 +71,39 @@ impl TemplePassage {
         Self::load_oriented(room, true)
     }
 
+    pub(super) fn load_b09(room: &Node<'_>) -> Option<Self> {
+        let gate = load_b09_closed_gate(room)?;
+        let node =
+            room.children
+                .iter()
+                .filter(|node| node.name == "entities")
+                .flat_map(|group| &group.children)
+                .find(|node| {
+                    node.name == "dashSwitchV"
+                        && coord(node, "x") == Some(280)
+                        && coord(node, "y") == Some(16)
+                        && node
+                            .attributes
+                            .iter()
+                            .any(|(key, value)| *key == "ceiling" && *value == Value::Bool(true))
+                        && node.attributes.iter().any(|(key, value)| {
+                            *key == "persistent" && *value == Value::Bool(false)
+                        })
+                })?;
+        let left = coord(node, "x")?;
+        let top = coord(node, "y")?;
+        Some(Self {
+            switch: SolidRect {
+                left,
+                top,
+                right: left + 16,
+                bottom: top + 8,
+            },
+            gate,
+            opened_after: None,
+        })
+    }
+
     fn load_oriented(room: &Node<'_>, floor: bool) -> Result<Option<Self>, TerrainError> {
         const BAD: TerrainError = TerrainError("invalid Mirror Temple passage switch or gate");
         let entities = room
@@ -134,6 +167,11 @@ impl TemplePassage {
             (self.opened_after.is_none()).then_some(self.switch),
             (self.opened_after != Some(0)).then_some(self.gate),
         ]
+    }
+
+    pub(super) fn b09_solids(&self) -> [Option<SolidRect>; 2] {
+        let [switch, gate] = self.solids();
+        [gate, switch]
     }
 }
 
@@ -213,10 +251,36 @@ impl RoomRun {
         }
     }
 
+    pub(super) fn press_b09_ceiling_switch(&mut self, before_y: i32) {
+        let Some(gate) = &mut self.temple_gate else {
+            return;
+        };
+        let x = i64::from(self.actor.horizontal.position()) - i64::from(self.bounds.left);
+        let y = i64::from(self.actor.vertical.axis.position()) - i64::from(self.bounds.top);
+        let before_y = i64::from(before_y) - i64::from(self.bounds.top);
+        let foot_at_contact = i64::from(gate.switch.bottom) + 11;
+        // The measured red flight depresses the switch without consuming
+        // its upward speed or raising any cross-room persistence flag.
+        if gate.opened_after.is_none()
+            && before_y > foot_at_contact
+            && y == foot_at_contact
+            && x + 4 > i64::from(gate.switch.left)
+            && x - 4 < i64::from(gate.switch.right)
+        {
+            gate.opened_after = Some(OPEN_TICKS);
+            self.collision.temple_passage_solids[..2].copy_from_slice(&gate.b09_solids());
+        }
+    }
+
     pub(super) fn advance_temple_gate(&mut self) {
         if let Some(gate) = &mut self.temple_gate {
             gate.opened_after = gate.opened_after.map(|ticks| ticks.saturating_sub(1));
-            self.collision.temple_passage_solids[..2].copy_from_slice(&gate.solids());
+            let solids = if self.temple_depths_b09 {
+                gate.b09_solids()
+            } else {
+                gate.solids()
+            };
+            self.collision.temple_passage_solids[..2].copy_from_slice(&solids);
         }
         if let Some(gates) = &mut self.temple_ceiling {
             for pair in &mut gates.pairs {

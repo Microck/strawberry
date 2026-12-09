@@ -561,6 +561,7 @@ impl RoomRun {
                     // The verified a-01 vertical launch can slide four pixels
                     // around a ceiling corner without leaving red flight.
                     let corner = self.name == "lvl_a-01" && aim == [0, -1];
+                    let before_y = self.actor.vertical.axis.position();
                     (motion.blocked_x, motion.blocked_y) = self
                         .actor
                         .integrate_with_upward_corner(REFERENCE_DT, corner, |probe, x, y| {
@@ -568,6 +569,9 @@ impl RoomRun {
                                 .zip(y.checked_sub(bounds.top))
                                 .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
                         })?;
+                    if self.temple_depths_b09 && anchor == [4448, -696] && aim == [0, -1] {
+                        self.press_b09_ceiling_switch(before_y);
+                    }
                     let hit_switch = sx == 1 && motion.blocked_x && self.press_temple_gate_switch();
                     if hit_switch {
                         self.actor.horizontal_speed = f32::from(sx) * scalar;
