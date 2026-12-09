@@ -51,6 +51,7 @@ impl RedBooster {
                         position,
                         (Some(72), Some(448) | Some(136)) | (Some(248), Some(136))
                     ),
+                    "lvl_b-03" => position == (Some(144), Some(144)),
                     _ => true,
                 }
             })
