@@ -299,3 +299,51 @@ fn temple_b09_measured_downward_cancel_lands_on_the_lower_pillar() {
         }
     }
 }
+
+#[test]
+fn temple_b09_lower_pillar_accepts_horizontal_dash_jump_after_leaving_support() {
+    use strawberry_parity::room_run::{DashButtons, DashInput, GripInput, RoomInput, RoomRun};
+    let map = temple_b09_upper_and_lower_fixture();
+    for (direction, sign) in [(Direction::Left, -1), (Direction::Right, 1)] {
+        for (lead, accepted) in [(7, true), (8, true), (9, true), (13, false)] {
+            let mut start = actor(4344);
+            start.vertical = NormalVertical::new(PixelAxis::new(-664), 0.0);
+            let mut run = RoomRun::load(&map, "lvl_b-09", start).unwrap();
+            run.enable_ordinary_dash();
+            for frame in 0..=lead + 1 {
+                let (row, _) = run
+                    .step_with_dash_buttons_lifecycle(
+                        &map,
+                        RoomInput {
+                            direction,
+                            jump_held: frame == lead + 1,
+                        },
+                        GripInput::default(),
+                        DashButtons {
+                            ordinary: DashInput {
+                                pressed: frame == 0,
+                                held: frame == 0,
+                            },
+                            crouch: DashInput::default(),
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(
+                    row.motion.jumped,
+                    accepted && frame == lead + 1,
+                    "{direction:?}/{lead}/{frame}"
+                );
+                if accepted && frame == lead + 1 {
+                    assert!(!row.motion.before_move_grounded, "{direction:?}/{lead}");
+                    assert_eq!(run.actor.horizontal_speed, sign as f32 * 260.0);
+                    assert_eq!(run.actor.vertical.speed, -105.0);
+                    assert_eq!(
+                        run.actor.horizontal.position(),
+                        4344 + sign * (4 * (lead - 3) + 4)
+                    );
+                    assert_eq!(run.actor.vertical.axis.position(), -666);
+                }
+            }
+        }
+    }
+}
