@@ -695,6 +695,33 @@ fn ordinary_dash_consumes_one_air_charge_and_refills_on_ground() {
         run.step_with_dash(neutral, up, false).unwrap();
     }
     assert_eq!(run.actor.vertical.axis.position(), 116);
+
+    m.name = "5-MirrorTemple";
+    m.root.children[0].children[0].attributes[0].1 = Value::Text("lvl_b-07".into());
+    let left = RoomInput::from_code(b'4').unwrap();
+    let jump_left = RoomInput::from_code(b'5').unwrap();
+    for (wait, recharged) in [(8, false), (9, true)] {
+        let mut run = RoomRun::load(&m, "lvl_b-07", checkpoint(12, 120)).unwrap();
+        run.enable_ordinary_dash();
+        run.step_with_dash(left, grip, true).unwrap();
+        for _ in 0..wait {
+            run.step_with_dash(left, grip, false).unwrap();
+        }
+        assert!(
+            run.step_with_dash(jump_left, grip, false)
+                .unwrap()
+                .motion
+                .jumped
+        );
+        for _ in 0..19 {
+            run.step_with_dash(jump_left, grip, false).unwrap();
+        }
+        run.step_with_dash(neutral, up, true).unwrap();
+        for _ in 0..4 {
+            run.step_with_dash(neutral, up, false).unwrap();
+        }
+        assert_eq!(run.actor.vertical.speed < -200.0, recharged, "wait={wait}");
+    }
 }
 
 #[test]
