@@ -481,6 +481,7 @@ struct SpawnRedirect {
 pub struct RoomRun {
     pub name: String,
     temple_depths_b01: bool,
+    temple_depths_b07: bool,
     pub bounds: Bounds,
     pub collision: RoomCollision,
     pub actor: NormalLocomotion,
@@ -788,6 +789,7 @@ impl RoomRun {
         Ok(Self {
             name: name.to_owned(),
             temple_depths_b01: map.name == "5-MirrorTemple" && name == "lvl_b-01",
+            temple_depths_b07: map.name == "5-MirrorTemple" && name == "lvl_b-07",
             bounds,
             collision,
             actor,

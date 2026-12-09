@@ -219,6 +219,10 @@ impl RoomRun {
             control.active = None;
             control.floor_snap_updates = 0;
             control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
+            // Only the measured b-07 takeoff adopts this recharge timing.
+            if self.temple_depths_b07 && grounded_jump.is_some() && control.refill_delay == 0.0 {
+                control.charged = true;
+            }
             control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
             motion.jumped = true;
             (motion.blocked_x, motion.blocked_y) = actor.integrate_with_upward_corner(
@@ -293,7 +297,10 @@ impl RoomRun {
             }
             if !matches!(phase, DashTick::Freeze(_)) {
                 control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
-                control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
+                // The b-07 reference keeps the recharge clock frozen during windup.
+                if !(self.temple_depths_b07 && phase == DashTick::Windup) {
+                    control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
+                }
             }
             if let Some(probe) = dream_contact.get() {
                 let [x, y] = dash.resolved_aim();
