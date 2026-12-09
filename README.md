@@ -4,7 +4,7 @@ Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
 A blank-save Linux campaign preview saved five clears and reached the
-the lower passage (a-02) in Mirror Temple, after the phone, both gates,
+lower passage (a-02) in Mirror Temple, after the phone, both gates,
 and the red-booster and swap-block route. Mirror Temple is not cleared.
 In Golden Ridge, Enter stands in for gondola dialogue. Hold Space to rise
 and release to fall during the breathing trial; the original tutorial is
@@ -29,6 +29,10 @@ One tile per Rust function. Green means tested in a documented scope, not full p
 **Port clock:** Started 6 Dec 2026 at 02:16:41 UTC. Stops when the [full port is verified](docs/parity.md).
 
 GitHub Actions refreshes the treemap after merges to `main`. PR checks attach a `port-progress` preview.
+
+## Contribute
+
+[Contributor setup and work claims](CONTRIBUTING.md) · [Agent quick start](AGENTS.md)
 
 ## Run the checks
 
