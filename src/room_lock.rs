@@ -174,6 +174,21 @@ pub(crate) fn load_locks(
     Ok((keys, locks))
 }
 
+pub(crate) type RoomLockState = (KeyInventory, Vec<RoomKey>, Vec<RoomLock>);
+
+pub(crate) fn temple_key(
+    room: &Node<'_>,
+    name: &str,
+    inventory: KeyInventory,
+) -> Result<RoomLockState, TerrainError> {
+    let keys = if name == "lvl_a-08" {
+        load_locks(room, name, &inventory)?.0
+    } else {
+        Vec::new()
+    };
+    Ok((inventory, keys, Vec::new()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
