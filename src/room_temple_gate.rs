@@ -18,23 +18,33 @@ const OPEN_TICKS: u8 = 23;
 const VOID_STEERING_TICK: u16 = 510;
 const SEEKER_HALF: i32 = 5;
 
+const CRACK_PAUSE_TICKS: u8 = 9;
+const CRACK_REBOUND_TICKS: u8 = 18;
+
+struct CrackRebound {
+    direction: f32,
+    age: u8,
+}
+
 pub(super) struct TempleVoid {
     age: u16,
     x: PixelAxis,
     y: PixelAxis,
     speed: [f32; 2],
     first_dash_used: bool,
+    cracks: Vec<SolidRect>,
+    rebound: Option<CrackRebound>,
 }
 
 impl TempleVoid {
     fn load(room: &Node<'_>, bounds: Bounds) -> Result<Self, TerrainError> {
         const BAD: TerrainError = TerrainError("void needs one valid player seeker marker");
-        let mut markers = room
+        let entities = room
             .children
             .iter()
             .filter(|node| node.name == "entities")
-            .flat_map(|group| &group.children)
-            .filter(|node| node.name == "playerSeeker");
+            .flat_map(|group| &group.children);
+        let mut markers = entities.clone().filter(|node| node.name == "playerSeeker");
         let marker = markers.next().ok_or(BAD)?;
         let x = coord(marker, "x")
             .and_then(|x| bounds.left.checked_add(x))
@@ -45,12 +55,36 @@ impl TempleVoid {
         if markers.next().is_some() || Self::local_hull(bounds, x, y).is_none() {
             return Err(BAD);
         }
+        const BAD_CRACK: TerrainError = TerrainError("invalid void cracked block geometry");
+        let cracks = entities
+            .filter(|node| node.name == "templeCrackedBlock")
+            .map(|node| {
+                let left = coord(node, "x").ok_or(BAD_CRACK)?;
+                let top = coord(node, "y").ok_or(BAD_CRACK)?;
+                let right = coord(node, "width")
+                    .filter(|&w| w > 0)
+                    .and_then(|w| left.checked_add(w))
+                    .ok_or(BAD_CRACK)?;
+                let bottom = coord(node, "height")
+                    .filter(|&h| h > 0)
+                    .and_then(|h| top.checked_add(h))
+                    .ok_or(BAD_CRACK)?;
+                Ok(SolidRect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                })
+            })
+            .collect::<Result<_, TerrainError>>()?;
         Ok(Self {
             age: 0,
             x: PixelAxis::new(x),
             y: PixelAxis::new(y),
             speed: [0.0; 2],
             first_dash_used: false,
+            cracks,
+            rebound: None,
         })
     }
 
@@ -106,7 +140,22 @@ impl TempleVoid {
         }
         let [steer_x, steer_y] = direction;
         let speed_x = self.speed[0];
-        if dash_pressed && !self.first_dash_used && steer_x != 0.0 && steer_y == 0.0 {
+        let rebounding = self.rebound.is_some();
+        if let Some(rebound) = &mut self.rebound {
+            let age = rebound.age;
+            rebound.age += 1;
+            if age < CRACK_PAUSE_TICKS {
+                return Some([false; 2]);
+            }
+            if age == CRACK_PAUSE_TICKS {
+                self.speed = [rebound.direction * 320.0, 0.0];
+            }
+            self.speed[0] =
+                self.speed[0].signum() * (self.speed[0].abs() - 800.0 * REFERENCE_DT).max(0.0);
+            if rebound.age == CRACK_PAUSE_TICKS + CRACK_REBOUND_TICKS {
+                self.rebound = None;
+            }
+        } else if dash_pressed && !self.first_dash_used && steer_x != 0.0 && steer_y == 0.0 {
             self.first_dash_used = true;
             self.speed = [steer_x * 400.0, 0.0];
         } else if speed_x.abs() > 160.0 {
@@ -134,17 +183,45 @@ impl TempleVoid {
             }
         }
 
-        // Separate centered seeker collider; the parked player does not move.
-        let blocked =
-            |x, y| Self::local_hull(bounds, x, y).is_none_or(|hull| collision.solid_overlaps(hull));
+        // A terrain hit takes priority over an overlapping breakable. The
+        // parked player does not share the seeker's centered collision hull.
+        let crack_at = |hull: SolidRect, cracks: &[SolidRect]| {
+            cracks
+                .iter()
+                .position(|rect| rect.overlaps(hull.left, hull.top, hull.right, hull.bottom))
+        };
+        let mut hit_crack = None;
         let y = self.y.position();
         let dx = self
             .x
-            .advance_until_blocked(self.speed[0] * REFERENCE_DT, |x| blocked(x, y))?;
+            .advance_until_blocked(self.speed[0] * REFERENCE_DT, |x| {
+                let Some(hull) = Self::local_hull(bounds, x, y) else {
+                    return true;
+                };
+                if collision.solid_overlaps(hull) {
+                    return true;
+                }
+                hit_crack = crack_at(hull, &self.cracks);
+                hit_crack.is_some()
+            })?;
+        let break_crack = !rebounding && self.first_dash_used && self.speed[0].abs() > 160.0;
+        if let Some(index) = hit_crack.filter(|_| break_crack) {
+            self.cracks.remove(index);
+            self.rebound = Some(CrackRebound {
+                direction: -self.speed[0].signum(),
+                age: 0,
+            });
+            self.speed = [0.0; 2];
+            return Some([true, false]);
+        }
         let x = self.x.position();
         let dy = self
             .y
-            .advance_until_blocked(self.speed[1] * REFERENCE_DT, |y| blocked(x, y))?;
+            .advance_until_blocked(self.speed[1] * REFERENCE_DT, |y| {
+                Self::local_hull(bounds, x, y).is_none_or(|hull| {
+                    collision.solid_overlaps(hull) || crack_at(hull, &self.cracks).is_some()
+                })
+            })?;
         for (speed, hit) in self.speed.iter_mut().zip([dx.blocked, dy.blocked]) {
             if hit {
                 *speed = 0.0;
@@ -1377,6 +1454,16 @@ mod tests {
                         children: vec![],
                     });
                     group.children.push(Node {
+                        name: "templeCrackedBlock",
+                        attributes: vec![
+                            ("x", Value::Int(65)),
+                            ("y", Value::Int(75)),
+                            ("width", Value::Int(20)),
+                            ("height", Value::Int(50)),
+                        ],
+                        children: vec![],
+                    });
+                    group.children.push(Node {
                         name: "templeMirrorPortal",
                         attributes: vec![("x", Value::Int(160)), ("y", Value::Int(83))],
                         children: vec![],
@@ -1654,6 +1741,32 @@ mod tests {
         assert_eq!(seeker.speed, [0.0; 2]);
         assert_eq!(seeker.x.position(), 215);
         assert_eq!(dash.actor, parked);
+
+        let mut contact = both.mirror_b16_void_room(&map).unwrap().unwrap();
+        for _ in 0..550 {
+            row(&mut contact, Direction::Left, DashButtons::default());
+        }
+        let seeker = contact.temple_void.as_ref().unwrap();
+        assert_eq!(seeker.x.position(), 90);
+        assert_eq!(seeker.cracks.len(), 1);
+        assert!(seeker.rebound.is_none());
+        row(&mut contact, Direction::Left, pressed);
+        let seeker = contact.temple_void.as_ref().unwrap();
+        assert_eq!(seeker.x, PixelAxis::new(90));
+        assert!(seeker.cracks.is_empty());
+        for _ in 0..9 {
+            row(&mut contact, Direction::Left, DashButtons::default());
+            assert_eq!(contact.temple_void.as_ref().unwrap().x, PixelAxis::new(90));
+        }
+        row(&mut contact, Direction::Left, DashButtons::default());
+        let seeker = contact.temple_void.as_ref().unwrap();
+        assert_eq!(seeker.x.position(), 95);
+        assert!((seeker.speed[0] - 306.666_6).abs() < 0.002);
+        for _ in 0..85 {
+            row(&mut contact, Direction::Left, DashButtons::default());
+        }
+        assert!(contact.temple_void.as_ref().unwrap().x.position() < 90);
+        assert_eq!(contact.actor, parked);
 
         let mut reload = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
         reload.inherit_temple_gate(&both);
