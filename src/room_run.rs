@@ -496,6 +496,7 @@ pub struct RoomRun {
     red_boosters: Vec<room_booster::RedBooster>,
     active_red_booster: Option<usize>,
     temple_gate: Option<room_temple_gate::TemplePassage>,
+    temple_behind_gate: Option<room_temple_gate::TempleBehindGate>,
     temple_switch_pressed: bool,
     boost_auto_pause: bool,
     travel_platforms: Vec<TravelPlatform>,
@@ -676,6 +677,11 @@ impl RoomRun {
         } else {
             None
         };
+        let temple_behind_gate = if map.name == "5-MirrorTemple" && name == "lvl_a-01" {
+            room_temple_gate::TempleBehindGate::load(room)?
+        } else {
+            None
+        };
         if let Some(gate) = &temple_gate {
             collision.temple_passage_solids = gate.solids();
         }
@@ -782,6 +788,7 @@ impl RoomRun {
             active_red_booster: None,
             boost_auto_pause: false,
             temple_gate,
+            temple_behind_gate,
             temple_switch_pressed: false,
             travel_platforms,
             wind,
@@ -3724,6 +3731,9 @@ impl RoomRun {
                 let before_clouds = self.actor;
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
+                if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
+                    self.advance_temple_behind_gate();
+                }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
                     if self.clutter_press.is_none() && !self.resort_buttons.is_empty() {
                         self.advance_clutter_buttons()

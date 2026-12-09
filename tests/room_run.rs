@@ -5022,3 +5022,67 @@ fn mirror_red_booster_can_catch_a_second_bubble_midflight() {
     }
     assert!(room.actor.horizontal_speed > 169.0 && room.actor.vertical.speed > 169.0);
 }
+
+#[test]
+fn mirror_temple_return_gate_closes_only_when_cleared() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, SideExit},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    m.root.children[0].children[1].children[1]
+        .children
+        .push(Node {
+            name: "templeGate",
+            attributes: vec![
+                ("x", Value::Byte(8)),
+                ("y", Value::Byte(24)),
+                ("height", Value::Byte(40)),
+                ("type", Value::Text("CloseBehindPlayer".into())),
+            ],
+            children: vec![],
+        });
+    let load = || {
+        let mut room = RoomRun::load(&m, "lvl_a-01", checkpoint(244, 64)).unwrap();
+        room.enable_ordinary_dash();
+        room
+    };
+    let tick = |room: &mut RoomRun, direction| {
+        room.step_with_dash_buttons_lifecycle(
+            &m,
+            RoomInput {
+                direction,
+                jump_held: false,
+            },
+            GripInput::default(),
+            DashButtons::default(),
+        )
+        .unwrap()
+        .0
+    };
+    let mut early = load();
+    assert_eq!(early.temple_passage_markers().count(), 0);
+    for _ in 0..5 {
+        tick(&mut early, Direction::Right);
+    }
+    let early_exit = (0..60).find_map(|_| tick(&mut early, Direction::Left).side_exit);
+    assert_eq!(early_exit, Some(SideExit::Left));
+    assert_eq!(early.temple_passage_markers().count(), 0);
+
+    let mut late = load();
+    for _ in 0..60 {
+        tick(&mut late, Direction::Right);
+        if late.actor.horizontal.position() > 264 {
+            break;
+        }
+        assert_eq!(late.temple_passage_markers().count(), 0);
+    }
+    assert_eq!(
+        late.temple_passage_markers().collect::<Vec<_>>(),
+        vec![[248, 24, 256, 64]]
+    );
+    for _ in 0..60 {
+        assert_eq!(tick(&mut late, Direction::Left).side_exit, None);
+    }
+    assert_eq!(late.actor.horizontal.position(), 260);
+}

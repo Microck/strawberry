@@ -147,3 +147,70 @@ impl RoomRun {
         }
     }
 }
+
+/// The distinct west gate in the second chamber initially leaves the entrance clear.
+pub(super) struct TempleBehindGate {
+    solid: SolidRect,
+    closure_x: i32,
+    closed: bool,
+}
+
+impl TempleBehindGate {
+    pub(super) fn load(room: &Node<'_>) -> Result<Option<Self>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid Temple return gate");
+        let mut candidates =
+            room.children
+                .iter()
+                .filter(|n| n.name == "entities")
+                .flat_map(|group| &group.children)
+                .filter(|entity| {
+                    entity.name == "templeGate" && entity.attributes.iter().any(|(key, value)| {
+                        *key == "type"
+                            && matches!(value, Value::Text(value) if value == "CloseBehindPlayer")
+                    })
+                });
+        let Some(gate) = candidates.next() else {
+            return Ok(None);
+        };
+        if candidates.next().is_some() {
+            return Err(BAD);
+        }
+        let left = coord(gate, "x").ok_or(BAD)?;
+        let top = coord(gate, "y").ok_or(BAD)?;
+        let height = coord(gate, "height")
+            .filter(|h| (1..=256).contains(h))
+            .ok_or(BAD)?;
+        let right = left.checked_add(8).ok_or(BAD)?;
+        let bottom = top.checked_add(height).ok_or(BAD)?;
+        Ok(Some(Self {
+            solid: SolidRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            closure_x: right.checked_add(8).ok_or(BAD)?,
+            closed: false,
+        }))
+    }
+}
+
+impl RoomRun {
+    pub(super) fn advance_temple_behind_gate(&mut self) {
+        let Some(gate) = &mut self.temple_behind_gate else {
+            return;
+        };
+        let Some(x) = self
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(self.bounds.left)
+        else {
+            return;
+        };
+        if !gate.closed && x > gate.closure_x {
+            gate.closed = true;
+            self.collision.temple_passage_solids[1] = Some(gate.solid);
+        }
+    }
+}
