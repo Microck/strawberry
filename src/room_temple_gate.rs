@@ -297,6 +297,7 @@ impl CeilingPassages {
         let (expected, first_slot) = match name {
             "lvl_a-05" => (2, 0),
             "lvl_b-11" => (1, 2),
+            "lvl_b-13" => (1, 3),
             _ => return Ok(None),
         };
         let entities = room
@@ -429,58 +430,61 @@ mod tests {
     use crate::{map::Map, movement::PixelAxis, vertical::NormalVertical};
 
     #[test]
-    fn new_single_ceiling_pair_does_not_inherit_the_a05_pair_bits() {
-        let single = |slot| CeilingPassages {
-            pairs: vec![TemplePassage {
-                switch: SolidRect {
-                    left: 24,
-                    top: 24,
-                    right: 40,
-                    bottom: 32,
-                },
-                gate: SolidRect {
-                    left: 96,
-                    top: 24,
-                    right: 104,
-                    bottom: 64,
-                },
-                opened_after: None,
+    fn depths_ceiling_switches_keep_four_independent_persistent_bits() {
+        let room = |name: &'static str, left, switch_columns: &[i32]| Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text(name.into())),
+                ("x", Value::Int(left)),
+                ("y", Value::Int(0)),
+                ("width", Value::Int(160)),
+                ("height", Value::Int(96)),
+            ],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: switch_columns
+                    .iter()
+                    .flat_map(|&x| {
+                        [
+                            Node {
+                                name: "dashSwitchV",
+                                attributes: vec![
+                                    ("x", Value::Int(x)),
+                                    ("y", Value::Int(24)),
+                                    ("ceiling", Value::Bool(true)),
+                                    ("persistent", Value::Bool(true)),
+                                ],
+                                children: vec![],
+                            },
+                            Node {
+                                name: "templeGate",
+                                attributes: vec![
+                                    ("x", Value::Int(x + 24)),
+                                    ("y", Value::Int(32)),
+                                    ("height", Value::Int(32)),
+                                    ("type", Value::Text("NearestSwitch".into())),
+                                ],
+                                children: vec![],
+                            },
+                        ]
+                    })
+                    .collect(),
             }],
-            first_slot: slot,
         };
-        let rooms = vec![
-            Node {
-                name: "level",
-                attributes: vec![
-                    ("name", Value::Text("lvl_test_a".into())),
-                    ("x", Value::Int(0)),
-                    ("y", Value::Int(0)),
-                    ("width", Value::Int(128)),
-                    ("height", Value::Int(96)),
-                ],
-                children: vec![],
-            },
-            Node {
-                name: "level",
-                attributes: vec![
-                    ("name", Value::Text("lvl_test_b".into())),
-                    ("x", Value::Int(128)),
-                    ("y", Value::Int(0)),
-                    ("width", Value::Int(128)),
-                    ("height", Value::Int(96)),
-                ],
-                children: vec![],
-            },
-        ];
         let m = Map {
-            name: "fixture",
+            name: "5-MirrorTemple",
             root: Node {
                 name: "Map",
                 attributes: vec![],
                 children: vec![Node {
                     name: "levels",
                     attributes: vec![],
-                    children: rooms,
+                    children: vec![
+                        room("lvl_a-05", 0, &[24, 104]),
+                        room("lvl_b-11", 160, &[24]),
+                        room("lvl_b-13", 320, &[24]),
+                    ],
                 }],
             },
         };
@@ -489,22 +493,40 @@ mod tests {
             horizontal_speed: 0.0,
             vertical: NormalVertical::new(PixelAxis::new(43), 0.0),
         };
-        let mut a = RoomRun::load(&m, "lvl_test_a", actor(32)).unwrap();
-        let mut b = RoomRun::load(&m, "lvl_test_b", actor(160)).unwrap();
-        a.temple_ceiling = Some(single(0));
-        b.temple_ceiling = Some(single(2));
+        let mut a = RoomRun::load(&m, "lvl_a-05", actor(32)).unwrap();
+        let mut b11 = RoomRun::load(&m, "lvl_b-11", actor(192)).unwrap();
+        let mut b13 = RoomRun::load(&m, "lvl_b-13", actor(352)).unwrap();
+        assert_eq!(a.temple_passage_markers().count(), 4);
+        assert_eq!(b11.temple_passage_markers().count(), 2);
+        assert_eq!(b13.temple_passage_markers().count(), 2);
 
-        b.press_temple_ceiling_switch(actor(160), false);
-        a.inherit_temple_gate(&b);
-        assert_eq!(a.temple_ceiling_pressed, [false, false, true]);
-        assert_eq!(a.temple_passage_markers().count(), 2);
-        b.inherit_temple_gate(&a);
-        assert_eq!(b.temple_passage_markers().count(), 0);
+        b13.press_temple_ceiling_switch(actor(352), false);
+        a.inherit_temple_gate(&b13);
+        b11.inherit_temple_gate(&a);
+        assert_eq!(b11.temple_ceiling_pressed, [false, false, false, true]);
+        assert_eq!(a.temple_passage_markers().count(), 4);
+        assert_eq!(b11.temple_passage_markers().count(), 2);
 
+        b11.press_temple_ceiling_switch(actor(192), false);
+        a.inherit_temple_gate(&b11);
+        assert_eq!(a.temple_ceiling_pressed, [false, false, true, true]);
+        assert_eq!(a.temple_passage_markers().count(), 4);
+        let mut b13_return = RoomRun::load(&m, "lvl_b-13", actor(352)).unwrap();
+        b13_return.inherit_temple_gate(&a);
+        assert_eq!(b13_return.temple_passage_markers().count(), 0);
+
+        a.press_temple_ceiling_switch(actor(112), false);
+        b11.inherit_temple_gate(&a);
+        a.inherit_temple_gate(&b11);
+        assert_eq!(a.temple_ceiling_pressed, [false, true, true, true]);
+        assert!(a
+            .temple_passage_markers()
+            .eq([[24, 24, 40, 32], [48, 32, 56, 64]]));
+        assert_eq!(b11.temple_passage_markers().count(), 0);
         a.press_temple_ceiling_switch(actor(32), false);
-        b.inherit_temple_gate(&a);
-        assert_eq!(b.temple_ceiling_pressed, [true, false, true]);
-        assert_eq!(b.temple_passage_markers().count(), 0);
+        b13_return.inherit_temple_gate(&a);
+        assert_eq!(b13_return.temple_ceiling_pressed, [true; 4]);
+        assert_eq!(b13_return.temple_passage_markers().count(), 0);
     }
 
     #[test]

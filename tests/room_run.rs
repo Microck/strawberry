@@ -6390,6 +6390,15 @@ fn temple_b02_loads_and_launches_only_the_lower_booster() {
 
 #[test]
 fn temple_b11_ceiling_gate_keeps_its_measured_delay_and_contact() {
+    temple_depths_ceiling_gate_checks("lvl_b-11");
+}
+
+#[test]
+fn temple_b13_ceiling_gate_keeps_its_measured_delay_and_contact() {
+    temple_depths_ceiling_gate_checks("lvl_b-13");
+}
+
+fn temple_depths_ceiling_gate_checks(name: &str) {
     use strawberry_parity::{
         climb::ClimbMotion,
         movement::Direction,
@@ -6400,7 +6409,7 @@ fn temple_b11_ceiling_gate_keeps_its_measured_delay_and_contact() {
     rooms.truncate(1);
     let room = &mut rooms[0];
     room.attributes = vec![
-        ("name", Value::Text("lvl_b-11".into())),
+        ("name", Value::Text(name.into())),
         ("x", Value::Int(0)),
         ("y", Value::Int(0)),
         ("width", Value::Int(128)),
@@ -6431,8 +6440,13 @@ fn temple_b11_ceiling_gate_keeps_its_measured_delay_and_contact() {
         },
     ];
 
-    for (x, press, works) in [(32, true, true), (50, true, false), (32, false, false)] {
-        let mut run = RoomRun::load(&m, "lvl_b-11", checkpoint(x, 96)).unwrap();
+    for (x, press, works) in [
+        (32, true, true),
+        (14, true, false),
+        (50, true, false),
+        (32, false, false),
+    ] {
+        let mut run = RoomRun::load(&m, name, checkpoint(x, 96)).unwrap();
         run.enable_ordinary_dash();
         let gate_present = |r: &RoomRun| r.temple_passage_markers().any(|rect| rect[0] == 96);
         assert!(run
