@@ -659,9 +659,16 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
         ("unrelated", "spinner", 744, 92, false, 0.25),
         ("5-MirrorTemple", "spikesUp", 912, 114, true, 0.103_1),
         ("5-MirrorTemple", "spikesUp", 920, 114, false, 0.103_1),
+        ("5-MirrorTemple", "spikesUp", 1144, 143, true, 0.25),
+        ("5-MirrorTemple", "spikesUp", 1152, 143, false, 0.25),
     ] {
         let start_x = 5248 + tile as i32 * 8 - 4;
-        let width = tile + 8;
+        let width = tile + 11;
+        let booster_x = match tile {
+            114 => Some(936),
+            143 => Some(1208),
+            _ => None,
+        };
         let map = Map {
             name: chapter,
             root: Node {
@@ -713,7 +720,7 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
                                     Node {
                                         name: "booster",
                                         attributes: vec![
-                                            ("x", Value::Int(936)),
+                                            ("x", Value::Int(booster_x.unwrap_or_default())),
                                             ("y", Value::Int(96)),
                                             ("red", Value::Bool(true)),
                                         ],
@@ -722,7 +729,7 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
                                     Node {
                                         name: "booster",
                                         attributes: vec![
-                                            ("x", Value::Int(960)),
+                                            ("x", Value::Int(booster_x.unwrap_or_default() + 24)),
                                             ("y", Value::Int(96)),
                                             ("red", Value::Bool(true)),
                                         ],
@@ -730,7 +737,7 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
                                     },
                                 ]
                                 .into_iter()
-                                .take(if tile == 114 { 3 } else { 1 })
+                                .take(if booster_x.is_some() { 3 } else { 1 })
                                 .collect(),
                             },
                         ],
@@ -742,8 +749,11 @@ fn temple_b19_measured_rims_stop_grip_but_allow_neutral_climb_jump() {
         start.vertical = NormalVertical::new(PixelAxis::new(-273), 0.0);
         let mut run = RoomRun::load(&map, "lvl_b-19", start).unwrap();
         run.enable_ordinary_dash();
-        if tile == 114 {
-            assert!(run.red_booster_markers().eq([[6176, -288, 6192, -272]]));
+        if let Some(booster) = booster_x {
+            let world_x = 5248 + i64::from(booster);
+            assert!(run
+                .red_booster_markers()
+                .eq([[world_x - 8, -288, world_x + 8, -272]]));
         }
         for _ in 0..40 {
             run.step_with_dash(
