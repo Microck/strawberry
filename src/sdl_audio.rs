@@ -140,7 +140,7 @@ impl Track {
 pub(super) fn temple_tracks(room: &str) -> (Option<Track>, Option<Track>) {
     if matches!(
         room,
-        "lvl_a-00b" | "lvl_a-00d" | "lvl_a-00c" | "lvl_a-00" | "lvl_a-01"
+        "lvl_a-00b" | "lvl_a-00d" | "lvl_a-00c" | "lvl_a-00" | "lvl_a-01" | "lvl_a-02"
     ) {
         (Some(Track::TempleNormal), Some(Track::TempleInterior))
     } else {
@@ -516,7 +516,7 @@ mod tests {
 mod temple_tests {
     use super::*;
     #[test]
-    fn temple_tracks_continue_across_the_verified_gate() {
+    fn temple_tracks_continue_into_the_verified_lower_passage() {
         let expected = (Some(Track::TempleNormal), Some(Track::TempleInterior));
         assert_eq!(temple_tracks("lvl_a-00b"), expected);
         assert_eq!(temple_tracks("lvl_a-00d"), expected);
@@ -524,6 +524,7 @@ mod temple_tests {
         assert_eq!(temple_tracks("lvl_a-00"), expected);
         assert_eq!(temple_tracks("lvl_a-01"), expected);
         assert_eq!(temple_tracks("lvl_start"), (None, None));
-        assert_eq!(temple_tracks("lvl_a-02"), (None, None));
+        assert_eq!(temple_tracks("lvl_a-02"), expected);
+        assert_eq!(temple_tracks("lvl_a-03"), (None, None));
     }
 }
