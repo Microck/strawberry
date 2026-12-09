@@ -3,12 +3,12 @@
 Engineering repository for a native Rust reimplementation of **Celeste
 (2018)**. The first target is behavioral parity with the Linux 1.4.0.0 build,
 then a complete base-game campaign. No part of the commercial game is included.
-Blank-save Linux reaches Mirror Temple's `b-04` key room through the `b-02`
-north shaft, uses the `b-07` and `b-08` dash refills, and reaches the lower `b-09` pillar
-with five earlier preview clears. Separate staged play collects and uses the Depths
-key and catches the first `b-19` red booster. Other verified routes catch all
-three `b-03` boosters and reach the optional `b-22` cassette room. The blank-save
-run has not joined the Depths key route or cleared the Temple.
+With five earlier preview clears, the Linux blank-save replay opens the
+lower `b-09` gate, returns to `b-04` for the Depths key, and spends it at the
+`b-06` lock before catching the first `b-19` red booster. The standalone
+chapter replay follows the same route. Mirror Temple has not been cleared.
+Other verified routes catch all three `b-03` boosters and reach the optional
+`b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks
 in a-02.
 In Golden Ridge, Enter stands in for gondola dialogue. Hold Space to rise
