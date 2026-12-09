@@ -685,11 +685,12 @@ impl RoomRun {
             ("5-MirrorTemple", "lvl_a-08") => room_temple_gate::TemplePassage::load_floor(room)?,
             _ => None,
         };
-        let temple_behind_gate = if map.name == "5-MirrorTemple" && name == "lvl_a-01" {
-            room_temple_gate::TempleBehindGate::load(room)?
-        } else {
-            None
-        };
+        let temple_behind_gate =
+            if map.name == "5-MirrorTemple" && matches!(name, "lvl_a-01" | "lvl_b-00") {
+                room_temple_gate::TempleBehindGate::load(room)?
+            } else {
+                None
+            };
         let temple_ceiling = if map.name == "5-MirrorTemple" && name == "lvl_a-05" {
             room_temple_gate::CeilingPassages::load(room)?
         } else {

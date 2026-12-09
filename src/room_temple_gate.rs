@@ -200,7 +200,7 @@ impl RoomRun {
     }
 }
 
-/// The distinct west gate in the second chamber initially leaves the entrance clear.
+/// A west entrance gate stays clear until the player has passed to its east.
 pub(super) struct TempleBehindGate {
     solid: SolidRect,
     closure_x: i32,
