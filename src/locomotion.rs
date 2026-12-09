@@ -37,6 +37,7 @@ pub(crate) struct NormalPosture {
     pub(crate) fast_fall: bool,
     pub(crate) crouched: bool,
     pub(crate) dash_floor_snap: bool,
+    pub(crate) upward_corner: bool,
     pub(crate) slide_cap: Option<f32>,
     pub(crate) jump_lift: [f32; 2],
 }
@@ -165,7 +166,7 @@ impl NormalLocomotion {
         let attempted_x = next.horizontal_speed;
         let (blocked_x, blocked_y) = next.integrate_with_upward_corner(
             dt,
-            next.vertical.holding_super_wall_rise(),
+            posture.upward_corner || next.vertical.holding_super_wall_rise(),
             &mut blocked,
         )?;
         *self = next;
@@ -241,6 +242,41 @@ impl NormalLocomotion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_rise_only_corrects_this_corner_when_requested() {
+        for (requested, clears) in [(false, true), (true, false), (true, true)] {
+            let mut actor = NormalLocomotion {
+                horizontal: PixelAxis::new(0),
+                horizontal_speed: 0.0,
+                vertical: NormalVertical::new(PixelAxis::new(0), 0.0),
+            };
+            actor.vertical.start_wall_jump();
+            let (tick, _) = actor
+                .step_with_posture_sampled(
+                    Direction::Neutral,
+                    JumpInput {
+                        held: true,
+                        pressed: false,
+                    },
+                    NormalPosture {
+                        upward_corner: requested,
+                        ..NormalPosture::default()
+                    },
+                    0.0166667,
+                    |probe, x, y| probe == CollisionProbe::Up && y <= -2 && (!clears || x >= 0),
+                )
+                .unwrap();
+            let corrected = requested && clears;
+            assert_eq!(tick.blocked_y, !corrected);
+            assert_eq!(actor.horizontal.position(), if corrected { -1 } else { 0 });
+            assert_eq!(
+                actor.vertical.axis.position(),
+                if corrected { -2 } else { -1 }
+            );
+            assert_eq!(actor.vertical.speed, if corrected { -105.0 } else { 0.0 });
+        }
+    }
 
     #[test]
     fn held_wall_bounce_uses_a_four_pixel_ceiling_correction() {

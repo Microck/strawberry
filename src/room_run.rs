@@ -204,6 +204,7 @@ struct GripState {
     forced_move: f32,
     forced_direction: Direction,
     wall_retention: Option<WallRetention>,
+    returning_swap_rise: bool,
     wall_boost: Option<WallBoost>,
     crouched: bool,
     slide_remaining: f32,
@@ -220,6 +221,7 @@ impl Default for GripState {
             forced_move: 0.0,
             forced_direction: Direction::Neutral,
             wall_retention: None,
+            returning_swap_rise: false,
             wall_boost: None,
             crouched: false,
             slide_remaining: 1.2,
@@ -5195,6 +5197,7 @@ impl RoomRun {
             pressed: jump_buffer.map_or(rising, |remaining| remaining > 0.0),
             held: input.jump_held || (self.automatic_jump && !grounded),
         };
+        grip.returning_swap_rise &= input.jump_held && !grounded && actor.vertical.speed < 0.0;
         grip.advance_wall_boost(&mut actor, input.direction, dt);
         if grip.was_sliding {
             grip.slide_remaining = (grip.slide_remaining - dt).max(0.0);
@@ -5280,6 +5283,7 @@ impl RoomRun {
                             || swap_hand(7, true)
                             || swap_hand(11, true)));
             if jump_from_grab {
+                grip.returning_swap_rise = returning_swap_jump;
                 grip.current = None;
                 if input.direction == away {
                     // The away input uses a regular wall jump and keeps stamina.
@@ -5516,6 +5520,12 @@ impl RoomRun {
                             fast_fall: down,
                             crouched: grip.crouched,
                             dash_floor_snap,
+                            // Only the narrow ceiling edge measured after a
+                            // held rise off this room's returning swap.
+                            upward_corner: self.name == "lvl_b-01b"
+                                && grip.returning_swap_rise
+                                && y == -172
+                                && (3614..=3618).contains(&x),
                             slide_cap,
                             jump_lift: self.zip_lift.boost(),
                         },
