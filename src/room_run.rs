@@ -483,7 +483,7 @@ pub struct RoomRun {
     temple_depths_b01: bool,
     temple_depths_b07: bool,
     temple_depths_b09: bool,
-    temple_b19_rims: [Option<(i32, i32)>; 2],
+    temple_b19_rims: [Option<(i32, i32, f32)>; 3],
     temple_b19_hanger: Option<(i32, i32)>,
     pub bounds: Bounds,
     pub collision: RoomCollision,
@@ -719,29 +719,33 @@ impl RoomRun {
         }
         let mut collision = RoomCollision::from_room(room)?;
         let temple_b19_rims = if (map.name, name) == ("5-MirrorTemple", "lvl_b-19") {
-            [("spikesUp", 360, 45, 356), ("spinner", 744, 92, 732)].map(
-                |(kind, entity_x, tile_x, face_x)| {
-                    room.children
-                        .iter()
-                        .filter(|node| node.name == "entities")
-                        .flat_map(|group| &group.children)
-                        .find(|node| {
-                            node.name == kind
-                                && coord(node, "x") == Some(entity_x)
-                                && coord(node, "y") == Some(80)
-                                && (kind != "spikesUp" || coord(node, "width") == Some(8))
-                                && collision.terrain.tile_is_solid(tile_x, 10)
-                        })
-                        .and_then(|_| {
-                            Some((
-                                bounds.left.checked_add(face_x)?,
-                                bounds.top.checked_add(87)?,
-                            ))
-                        })
-                },
-            )
+            [
+                ("spikesUp", 360, 45, 356, 0.25),
+                ("spinner", 744, 92, 732, 0.25),
+                ("spikesUp", 912, 114, 908, 0.103_1),
+            ]
+            .map(|(kind, entity_x, tile_x, face_x, remainder)| {
+                room.children
+                    .iter()
+                    .filter(|node| node.name == "entities")
+                    .flat_map(|group| &group.children)
+                    .find(|node| {
+                        node.name == kind
+                            && coord(node, "x") == Some(entity_x)
+                            && coord(node, "y") == Some(80)
+                            && (kind != "spikesUp" || coord(node, "width") == Some(8))
+                            && collision.terrain.tile_is_solid(tile_x, 10)
+                    })
+                    .and_then(|_| {
+                        Some((
+                            bounds.left.checked_add(face_x)?,
+                            bounds.top.checked_add(87)?,
+                            remainder,
+                        ))
+                    })
+            })
         } else {
-            [None; 2]
+            [None; 3]
         };
         // The observed hanger ends at row 16, unlike neighboring walls.
         let temple_b19_hanger = (map.name == "5-MirrorTemple"
@@ -5282,20 +5286,19 @@ impl RoomRun {
             let wall_x = x.checked_add(side)?;
             let has_wall = solid(wall_x, y);
             let one_up = y.checked_sub(1)?;
-            // On these two measured right-hand rims, holding Up stops a
+            // At the measured right-hand rims, holding Up stops a
             // grip short of hopping, but a deliberate jump can leave it.
             // Neither grip boundary is a solid or a damage collider.
-            const RIM_REMAINDER: f32 = 0.25;
             let climb_cap = if side == 1 && has_wall && grip_input.motion == ClimbMotion::Up {
                 self.temple_b19_rims
                     .into_iter()
                     .flatten()
-                    .find_map(|(face, cap)| (x == face).then_some(cap))
+                    .find_map(|(face, cap, remainder)| (x == face).then_some((cap, remainder)))
             } else {
                 None
             };
-            let at_rim = |axis: PixelAxis, cap| {
-                axis.position() < cap || axis.position() == cap && axis.remainder() <= RIM_REMAINDER
+            let at_rim = |axis: PixelAxis, (cap, remainder)| {
+                axis.position() < cap || axis.position() == cap && axis.remainder() <= remainder
             };
             let on_rim = climb_cap.is_some_and(|cap| at_rim(climbing.axis, cap));
             let ceiling = solid(x, one_up) || on_rim;
@@ -5421,8 +5424,9 @@ impl RoomRun {
                     };
                     blocked(probe, x, ny)
                 })?;
-                if let Some(cap) = climb_cap.filter(|&cap| at_rim(climbing.axis, cap)) {
-                    climbing.axis = PixelAxis::from_snapshot(cap, RIM_REMAINDER)?;
+                if let Some((cap, remainder)) = climb_cap.filter(|&cap| at_rim(climbing.axis, cap))
+                {
+                    climbing.axis = PixelAxis::from_snapshot(cap, remainder)?;
                     climbing.speed = 0.0;
                 }
                 actor.vertical.axis = climbing.axis;
