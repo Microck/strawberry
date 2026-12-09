@@ -14,7 +14,11 @@ enum RedPhase {
     Ready,
     Holding(u8),
     Startup(u8),
-    Flight([i8; 2]),
+    Flight {
+        aim: [i8; 2],
+        updates: u8,
+        cancel_buffer: u8,
+    },
     Impact(u8),
     Returning(u8),
 }
@@ -220,7 +224,7 @@ impl RoomRun {
             };
         }
         let current = self.active_red_booster;
-        if current.is_some_and(|i| !matches!(self.red_boosters[i].phase, RedPhase::Flight(_))) {
+        if current.is_some_and(|i| !matches!(self.red_boosters[i].phase, RedPhase::Flight { .. })) {
             return true;
         }
         let x = i64::from(self.actor.horizontal.position());
@@ -277,6 +281,41 @@ impl RoomRun {
         let index = self.active_red_booster?;
         let b = self.red_boosters.get(index)?;
         let (phase, anchor) = (b.phase, b.anchor);
+        let mut cancel_buffer = 0;
+        // Only the northmost a-01 bubble's rightward launch into Up+Dash
+        // has been checked. Keep buffered input local to that flight.
+        if let RedPhase::Flight {
+            aim: [1, 0],
+            updates,
+            cancel_buffer: previous,
+        } = phase
+        {
+            if self.name == "lvl_a-01"
+                && input.direction == Direction::Neutral
+                && grip.motion == ClimbMotion::Up
+                && self
+                    .red_boosters
+                    .iter()
+                    .enumerate()
+                    .all(|(other, bubble)| other == index || anchor[1] < bubble.anchor[1])
+            {
+                let fresh = buttons.is_some_and(|b| b.ordinary.pressed && !b.crouch.pressed);
+                // The ordinary 0.08 s input window covers the press and
+                // four later updates at 60 Hz. Release cancels the buffer.
+                cancel_buffer = if fresh {
+                    5
+                } else if buttons.is_some_and(|b| b.ordinary.held && !b.crouch.pressed) {
+                    previous.saturating_sub(1)
+                } else {
+                    0
+                };
+                if updates >= 10 && (pressed || cancel_buffer > 0) {
+                    self.red_boosters[index].phase = RedPhase::Returning(60);
+                    self.active_red_booster = None;
+                    return self.step_dash_button(input, grip, true, buttons);
+                }
+            }
+        }
         let mut motion = LocomotionTick {
             before_move_grounded: false,
             jumped: false,
@@ -316,9 +355,9 @@ impl RoomRun {
                     }
                 }
                 RedPhase::Startup(ticks) if ticks > 0 => RedPhase::Startup(ticks - 1),
-                RedPhase::Startup(_) | RedPhase::Flight(_) => {
-                    let aim = match phase {
-                        RedPhase::Flight(aim) => aim,
+                RedPhase::Startup(_) | RedPhase::Flight { .. } => {
+                    let (aim, updates) = match phase {
+                        RedPhase::Flight { aim, updates, .. } => (aim, updates),
                         _ => {
                             let x = match input.direction {
                                 Direction::Left => -1,
@@ -330,12 +369,18 @@ impl RoomRun {
                                 ClimbMotion::Hold => 0,
                                 ClimbMotion::Down => 1,
                             };
-                            if [x, y] == [0, 0] {
+                            let aim = if [x, y] == [0, 0] {
                                 [if self.grip.facing < 0 { -1 } else { 1 }, 0]
                             } else {
                                 [x, y]
-                            }
+                            };
+                            (aim, 0)
                         }
+                    };
+                    let flying = RedPhase::Flight {
+                        aim,
+                        updates: updates.saturating_add(1),
+                        cancel_buffer,
                     };
                     let [sx, sy] = aim;
                     let scalar = if sx != 0 && sy != 0 {
@@ -363,7 +408,7 @@ impl RoomRun {
                     let hit_switch = sx == 1 && motion.blocked_x && self.press_temple_gate_switch();
                     if hit_switch {
                         self.actor.horizontal_speed = f32::from(sx) * scalar;
-                        RedPhase::Flight(aim)
+                        flying
                     } else if motion.blocked_x || motion.blocked_y {
                         if motion.blocked_x {
                             self.actor.horizontal_speed = 0.0;
@@ -373,7 +418,7 @@ impl RoomRun {
                         }
                         RedPhase::Impact(7)
                     } else {
-                        RedPhase::Flight(aim)
+                        flying
                     }
                 }
                 RedPhase::Impact(ticks) => {

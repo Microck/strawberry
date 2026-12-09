@@ -434,3 +434,16 @@ approaches through the pause and later movement. The chapter preview has reached
 of the mirror room; the mirror scene itself was tested starting on the
 lower approach. Reflection and shatter animation, camera and sound, and
 the moving blocks after the unlock are not covered.
+
+## Mirror Temple red flight
+
+For the rightward launch from the uppermost red booster in a-01, a new
+Up+Dash press can leave red flight after ten completed flight updates.
+The normal dash takes over and samples the upward aim after its three
+stationary updates. A held early press within the normal input buffer takes effect when the
+charge is ready; a released or expired press and Up alone do not.
+
+A locally staged Linux 1.4.0.0 comparison tested presses immediately
+before and at the charge boundary, later along the same flight, held, released and expired presses, and an
+Up-only control. This scope does not establish other booster directions,
+a linked ascent to a-08, or a Mirror Temple clear.
