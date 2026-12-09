@@ -5911,6 +5911,9 @@ impl RoomRun {
                 ..control
             });
             next.automatic_jump = self.automatic_jump;
+            if map.name == "5-MirrorTemple" && side == SideExit::Right {
+                self.carry_temple_east_flight(&mut next);
+            }
         } else {
             next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
                 active: None,
