@@ -5301,3 +5301,64 @@ fn temple_mounted_crystal_contact_uses_the_hurtbox_only_in_the_shaft() {
     m.name = "not-MirrorTemple";
     assert_eq!(run(&m, 88, 53), LifecycleEvent::Active);
 }
+
+#[test]
+fn temple_upward_red_flight_slides_a_narrow_corner_without_ignoring_a_ceiling() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, DashInput, GripInput},
+    };
+    for (name, width, expected) in [
+        ("lvl_a-01", 4, (36, 34)),
+        ("lvl_a-01", 30, (32, 35)),
+        ("lvl_a-05", 4, (32, 35)),
+    ] {
+        let mut m = mirror_booster_and_gate_map();
+        m.root.children[0].children.truncate(1);
+        let shaft = &mut m.root.children[0].children[0];
+        shaft.attributes[0].1 = Value::Text(name.into());
+        shaft.children[1].children.truncate(1);
+        let empty = "0".repeat(30);
+        let ceiling = "1".repeat(width) + &"0".repeat(30 - width);
+        shaft.children[0].attributes[0].1 =
+            Value::Text([empty.as_str(), &empty, &ceiling, &empty].join("\n").into());
+        let mut room = RoomRun::load(&m, name, checkpoint(32, 39)).unwrap();
+        room.enable_ordinary_dash();
+        let mut contacts = Vec::new();
+        for i in 0..15 {
+            room.step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                },
+                GripInput {
+                    held: false,
+                    motion: ClimbMotion::Up,
+                },
+                DashButtons {
+                    ordinary: DashInput {
+                        pressed: i == 2,
+                        held: i == 2,
+                    },
+                    ..DashButtons::default()
+                },
+            )
+            .unwrap();
+            contacts.push((
+                room.actor.horizontal.position(),
+                room.actor.vertical.axis.position(),
+            ));
+        }
+        assert!(
+            contacts.contains(&expected),
+            "{name} width {width}: {contacts:?}"
+        );
+        if width == 30 || name != "lvl_a-01" {
+            assert!(contacts.iter().all(|&(x, y)| x == 32 && y >= 35));
+        } else {
+            assert!(contacts.last().is_some_and(|&(x, y)| x == 36 && y < 34));
+        }
+    }
+}

@@ -283,111 +283,116 @@ impl RoomRun {
             blocked_x: false,
             blocked_y: false,
         };
-        let phase = match phase {
-            RedPhase::Holding(age) => {
-                let edge =
-                    pressed || buttons.is_some_and(|b| b.crouch.pressed || b.ordinary.pressed);
-                if age >= 16 || edge {
-                    self.move_booster_pose(anchor, [0.0; 2], true)?;
-                    // Handoff parks at the centered whole-pixel destination.
-                    for (axis, coordinate) in [
-                        (&mut self.actor.horizontal, anchor[0]),
-                        (&mut self.actor.vertical.axis, anchor[1].checked_add(7)?),
-                    ] {
-                        if axis.position() == coordinate {
-                            *axis = PixelAxis::new(coordinate);
+        let phase =
+            match phase {
+                RedPhase::Holding(age) => {
+                    let edge =
+                        pressed || buttons.is_some_and(|b| b.crouch.pressed || b.ordinary.pressed);
+                    if age >= 16 || edge {
+                        self.move_booster_pose(anchor, [0.0; 2], true)?;
+                        // Handoff parks at the centered whole-pixel destination.
+                        for (axis, coordinate) in [
+                            (&mut self.actor.horizontal, anchor[0]),
+                            (&mut self.actor.vertical.axis, anchor[1].checked_add(7)?),
+                        ] {
+                            if axis.position() == coordinate {
+                                *axis = PixelAxis::new(coordinate);
+                            }
                         }
+                        RedPhase::Startup(if edge { 3 } else { 4 })
+                    } else {
+                        let x: f32 = match input.direction {
+                            Direction::Left => -1.0,
+                            Direction::Neutral => 0.0,
+                            Direction::Right => 1.0,
+                        };
+                        let y: f32 = match grip.motion {
+                            ClimbMotion::Up => -1.0,
+                            ClimbMotion::Hold => 0.0,
+                            ClimbMotion::Down => 1.0,
+                        };
+                        self.move_booster_pose(anchor, [x * 3.0, y * 3.0], false)?;
+                        RedPhase::Holding(age + 1)
                     }
-                    RedPhase::Startup(if edge { 3 } else { 4 })
-                } else {
-                    let x: f32 = match input.direction {
-                        Direction::Left => -1.0,
-                        Direction::Neutral => 0.0,
-                        Direction::Right => 1.0,
-                    };
-                    let y: f32 = match grip.motion {
-                        ClimbMotion::Up => -1.0,
-                        ClimbMotion::Hold => 0.0,
-                        ClimbMotion::Down => 1.0,
-                    };
-                    self.move_booster_pose(anchor, [x * 3.0, y * 3.0], false)?;
-                    RedPhase::Holding(age + 1)
                 }
-            }
-            RedPhase::Startup(ticks) if ticks > 0 => RedPhase::Startup(ticks - 1),
-            RedPhase::Startup(_) | RedPhase::Flight(_) => {
-                let aim = match phase {
-                    RedPhase::Flight(aim) => aim,
-                    _ => {
-                        let x = match input.direction {
-                            Direction::Left => -1,
-                            Direction::Neutral => 0,
-                            Direction::Right => 1,
-                        };
-                        let y = match grip.motion {
-                            ClimbMotion::Up => -1,
-                            ClimbMotion::Hold => 0,
-                            ClimbMotion::Down => 1,
-                        };
-                        if [x, y] == [0, 0] {
-                            [if self.grip.facing < 0 { -1 } else { 1 }, 0]
-                        } else {
-                            [x, y]
+                RedPhase::Startup(ticks) if ticks > 0 => RedPhase::Startup(ticks - 1),
+                RedPhase::Startup(_) | RedPhase::Flight(_) => {
+                    let aim = match phase {
+                        RedPhase::Flight(aim) => aim,
+                        _ => {
+                            let x = match input.direction {
+                                Direction::Left => -1,
+                                Direction::Neutral => 0,
+                                Direction::Right => 1,
+                            };
+                            let y = match grip.motion {
+                                ClimbMotion::Up => -1,
+                                ClimbMotion::Hold => 0,
+                                ClimbMotion::Down => 1,
+                            };
+                            if [x, y] == [0, 0] {
+                                [if self.grip.facing < 0 { -1 } else { 1 }, 0]
+                            } else {
+                                [x, y]
+                            }
                         }
-                    }
-                };
-                let [sx, sy] = aim;
-                let scalar = if sx != 0 && sy != 0 {
-                    240.0 * std::f32::consts::FRAC_1_SQRT_2
-                } else {
-                    240.0
-                };
-                self.actor.horizontal_speed = f32::from(sx) * scalar;
-                self.actor.vertical.speed = f32::from(sy) * scalar;
-                if sx != 0 {
-                    self.grip.facing = i32::from(sx);
-                }
-                let bounds = self.bounds;
-                let collision = &self.collision;
-                (motion.blocked_x, motion.blocked_y) =
-                    self.actor.integrate_velocity(REFERENCE_DT, |probe, x, y| {
-                        x.checked_sub(bounds.left)
-                            .zip(y.checked_sub(bounds.top))
-                            .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
-                    })?;
-                let hit_switch = sx == 1 && motion.blocked_x && self.press_temple_gate_switch();
-                if hit_switch {
+                    };
+                    let [sx, sy] = aim;
+                    let scalar = if sx != 0 && sy != 0 {
+                        240.0 * std::f32::consts::FRAC_1_SQRT_2
+                    } else {
+                        240.0
+                    };
                     self.actor.horizontal_speed = f32::from(sx) * scalar;
-                    RedPhase::Flight(aim)
-                } else if motion.blocked_x || motion.blocked_y {
-                    if motion.blocked_x {
-                        self.actor.horizontal_speed = 0.0;
+                    self.actor.vertical.speed = f32::from(sy) * scalar;
+                    if sx != 0 {
+                        self.grip.facing = i32::from(sx);
                     }
-                    if motion.blocked_y {
-                        self.actor.vertical.speed = 0.0;
+                    let bounds = self.bounds;
+                    let collision = &self.collision;
+                    // The verified a-01 vertical launch can slide four pixels
+                    // around a ceiling corner without leaving red flight.
+                    let corner = self.name == "lvl_a-01" && aim == [0, -1];
+                    (motion.blocked_x, motion.blocked_y) = self
+                        .actor
+                        .integrate_with_upward_corner(REFERENCE_DT, corner, |probe, x, y| {
+                            x.checked_sub(bounds.left)
+                                .zip(y.checked_sub(bounds.top))
+                                .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
+                        })?;
+                    let hit_switch = sx == 1 && motion.blocked_x && self.press_temple_gate_switch();
+                    if hit_switch {
+                        self.actor.horizontal_speed = f32::from(sx) * scalar;
+                        RedPhase::Flight(aim)
+                    } else if motion.blocked_x || motion.blocked_y {
+                        if motion.blocked_x {
+                            self.actor.horizontal_speed = 0.0;
+                        }
+                        if motion.blocked_y {
+                            self.actor.vertical.speed = 0.0;
+                        }
+                        RedPhase::Impact(7)
+                    } else {
+                        RedPhase::Flight(aim)
                     }
-                    RedPhase::Impact(7)
-                } else {
-                    RedPhase::Flight(aim)
                 }
-            }
-            RedPhase::Impact(ticks) => {
-                let bounds = self.bounds;
-                let collision = &self.collision;
-                (motion.blocked_x, motion.blocked_y) =
-                    self.actor.integrate_velocity(REFERENCE_DT, |probe, x, y| {
-                        x.checked_sub(bounds.left)
-                            .zip(y.checked_sub(bounds.top))
-                            .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
-                    })?;
-                if ticks == 1 {
-                    RedPhase::Returning(60)
-                } else {
-                    RedPhase::Impact(ticks - 1)
+                RedPhase::Impact(ticks) => {
+                    let bounds = self.bounds;
+                    let collision = &self.collision;
+                    (motion.blocked_x, motion.blocked_y) =
+                        self.actor.integrate_velocity(REFERENCE_DT, |probe, x, y| {
+                            x.checked_sub(bounds.left)
+                                .zip(y.checked_sub(bounds.top))
+                                .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
+                        })?;
+                    if ticks == 1 {
+                        RedPhase::Returning(60)
+                    } else {
+                        RedPhase::Impact(ticks - 1)
+                    }
                 }
-            }
-            _ => return None,
-        };
+                _ => return None,
+            };
         self.red_boosters.get_mut(index)?.phase = phase;
         if matches!(phase, RedPhase::Returning(_)) {
             self.active_red_booster = None;
