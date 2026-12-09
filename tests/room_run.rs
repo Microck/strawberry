@@ -5802,14 +5802,23 @@ fn check_temple_key_round_trip(
 
 #[test]
 fn temple_a13_uses_the_key_before_releasing_its_collider() {
+    check_temple_keyed_lock("lvl_a-08", "lvl_a-13", 139);
+}
+
+#[test]
+fn temple_b06_depths_lock_consumes_its_key_before_releasing_its_collider() {
+    check_temple_keyed_lock("lvl_b-04", "lvl_b-06", 123);
+}
+
+fn check_temple_keyed_lock(pickup_room: &'static str, lock_room: &'static str, passable: u8) {
     use strawberry_parity::{
         movement::Direction,
         room_run::{DashButtons, GripInput, LifecycleEvent, SideExit},
     };
     let mut m = mirror_booster_and_gate_map();
     let rooms = &mut m.root.children[0].children;
-    rooms[0].attributes[0].1 = Value::Text("lvl_a-08".into());
-    rooms[1].attributes[0].1 = Value::Text("lvl_a-13".into());
+    rooms[0].attributes[0].1 = Value::Text(pickup_room.into());
+    rooms[1].attributes[0].1 = Value::Text(lock_room.into());
     rooms[0].children[1].children = vec![Node {
         name: "key",
         attributes: vec![
@@ -5844,7 +5853,7 @@ fn temple_a13_uses_the_key_before_releasing_its_collider() {
         row.side_exit
     };
 
-    let mut without = RoomRun::load(&m, "lvl_a-13", checkpoint(282, 64)).unwrap();
+    let mut without = RoomRun::load(&m, lock_room, checkpoint(282, 64)).unwrap();
     without.enable_ordinary_dash();
     for _ in 0..225 {
         assert_eq!(tick(&mut without, Direction::Right), None);
@@ -5853,26 +5862,26 @@ fn temple_a13_uses_the_key_before_releasing_its_collider() {
     assert_eq!(without.resort_lock_markers().count(), 1);
     assert!(!without.resort_lock_opening());
 
-    let mut source = RoomRun::load(&m, "lvl_a-08", checkpoint(32, 64)).unwrap();
+    let mut source = RoomRun::load(&m, pickup_room, checkpoint(32, 64)).unwrap();
     source.enable_ordinary_dash();
     tick(&mut source, Direction::Neutral);
     assert_eq!(source.resort_key_count(), 1);
     let side = (0..160).find_map(|_| tick(&mut source, Direction::Right));
     assert_eq!(side, Some(SideExit::Right));
     let mut with = source.enter_side_room(&m, side.unwrap()).unwrap();
-    assert_eq!(with.name, "lvl_a-13");
+    assert_eq!(with.name, lock_room);
     assert!((0..100).any(|_| {
         tick(&mut with, Direction::Right);
         with.resort_lock_opening()
     }));
-    for elapsed in 1..=139 {
+    for elapsed in 1..=passable {
         assert_eq!(tick(&mut with, Direction::Right), None);
         assert_eq!(with.resort_key_count(), usize::from(elapsed < 73));
         assert_eq!(
             with.resort_lock_markers().count(),
-            usize::from(elapsed < 139)
+            usize::from(elapsed < passable)
         );
-        if elapsed < 139 {
+        if elapsed < passable {
             assert!(with.actor.horizontal.position() <= 316);
         }
     }
@@ -5883,13 +5892,13 @@ fn temple_a13_uses_the_key_before_releasing_its_collider() {
     let side = (0..200).find_map(|_| tick(&mut with, Direction::Left));
     assert_eq!(side, Some(SideExit::Left));
     let mut back = with.enter_side_room(&m, side.unwrap()).unwrap();
-    assert_eq!(back.name, "lvl_a-08");
+    assert_eq!(back.name, pickup_room);
     assert_eq!(back.resort_key_count(), 0);
     assert_eq!(back.resort_lock_markers().count(), 0);
     let side = (0..75).find_map(|_| tick(&mut back, Direction::Right));
     assert_eq!(side, Some(SideExit::Right));
     let door = back.enter_side_room(&m, side.unwrap()).unwrap();
-    assert_eq!(door.name, "lvl_a-13");
+    assert_eq!(door.name, lock_room);
     assert_eq!(door.resort_lock_markers().count(), 0);
 }
 

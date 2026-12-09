@@ -19,6 +19,7 @@ const TEMPLE_PASSABLE_TICK: u8 = 139;
 enum LockTiming {
     Resort,
     Temple,
+    Depths,
 }
 
 impl LockTiming {
@@ -26,6 +27,8 @@ impl LockTiming {
         match self {
             Self::Resort => (OPENING_TICKS, OPENING_TICKS),
             Self::Temple => (TEMPLE_CONSUME_TICK, TEMPLE_PASSABLE_TICK),
+            // The moving approach to the separate Depths lock.
+            Self::Depths => (73, 123),
         }
     }
 }
@@ -217,10 +220,14 @@ pub(crate) fn temple_locks(
 ) -> Result<RoomLockState, TerrainError> {
     let (keys, locks) = match name {
         "lvl_a-08" | "lvl_b-04" => (load_locks(room, name, &inventory)?.0, Vec::new()),
-        "lvl_a-13" => {
+        "lvl_a-13" | "lvl_b-06" => {
             let (_, mut locks) = load_locks(room, name, &inventory)?;
             for lock in &mut locks {
-                lock.timing = LockTiming::Temple;
+                lock.timing = if name == "lvl_b-06" {
+                    LockTiming::Depths
+                } else {
+                    LockTiming::Temple
+                };
             }
             collision.lock_solids = locks
                 .iter()
