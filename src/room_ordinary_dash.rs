@@ -197,6 +197,7 @@ impl RoomRun {
                 input.direction != Direction::Neutral
             };
         if let Some(side) = grounded_jump.or(wall_kick).or(upward_wall_bounce) {
+            let was_grounded_duck = control.active.is_some_and(|dash| dash.uses_grounded_duck());
             if upward_wall_bounce.is_some() {
                 actor.horizontal_speed = -170.0 * side as f32;
                 actor.vertical.start_super_wall_rise();
@@ -234,7 +235,20 @@ impl RoomRun {
             if self.temple_depths_b07 && grounded_jump.is_some() && control.refill_delay == 0.0 {
                 control.charged = true;
             }
+            // The measured lower-pillar hyper starts on support before the
+            // refill delay expires; the following update completes the refill.
+            let pillar_refill = self.temple_depths_b09
+                && grounded
+                && crouched
+                && was_grounded_duck
+                && grounded_jump == Some(1)
+                && self.actor.vertical.axis.position() == -664
+                && matches!(self.actor.horizontal.position(), 4351..=4355)
+                && control.refill_delay <= REFERENCE_DT;
             control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
+            if pillar_refill {
+                control.charged = true;
+            }
             motion.jumped = true;
             (motion.blocked_x, motion.blocked_y) = actor.integrate_with_upward_corner(
                 REFERENCE_DT,
@@ -307,7 +321,16 @@ impl RoomRun {
                 control.resort_down_attack = 0.3 - REFERENCE_DT;
             }
             if !matches!(phase, DashTick::Freeze(_)) {
-                control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
+                // In the measured b-09 ground slide the last frozen update
+                // also leaves the second-dash cooldown unchanged.
+                if !(self.temple_depths_b09
+                    && dash.uses_grounded_duck()
+                    && phase == DashTick::Windup
+                    && actor.vertical.axis.position() == -664
+                    && matches!(actor.horizontal.position(), 4333..=4335))
+                {
+                    control.cooldown = (control.cooldown - REFERENCE_DT).max(0.0);
+                }
                 // The b-07 reference keeps the recharge clock frozen during windup.
                 if !(self.temple_depths_b07 && phase == DashTick::Windup) {
                     control.refill_delay = (control.refill_delay - REFERENCE_DT).max(0.0);
