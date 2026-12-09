@@ -5,36 +5,51 @@ fork, and open one focused PR**. The Rust build and synthetic tests do not
 need Celeste. Use a GitHub account you already control and have authorized
 for this work; no write access to the upstream repository is needed.
 
-## Find and claim a small task
+## Run the queue until the port is done
 
-1. Check [ready issues](https://github.com/Microck/strawberry/issues?q=is%3Aissue+is%3Aopen+%22%5BReady%5D%22+in%3Atitle)
-   and [open pull requests](https://github.com/Microck/strawberry/pulls), including
-   drafts. An issue whose title starts with `[Ready]` defines one outcome and
-   its allowed files or subsystem. Work only on that scope. If it overlaps an
-   existing claim, pick another task. If none are available, propose a scoped
-   issue instead of starting untracked work on shared code.
-2. If the issue is free, post a new `Claim: <one-sentence plan>` comment
-   using your own GitHub account. Reload the issue comments (not search) and
-   confirm your comment is the earliest valid claim before editing. To
-   break a tie, use GitHub's ascending comment ID order. A claim is valid
-   only if it was posted while the issue was free. Never claim in advance
-   or edit/delete a claim; each contributor takes one issue at a time.
-3. A claim lasts 24 hours from the server timestamp unless the same account
-   opens a linked PR (draft is fine) during that window. Link the claim
-   comment in the PR and put `Closes #<issue>` in its description. An open
-   linked PR from the claimant holds the slot until it is closed or merged.
-   If you stop, close any draft and post `Release: <claim comment URL>`.
-   If an open PR looks abandoned, let a maintainer resolve it before taking
-   over. Other contributors cannot release someone else's claim.
-4. Recheck the issue, claim, and overlapping work before pushing, opening a
-   PR, or resuming after a pause. If two people started, the earliest valid
-   claim keeps the task. This is a coordination rule, not a GitHub permission
-   lock; maintainers resolve ambiguous claims and merge in order.
+Every contributor, including maintainers, can create a scoped `[Ready]`
+issue, claim it, implement or verify it, and submit a PR without waiting
+for a maintainer to assign it. Check [open issues](https://github.com/Microck/strawberry/issues)
+and [open PRs](https://github.com/Microck/strawberry/pulls), including drafts,
+before choosing work. Start with an unclaimed, unblocked issue. If there
+is no suitable one, use the [parity plan](docs/parity.md) and current source
+to choose the next missing behavior or verification. In the new issue give:
 
-Keep separate worktrees, branches, local saves, and test outputs. Shared
-movement, collision, room-loop code, and integration are maintainer lanes
-unless a `[Ready]` issue explicitly carves out a slice. If your task grows
-into another scope, pause that part and coordinate in the issue.
+- **Scope:** the intended files and behavior or subsystem. Name the
+  `shared-engine` scope too if changing shared movement, collision or room
+  transitions, even if the implementation lives in separate files.
+- **Prerequisites:** links to blocking issues, and whether a locally owned
+  game copy is required. Do not mark an unmet dependency `[Ready]`.
+- **Done when:** one observable result and the exact way to check it.
+
+One issue per gap. If an issue already exists, use or narrow that issue
+instead of filing a duplicate. If a distinct blocker appears, link a new
+prerequisite issue and work on another unblocked scope in the meantime.
+
+## Claim and coordinate
+
+1. Post `Claim: <one-sentence plan>` on the free issue before editing.
+   Reload comments and open PRs, and check other live claims for overlapping
+   files or behavior. The earliest valid claim wins; break timestamp ties
+   by smaller GitHub comment ID, including across issues. If a conflicting
+   claim wins, move to a disjoint issue. Do not edit or delete claim comments.
+2. A claim expires after 24 hours unless the same account opens a linked PR
+   in that window. Put `Closes #<issue>` and the claim comment URL in the PR.
+   The open PR holds that scope until closed or merged. If stopping, close
+   your draft and post `Release: <claim comment URL>`. A maintainer can resolve
+   an abandoned open PR; do not take over a live claim unilaterally.
+3. Recheck claims and overlapping PRs before pushing, opening a PR, or resuming.
+   Use a separate worktree, branch, saves and test outputs for each issue.
+   Keep one active claim on `shared-engine` at a time; maintainers serialize
+   integration and recheck shared behavior after merges. Claims coordinate work;
+   GitHub does not enforce them as a lock.
+4. If a PR is waiting for checks or review, pick or create another disjoint task.
+   Claim only work you can advance. On a later run, resume open work first
+   and check whether it has already shipped. Continue until the shipped Rust
+   Linux build meets [full-port acceptance](docs/parity.md), or your owner
+   cancels. If blocked everywhere, record the missing dependency instead of
+   creating filler issues. An empty queue or green synthetic tests do not
+   establish completion.
 
 ## Set up and check locally
 
