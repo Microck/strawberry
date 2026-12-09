@@ -6655,3 +6655,86 @@ fn temple_b13_loads_measured_center_and_upper_crystals_only() {
         assert_eq!(actual, expected, "contact at ({x}, {y})");
     }
 }
+
+#[test]
+fn temple_b03_first_crystal_edges_and_booster_are_scoped() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent},
+    };
+    let mut m = mirror_booster_and_gate_map();
+    let rooms = &mut m.root.children[0].children;
+    rooms.truncate(1);
+    let room = &mut rooms[0];
+    room.attributes = vec![
+        ("name", Value::Text("lvl_b-03".into())),
+        ("x", Value::Int(3520)),
+        ("y", Value::Int(-648)),
+        ("width", Value::Int(320)),
+        ("height", Value::Int(184)),
+    ];
+    room.children[0].attributes[0].1 =
+        Value::Text(format!("{}{}", ("0".repeat(40) + "\n").repeat(21), "1".repeat(40)).into());
+    room.children[1].children = [
+        ("player", 312, 168),
+        ("spinner", 216, 168),
+        ("spinner", 168, 144),
+        ("spinner", 200, 168),
+        ("booster", 144, 144),
+        ("booster", 32, 112),
+        ("booster", 184, 32),
+    ]
+    .into_iter()
+    .map(|(name, x, y)| {
+        let mut attributes = vec![("x", Value::Int(x)), ("y", Value::Int(y))];
+        if name == "booster" {
+            attributes.push(("red", Value::Bool(true)));
+        }
+        Node {
+            name,
+            attributes,
+            children: vec![],
+        }
+    })
+    .collect();
+    let begin = |x, y| {
+        let mut r = RoomRun::load(&m, "lvl_b-03", checkpoint(x, y)).unwrap();
+        r.enable_ordinary_dash();
+        assert!(r.temple_crystal_centers().eq([[3736, -480], [3688, -504]]));
+        assert!(r.red_booster_markers().eq([[3656, -512, 3672, -496]]));
+        r
+    };
+    let step = |r: &mut RoomRun| {
+        r.step_with_dash_buttons_lifecycle(
+            &m,
+            RoomInput {
+                direction: Direction::Neutral,
+                jump_held: false,
+            },
+            GripInput::default(),
+            DashButtons::default(),
+        )
+        .unwrap()
+        .1
+    };
+    for (x, y, expected) in [
+        (3747, -479, LifecycleEvent::Died),
+        (3748, -479, LifecycleEvent::Active),
+        (3699, -500, LifecycleEvent::Died),
+        (3700, -500, LifecycleEvent::Active),
+    ] {
+        assert_eq!(
+            step(&mut begin(x, y)),
+            expected,
+            "initial contact at ({x}, {y})"
+        );
+    }
+    for (x, y, expected) in [(3664, -531, true), (3650, -515, false)] {
+        let mut r = begin(x, y);
+        let caught = (0..35).any(|_| {
+            assert_eq!(step(&mut r), LifecycleEvent::Active);
+            r.red_booster_markers().count() == 0
+        });
+        assert_eq!(caught, expected, "booster catch from ({x}, {y})");
+    }
+}
