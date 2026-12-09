@@ -29,6 +29,13 @@ impl TempleCrystal {
                 crystals.extend(Self::load_stationary(room, [1848, -536])?);
                 Ok(crystals)
             }
+            ("5-MirrorTemple", "lvl_b-01") => {
+                let mut crystals = Vec::new();
+                for x in [2856, 2872, 2888] {
+                    crystals.extend(Self::load_stationary(room, [x, -112])?);
+                }
+                Ok(crystals)
+            }
             _ => Ok(Vec::new()),
         }
     }
@@ -260,5 +267,41 @@ mod tests {
             swaps[0].step(origin, super::super::REFERENCE_DT).unwrap();
         }
         assert_eq!(centers(&swaps), [[24, 32], [96, 104]]);
+    }
+    #[test]
+    fn depths_entrance_loads_only_the_measured_unmounted_row() {
+        let spinner = |x, y, attached| Node {
+            name: "spinner",
+            attributes: vec![
+                ("x", Value::Int(x)),
+                ("y", Value::Int(y)),
+                ("attachToSolid", Value::Bool(attached)),
+            ],
+            children: vec![],
+        };
+        let room = Node {
+            name: "level",
+            attributes: vec![("x", Value::Int(2824)), ("y", Value::Int(-280))],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: vec![
+                    spinner(32, 168, false),
+                    spinner(48, 168, false),
+                    spinner(64, 168, false),
+                    spinner(64, 168, true),
+                    spinner(80, 168, false),
+                ],
+            }],
+        };
+        let centers = TempleCrystal::load("5-MirrorTemple", "lvl_b-01", &room, &[])
+            .unwrap()
+            .iter()
+            .map(|crystal| crystal.center(&[]))
+            .collect::<Vec<_>>();
+        assert_eq!(centers, [[32, 168], [48, 168], [64, 168]]);
+        assert!(TempleCrystal::load("6-Reflection", "lvl_b-01", &room, &[])
+            .unwrap()
+            .is_empty());
     }
 }
