@@ -271,3 +271,7 @@ mix, parameters, phone scoring or music elsewhere in the chapter.
 An isolated original phone landing uses the same session theme and interior
 ambience. The preview starts those tracks there and keeps them through the
 first red-booster rooms; exact phone cue timing is not covered.
+
+The original entrance route also selects the same events in a-00b and
+a-00d. Local playback keeps them across the approach instead of waiting
+until the upper phone room. The original mix and cue timing remain separate.
