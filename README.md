@@ -6,9 +6,9 @@ then a complete base-game campaign. No part of the commercial game is included.
 With five earlier preview clears, the Linux blank-save replay opens the
 lower `b-09` gate, returns to `b-04` for the Depths key, and spends it at the
 `b-06` lock, rides all five red boosters in `b-19`, and climbs into `b-16`,
-where it rides the first red booster to the upper route and presses both
-floor switches in one visit. The standalone replay does the same. The mirror
-scene and Mirror Temple clear are not yet verified in the port.
+where it rides the first red booster, presses both floor switches, and
+returns to stand on the mirror curtain. The standalone replay does the same.
+The mirror scene and Mirror Temple clear are not yet verified in the port.
 Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks
