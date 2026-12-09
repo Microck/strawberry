@@ -44,6 +44,7 @@ enum Speaker {
     Granny,
     Oshiro,
     Theo,
+    TheoMirror,
     Badeline,
     MadelinePhone,
     ExPhone,
@@ -56,7 +57,7 @@ impl Speaker {
             Self::Madeline | Self::MadelinePhone => "madeline",
             Self::Granny => "granny",
             Self::Oshiro => "oshiro",
-            Self::Theo => "theo",
+            Self::Theo | Self::TheoMirror => "theo",
             Self::Badeline => "badeline",
             Self::ExPhone | Self::MomPhone => "default",
         }
@@ -65,6 +66,7 @@ impl Speaker {
     fn portraits(self) -> &'static str {
         match self {
             Self::Badeline => "ghost",
+            Self::TheoMirror => "theomirror",
             Self::MadelinePhone => "madelineph",
             Self::ExPhone => "exph",
             Self::MomPhone => "momph",
@@ -87,6 +89,7 @@ fn portrait_tag(tag: &str) -> Result<(Speaker, Side, &str, bool), String> {
         Some("GRANNY") => Speaker::Granny,
         Some("OSHIRO") => Speaker::Oshiro,
         Some("THEO") => Speaker::Theo,
+        Some("THEO_MIRROR") => Speaker::TheoMirror,
         Some("BADELINE") => Speaker::Badeline,
         Some("MADELINE_PHONE") => Speaker::MadelinePhone,
         Some("EX_PHONE") => Speaker::ExPhone,
@@ -150,6 +153,7 @@ pub(super) enum DialogueKind {
     ResortFarewell,
     MirrorEntrance,
     MirrorPhone,
+    MirrorTheo,
 }
 
 fn english_dialogue(content: &Path) -> Result<Vec<u8>, String> {
@@ -279,6 +283,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::ResortFarewell => "CH3_ENDING",
             DialogueKind::MirrorEntrance => "CH5_ENTRANCE",
             DialogueKind::MirrorPhone => "CH5_PHONE",
+            DialogueKind::MirrorTheo => "CH5_THEO_MIRROR",
         };
         let plan = if kind == DialogueKind::ResortSuite {
             plan_portrait_dialogue_with_silent_cues(&text, key)
@@ -397,9 +402,9 @@ impl<'a> DialogueAssets<'a> {
                             }
                             moves += 1;
                         }
-                        DialogueKind::AwakePhone | DialogueKind::ResortHallway(_) => {
-                            return Err("unexpected dialogue cue".into())
-                        }
+                        DialogueKind::AwakePhone
+                        | DialogueKind::ResortHallway(_)
+                        | DialogueKind::MirrorTheo => return Err("unexpected dialogue cue".into()),
                         DialogueKind::ResortSuite => {
                             if [
                                 (3, false),
@@ -459,7 +464,9 @@ impl<'a> DialogueAssets<'a> {
                 (1, None)
             }
             DialogueKind::ResortFarewell => (1, Some("AREACOMPLETE_NORMAL")),
-            DialogueKind::AwakePhone | DialogueKind::ResortHallway(_) => (0, None),
+            DialogueKind::AwakePhone
+            | DialogueKind::ResortHallway(_)
+            | DialogueKind::MirrorTheo => (0, None),
             DialogueKind::HugeMess(0) => (3, None),
             DialogueKind::ResortSuite => (7, None),
             DialogueKind::HugeMess(_) => (0, None),
@@ -888,6 +895,7 @@ impl<'a> DialogueScene<'a> {
             DialogueKind::ResortFarewell => room.resort_farewell_dialogue(),
             DialogueKind::MirrorEntrance => room.mirror_entrance_facing().is_some(),
             DialogueKind::MirrorPhone => room.mirror_phone_facing().is_some(),
+            DialogueKind::MirrorTheo => room.mirror_theo_dialogue(),
         };
         if !active {
             return Ok(());
@@ -1075,6 +1083,7 @@ impl<'a> DialogueScene<'a> {
                         DialogueKind::ResortFarewell => room.resort_farewell_finish(),
                         DialogueKind::MirrorEntrance => room.mirror_entrance_finish(),
                         DialogueKind::MirrorPhone => room.mirror_phone_finish(),
+                        DialogueKind::MirrorTheo => room.finish_mirror_theo_dialogue(),
                         DialogueKind::DreamPhone | DialogueKind::AwakePhone => {
                             room.finish_old_site_phone()
                         }
