@@ -8,8 +8,9 @@ lower `b-09` gate, returns to `b-04` for the Depths key, and spends it at the
 `b-06` lock, rides all five red boosters in `b-19`, and climbs into `b-16`,
 where it rides the first red booster, presses both floor switches, and
 starts the grounded mirror scene from the curtain. Both the blank-save and
-standalone replays follow the scene into `void`. The seeker is not yet
-playable, and Mirror Temple is not cleared in the port.
+standalone replays follow the scene into `void` and steer the seeker.
+Its dash and the rest of the void route are not implemented. Mirror Temple
+is not cleared in the port.
 Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks
