@@ -2871,7 +2871,7 @@ impl RoomRun {
         grip: GripInput,
         dash_pressed: bool,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
-        self.advance_lifecycle(map, input, grip, |runner, input, grip| {
+        self.advance_lifecycle(map, input, grip, dash_pressed, |runner, input, grip| {
             runner.step_with_dash(input, grip, dash_pressed)
         })
     }
@@ -2901,9 +2901,13 @@ impl RoomRun {
         grip: GripInput,
         buttons: DashButtons,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
-        self.advance_lifecycle(map, input, grip, |runner, input, grip| {
-            runner.step_dash_button(input, grip, false, Some(buttons))
-        })
+        self.advance_lifecycle(
+            map,
+            input,
+            grip,
+            buttons.ordinary.pressed,
+            |runner, input, grip| runner.step_dash_button(input, grip, false, Some(buttons)),
+        )
     }
 
     pub fn enable_old_site_wake(&mut self) {
@@ -3246,7 +3250,7 @@ impl RoomRun {
         input: RoomInput,
         grip: GripInput,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
-        self.advance_lifecycle(map, input, grip, Self::step_with_story)
+        self.advance_lifecycle(map, input, grip, false, Self::step_with_story)
     }
 
     /// Run the measured bridge lifecycle without enabling scripted story cues.
@@ -3256,7 +3260,7 @@ impl RoomRun {
         input: RoomInput,
         grip: GripInput,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
-        self.advance_lifecycle(map, input, grip, Self::step_with_grip)
+        self.advance_lifecycle(map, input, grip, false, Self::step_with_grip)
     }
 
     /// Optional prologue preview. Detect the authored bird and bring the
@@ -3292,9 +3296,10 @@ impl RoomRun {
                 dt,
             ));
         }
-        let (row, phase) = self.advance_lifecycle(map, input, grip, |room, input, grip| {
-            room.step_with_grip_dt(input, grip, dt, false)
-        })?;
+        let (row, phase) =
+            self.advance_lifecycle(map, input, grip, false, |room, input, grip| {
+                room.step_with_grip_dt(input, grip, dt, false)
+            })?;
         Ok((row, phase, dt))
     }
 
@@ -3719,6 +3724,7 @@ impl RoomRun {
         map: &Map<'_>,
         input: RoomInput,
         grip: GripInput,
+        ordinary_dash_pressed: bool,
         move_actor: impl FnOnce(&mut Self, RoomInput, GripInput) -> Option<RoomTick>,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
         let event = match self.recovery {
@@ -3750,7 +3756,10 @@ impl RoomRun {
                 ));
             }
             Recovery::Active if self.temple_void.is_some() => {
-                return Ok((self.step_temple_void(input, grip)?, LifecycleEvent::Active));
+                return Ok((
+                    self.step_temple_void(input, grip, ordinary_dash_pressed)?,
+                    LifecycleEvent::Active,
+                ));
             }
             Recovery::Active => {
                 if self.mirror_b16_scene_locked() {
