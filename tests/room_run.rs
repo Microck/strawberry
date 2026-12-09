@@ -6322,12 +6322,7 @@ fn temple_b01b_jump_uses_the_returning_swap_face_lift() {
     assert_eq!(play(Direction::Right, true), (true, 0.0, -105.0));
 }
 
-#[test]
-fn temple_b02_loads_and_launches_only_the_lower_booster() {
-    use strawberry_parity::{
-        movement::Direction,
-        room_run::{DashButtons, GripInput, LifecycleEvent},
-    };
+fn temple_b02_booster_fixture() -> Map<'static> {
     let mut m = mirror_booster_and_gate_map();
     let rooms = &mut m.root.children[0].children;
     rooms.truncate(1);
@@ -6341,7 +6336,7 @@ fn temple_b02_loads_and_launches_only_the_lower_booster() {
     ];
     room.children[0].attributes[0].1 =
         Value::Text(format!("{}{}", ("0".repeat(40) + "\n").repeat(64), "1".repeat(40)).into());
-    room.children[1].children = [(72, 448), (72, 136), (248, 136)]
+    room.children[1].children = [(72, 448), (72, 136), (248, 136), (300, 136)]
         .into_iter()
         .map(|(x, y)| Node {
             name: "booster",
@@ -6354,15 +6349,23 @@ fn temple_b02_loads_and_launches_only_the_lower_booster() {
         })
         .collect();
 
-    for (x, y, caught) in [
-        (72, 408, true),
-        (90, 408, false),
-        (72, 96, false),
-        (248, 96, false),
-    ] {
+    m
+}
+
+#[test]
+fn temple_b02_keeps_the_lower_booster_hit_and_off_center_miss() {
+    use strawberry_parity::{
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent},
+    };
+    let m = temple_b02_booster_fixture();
+
+    for (x, y, caught) in [(72, 408, true), (90, 408, false)] {
         let mut r = RoomRun::load(&m, "lvl_b-02", checkpoint(x, y)).unwrap();
         r.enable_ordinary_dash();
-        assert!(r.red_booster_markers().eq([[64, 440, 80, 456]]));
+        assert!(r
+            .red_booster_markers()
+            .any(|rect| rect == [64, 440, 80, 456]));
         let mut launched = false;
         for _ in 0..52 {
             let (row, event) = r
@@ -6384,8 +6387,72 @@ fn temple_b02_loads_and_launches_only_the_lower_booster() {
             }
         }
         assert_eq!(launched, caught);
-        assert_eq!(r.red_booster_markers().count(), usize::from(!caught));
+        assert_eq!(r.red_booster_markers().count(), 2 + usize::from(!caught));
     }
+}
+
+#[test]
+fn temple_b02_upward_flight_chains_the_two_measured_upper_boosters() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        movement::Direction,
+        room_run::{DashButtons, GripInput, LifecycleEvent},
+    };
+    let m = temple_b02_booster_fixture();
+    let mut r = RoomRun::load(&m, "lvl_b-02", checkpoint(72, 408)).unwrap();
+    r.enable_ordinary_dash();
+    let second = [64, 128, 80, 144];
+    let third = [240, 128, 256, 144];
+    assert!(r
+        .red_booster_markers()
+        .eq([[64, 440, 80, 456], second, third]));
+    let mut caught_second = false;
+    let mut caught_third = false;
+    let mut departed_third = false;
+    for _ in 0..225 {
+        let before = r.actor;
+        let (row, event) = r
+            .step_with_dash_buttons_lifecycle(
+                &m,
+                RoomInput {
+                    direction: if caught_second {
+                        Direction::Right
+                    } else {
+                        Direction::Neutral
+                    },
+                    jump_held: false,
+                },
+                GripInput {
+                    held: false,
+                    motion: if caught_second {
+                        ClimbMotion::Hold
+                    } else {
+                        ClimbMotion::Up
+                    },
+                },
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(event, LifecycleEvent::Active);
+        assert!(row.side_exit.is_none());
+        if !caught_second && !r.red_booster_markers().any(|rect| rect == second) {
+            assert_eq!(before.vertical.speed, -240.0);
+            assert_eq!(r.actor.horizontal.position(), 72);
+            caught_second = true;
+        }
+        if !caught_third && !r.red_booster_markers().any(|rect| rect == third) {
+            assert!(caught_second);
+            assert_eq!(before.horizontal_speed, 240.0);
+            assert_eq!(r.actor.vertical.axis.position(), 143);
+            caught_third = true;
+        }
+        if caught_third && r.actor.horizontal.position() > 248 && r.actor.horizontal_speed == 240.0
+        {
+            departed_third = true;
+            break;
+        }
+    }
+    assert!(caught_second && caught_third && departed_third);
 }
 
 #[test]
