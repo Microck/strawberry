@@ -642,3 +642,155 @@ fn temple_b09_red_flight_presses_ceiling_switch_and_delays_gate_opening() {
     let reload = RoomRun::load(&map, "lvl_b-09", start).unwrap();
     assert!(reload.temple_passage_markers().eq([gate, switch]));
 }
+
+#[test]
+fn temple_b19_first_spiked_rim_stops_grip_but_allows_neutral_climb_jump() {
+    use strawberry_parity::{
+        climb::ClimbMotion,
+        map::{Map, Node, Value},
+        room_run::{GripInput, RoomInput, RoomRun},
+    };
+    for (chapter, spike_x) in [
+        ("5-MirrorTemple", 360),
+        ("5-MirrorTemple", 368),
+        ("unrelated", 360),
+    ] {
+        let map = Map {
+            name: chapter,
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![Node {
+                        name: "level",
+                        attributes: vec![
+                            ("name", Value::Text("lvl_b-19".into())),
+                            ("x", Value::Int(5248)),
+                            ("y", Value::Int(-376)),
+                            ("width", Value::Int(384)),
+                            ("height", Value::Int(160)),
+                        ],
+                        children: vec![
+                            Node {
+                                name: "solids",
+                                attributes: vec![(
+                                    "innerText",
+                                    Value::Text(
+                                        (0..20)
+                                            .map(|row| match row {
+                                                10..=15 => format!("{}100", "0".repeat(45)),
+                                                _ => "0".repeat(48),
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join("\n")
+                                            .into(),
+                                    ),
+                                )],
+                                children: vec![],
+                            },
+                            Node {
+                                name: "entities",
+                                attributes: vec![],
+                                children: vec![Node {
+                                    name: "spikesUp",
+                                    attributes: vec![
+                                        ("x", Value::Int(spike_x)),
+                                        ("y", Value::Int(80)),
+                                        ("width", Value::Int(8)),
+                                    ],
+                                    children: vec![],
+                                }],
+                            },
+                        ],
+                    }],
+                }],
+            },
+        };
+        let mut start = actor(5604);
+        start.vertical = NormalVertical::new(PixelAxis::new(-273), 0.0);
+        let mut run = RoomRun::load(&map, "lvl_b-19", start).unwrap();
+        run.enable_ordinary_dash();
+        for _ in 0..40 {
+            run.step_with_dash(
+                RoomInput {
+                    direction: Direction::Right,
+                    jump_held: false,
+                },
+                GripInput {
+                    held: true,
+                    motion: ClimbMotion::Up,
+                },
+                false,
+            )
+            .unwrap();
+        }
+        if chapter != "5-MirrorTemple" || spike_x != 360 {
+            assert_ne!(
+                run.actor.vertical.axis,
+                PixelAxis::from_snapshot(-289, 0.25).unwrap()
+            );
+            continue;
+        }
+        assert_eq!(run.actor.horizontal.position(), 5604);
+        assert_eq!(
+            run.actor.vertical.axis,
+            PixelAxis::from_snapshot(-289, 0.25).unwrap()
+        );
+        assert_eq!(run.actor.vertical.speed, 0.0);
+
+        let tick = run
+            .step_with_dash(
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: true,
+                },
+                GripInput {
+                    held: true,
+                    motion: ClimbMotion::Hold,
+                },
+                false,
+            )
+            .unwrap();
+        assert!(tick.motion.jumped);
+        for _ in 0..10 {
+            run.step_with_dash(
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: true,
+                },
+                GripInput::default(),
+                false,
+            )
+            .unwrap();
+        }
+        assert!(run.actor.vertical.axis.position() < -299);
+        let before_dash = run.actor;
+        run.step_with_dash(
+            RoomInput {
+                direction: Direction::Right,
+                jump_held: false,
+            },
+            GripInput::default(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(run.actor.horizontal, before_dash.horizontal);
+        assert_eq!(run.actor.vertical.axis, before_dash.vertical.axis);
+        assert_eq!(run.actor.vertical.speed, 0.0);
+        for _ in 0..5 {
+            run.step_with_dash(
+                RoomInput {
+                    direction: Direction::Right,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                false,
+            )
+            .unwrap();
+        }
+        assert!(run.actor.horizontal.position() > 5608);
+        assert_eq!(run.actor.horizontal_speed, 240.0);
+    }
+}
