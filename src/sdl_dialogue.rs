@@ -238,6 +238,35 @@ pub(super) enum DialogueKind {
     EpilogueCabin,
 }
 
+fn cabin_local_key(binding: &[u8]) -> Option<&str> {
+    let value = std::str::from_utf8(binding).ok()?;
+    let key = value
+        .strip_prefix("strawberry-epilogue-continuation-v1\nenglish\n")?
+        .strip_suffix('\n')?;
+    (!key.is_empty()
+        && key.len() <= 128
+        && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && !key.eq_ignore_ascii_case("EP_CABIN"))
+    .then_some(key)
+}
+
+fn cabin_local_first_page<'a>(
+    text: &'a [u8],
+    binding: &[u8],
+) -> Option<(&'a str, Vec<DialogueToken<'a>>)> {
+    let plan = plan_portrait_dialogue(text, cabin_local_key(binding)?).ok()?;
+    if !matches!(plan.opening_markup.as_slice(), [] | ["anchor top"]) {
+        return None;
+    }
+    let [PortraitStep::Page { .. }, PortraitStep::Page { .. }] = plan.steps.as_slice() else {
+        return None;
+    };
+    match plan.steps.into_iter().next()? {
+        PortraitStep::Page { portrait, tokens } => Some((portrait, tokens)),
+        _ => None,
+    }
+}
+
 fn english_dialogue(content: &Path) -> Result<Vec<u8>, String> {
     let dialog = content.join("Dialog");
     let text = crate::read_limit(
@@ -408,6 +437,51 @@ impl<'a> DialogueAssets<'a> {
         let mut steps = Vec::new();
         let mut portraits = BTreeMap::new();
         let mut skins = BTreeMap::new();
+        let mut compile_page =
+            |portrait: &str, tokens: &[DialogueToken<'_>]| -> Result<Page, String> {
+                let (speaker, side, expression, flip) = portrait_tag(portrait)?;
+                let parts = compile_reveal_page(&text, tokens).map_err(|e| e.to_string())?;
+                RevealClock::new(&parts).map_err(|e| e.to_string())?;
+                let glyphs = layout(&font, texture.sprite, &parts)?;
+                let directory = speaker.directory();
+                let wide = speaker == Speaker::Badeline && expression == "serious";
+                let (expression, frame) = match (speaker, expression) {
+                    (Speaker::Madeline, "determinedclosed") => ("determined", "07"),
+                    (_, expression) if wide => (expression, "13"),
+                    (_, expression) => (expression, "00"),
+                };
+                let portrait = format!("{}/{expression}{frame}", speaker.portraits());
+                if let Entry::Vacant(slot) = portraits.entry(portrait.clone()) {
+                    slot.insert(upload_portrait(
+                        renderer,
+                        &portrait_atlas,
+                        &portrait_dir,
+                        &portrait,
+                        if wide { [640, 640] } else { [160, 160] },
+                    )?);
+                }
+                if let Entry::Vacant(slot) = skins.entry(speaker) {
+                    slot.insert(upload_portrait(
+                        renderer,
+                        &portrait_atlas,
+                        &portrait_dir,
+                        &format!("textbox/{directory}"),
+                        if directory == "default" {
+                            [1688, 272]
+                        } else {
+                            [1800, 400]
+                        },
+                    )?);
+                }
+                Ok(Page {
+                    speaker,
+                    side,
+                    flip,
+                    portrait,
+                    parts,
+                    glyphs,
+                })
+            };
         for step in plan
             .steps
             .into_iter()
@@ -437,48 +511,7 @@ impl<'a> DialogueAssets<'a> {
             }
             steps.push(match step {
                 PortraitStep::Page { portrait, tokens } => {
-                    let (speaker, side, expression, flip) = portrait_tag(portrait)?;
-                    let directory = speaker.directory();
-                    let wide = speaker == Speaker::Badeline && expression == "serious";
-                    let (expression, frame) = match (speaker, expression) {
-                        (Speaker::Madeline, "determinedclosed") => ("determined", "07"),
-                        (_, expression) if wide => (expression, "13"),
-                        (_, expression) => (expression, "00"),
-                    };
-                    let portrait = format!("{}/{expression}{frame}", speaker.portraits());
-                    if let Entry::Vacant(slot) = portraits.entry(portrait.clone()) {
-                        slot.insert(upload_portrait(
-                            renderer,
-                            &portrait_atlas,
-                            &portrait_dir,
-                            &portrait,
-                            if wide { [640, 640] } else { [160, 160] },
-                        )?);
-                    }
-                    if let Entry::Vacant(slot) = skins.entry(speaker) {
-                        slot.insert(upload_portrait(
-                            renderer,
-                            &portrait_atlas,
-                            &portrait_dir,
-                            &format!("textbox/{directory}"),
-                            if directory == "default" {
-                                [1688, 272]
-                            } else {
-                                [1800, 400]
-                            },
-                        )?);
-                    }
-                    let parts = compile_reveal_page(&text, &tokens).map_err(|e| e.to_string())?;
-                    RevealClock::new(&parts).map_err(|e| e.to_string())?;
-                    let glyphs = layout(&font, texture.sprite, &parts)?;
-                    Step::Page(Page {
-                        speaker,
-                        side,
-                        flip,
-                        portrait,
-                        parts,
-                        glyphs,
-                    })
+                    Step::Page(compile_page(portrait, &tokens)?)
                 }
                 PortraitStep::Cue { id, silent } => {
                     match kind {
@@ -629,6 +662,24 @@ impl<'a> DialogueAssets<'a> {
         if moves != expected_cues {
             return Err("missing authored dialogue cues".into());
         }
+        if kind == DialogueKind::EpilogueCabin {
+            // Optional install-local data must never change or fail the first scene.
+            if let Some(page) = std::env::var_os("STRAWBERRY_EPILOGUE_LOCAL_BINDING")
+                .and_then(|path| {
+                    let path = Path::new(&path);
+                    std::fs::symlink_metadata(path)
+                        .ok()?
+                        .is_file()
+                        .then_some(())?;
+                    crate::read_limit(path, 180, "local binding").ok()
+                })
+                .as_deref()
+                .and_then(|binding| cabin_local_first_page(&text, binding))
+                .and_then(|(portrait, tokens)| compile_page(portrait, &tokens).ok())
+            {
+                steps.push(Step::Page(page));
+            }
+        }
         let end_card = end_key
             .map(|key| layout_end_card(&font, texture.sprite, &text, key))
             .transpose()?
@@ -725,7 +776,9 @@ impl<'a> DialogueAssets<'a> {
             );
             self.texture.draw_region(&glyph.source, &rect, (r, g, b))?;
         }
-        if matches!(scene.phase, Phase::Ready { gate } if gate <= 0.0) {
+        if matches!(scene.phase, Phase::Ready { gate } if gate <= 0.0)
+            || matches!(scene.phase, Phase::CabinContinuationReady)
+        {
             let inset = if right {
                 PORTRAIT_SIZE + PORTRAIT_PAD
             } else {
@@ -1024,6 +1077,9 @@ fn cabin_marker_matches(expected: u16, pages: usize, id: u16, silent: bool) -> b
 // Ages count updates after the accepted P22 confirm, not replay frames.
 const CABIN_PANEL_CLOSE: u16 = 24;
 const CABIN_DISMISS_REMOVE: u16 = CABIN_PANEL_CLOSE + 2;
+const CABIN_CONTINUATION_OPEN: u16 = 121;
+const CABIN_CONTINUATION_WAIT: u16 = 48;
+const CABIN_CONTINUATION_INDEX: usize = CABIN_LAST_PAGE + 1;
 const CABIN_PANEL_TURN: u16 = 33;
 const CABIN_PAGE23_OPEN: u16 = 41;
 const CABIN_PAGE24_OPEN: u16 = 25;
@@ -1136,6 +1192,12 @@ enum Phase<'a> {
     CabinWaitArming,
     CabinDismiss(u16),
     CabinGap,
+    CabinContinuationDelay(u16),
+    CabinContinuationReveal {
+        clock: RevealClock<'a>,
+        age: u16,
+    },
+    CabinContinuationReady,
 
     Ready {
         gate: f32,
@@ -1351,9 +1413,43 @@ impl<'a> DialogueScene<'a> {
                 self.ease = cabin_panel_close_ease(age);
                 if age == CABIN_DISMISS_REMOVE {
                     self.visible = None;
-                    Phase::CabinGap
+                    if self.steps.get(CABIN_CONTINUATION_INDEX).is_some() {
+                        Phase::CabinContinuationDelay(age)
+                    } else {
+                        Phase::CabinGap
+                    }
                 } else {
                     Phase::CabinDismiss(age)
+                }
+            }
+            Phase::CabinContinuationDelay(age) if age + 1 == CABIN_CONTINUATION_OPEN => {
+                let Some(Step::Page(page)) = self.steps.get(CABIN_CONTINUATION_INDEX) else {
+                    return Err("unavailable cabin continuation".into());
+                };
+                self.visible = Some((CABIN_CONTINUATION_INDEX, 0));
+                self.ease = 0.0;
+                let clock =
+                    RevealClock::new(&page.parts).map_err(|_| "invalid cabin continuation")?;
+                Phase::CabinContinuationReveal { clock, age: 0 }
+            }
+            Phase::CabinContinuationDelay(age) => Phase::CabinContinuationDelay(age + 1),
+            Phase::CabinContinuationReveal { mut clock, age } => {
+                let age = age + 1;
+                self.ease = (f32::from(age) * CABIN_PANEL_EASE_STEP).min(1.0);
+                if age == CABIN_CONTINUATION_WAIT {
+                    let Some(Step::Page(page)) = self.steps.get(CABIN_CONTINUATION_INDEX) else {
+                        return Err("unavailable cabin continuation".into());
+                    };
+                    self.visible = Some((CABIN_CONTINUATION_INDEX, page.parts.len()));
+                    Phase::CabinContinuationReady
+                } else {
+                    if self.ease >= 1.0 {
+                        self.visible = Some((
+                            CABIN_CONTINUATION_INDEX,
+                            clock.advance(REFERENCE_DT).parts_processed,
+                        ));
+                    }
+                    Phase::CabinContinuationReveal { clock, age }
                 }
             }
             Phase::Ready { .. }
@@ -1418,6 +1514,9 @@ impl<'a> DialogueScene<'a> {
             | Phase::CabinWaitArming
             | Phase::CabinDismiss(_)
             | Phase::CabinGap
+            | Phase::CabinContinuationDelay(_)
+            | Phase::CabinContinuationReveal { .. }
+            | Phase::CabinContinuationReady
             | Phase::Ready { .. }
                 if self.kind == DialogueKind::EpilogueCabin
                     && (CABIN_OSHIRO_PAGE..=CABIN_LAST_PAGE).contains(&self.index) =>
@@ -1628,6 +1727,50 @@ impl<'a> DialogueScene<'a> {
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn epilogue_local_binding_requires_exact_lf_header_and_safe_selector() {
+        let header = "strawberry-epilogue-continuation-v1\nenglish\n";
+        let valid = format!("{header}synthetic_test_42\n");
+        assert_eq!(cabin_local_key(valid.as_bytes()), Some("synthetic_test_42"));
+        for malformed in [
+            header.to_owned(),
+            format!("{header}A"),
+            format!("{header}A\n\n"),
+            format!("{header}A\nB\n"),
+            format!("{header}A\r\n"),
+            format!("{header}A/B\n"),
+            format!("{header}A.B\n"),
+            format!("{header}é\n"),
+            format!("{header}ep_cabin\n"),
+            format!("{header}{}\n", "A".repeat(129)),
+            valid.replace("english", "other"),
+            valid.replace("-v1", "-v2"),
+        ] {
+            assert_eq!(cabin_local_key(malformed.as_bytes()), None);
+        }
+        assert_eq!(cabin_local_key(b"\xff"), None);
+    }
+
+    #[test]
+    fn epilogue_local_first_page_rejects_missing_duplicate_or_wrong_shape() {
+        let binding = b"strawberry-epilogue-continuation-v1\nenglish\nSYNTHETIC_TEST\n";
+        let good = "SYNTHETIC_TEST=\n[GRANNY right normal] First\n[GRANNY right normal] Second\n";
+        let first = cabin_local_first_page(good.as_bytes(), binding);
+        // Keep this test independent of the installed language asset.
+        assert!(first.is_some());
+        for malformed in [
+            good.replace("SYNTHETIC_TEST", "OTHER_TEST"),
+            good.replace("[GRANNY right normal] Second\n", ""),
+            good.replace(
+                "[GRANNY right normal] First",
+                "{anchor bottom}\n[GRANNY right normal] First",
+            ),
+            format!("{good}{good}"),
+        ] {
+            assert!(cabin_local_first_page(malformed.as_bytes(), binding).is_none());
+        }
+    }
 
     #[test]
     fn epilogue_cabin_page16_hold_and_natural_wait_are_distinct() {
