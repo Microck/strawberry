@@ -5,19 +5,37 @@
 //! must not replay it. Terrain, camera, animation and chapter flow belong to
 //! the caller.
 
-use super::Bounds;
+use super::{Bounds, REFERENCE_DT};
 use crate::{
+    locomotion::NormalLocomotion,
     map::{Node, Value},
+    movement::PixelAxis,
     room_collision::{coord, SolidRect},
     terrain::TerrainError,
+    vertical::NormalVertical,
 };
 
-/// First outside cabin cue only. The inside transfer and dialogue are not part
-/// of this preview state.
+const CABIN_WALK_SPEED: f32 = -44.8;
+const CABIN_DOOR_WAIT: u8 = 45;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CabinPhase {
+    Watching,
+    FirstStep,
+    Walking,
+    Waiting(u8),
+    Transfer,
+    Arrived(i32),
+    Settle(i32),
+    Inside,
+}
+
+/// First cabin walk and room arrival. The later inside walk and dialogue
+/// are not part of this preview state.
 #[derive(Clone, Copy)]
 pub(super) struct CabinDoor {
     trigger: SolidRect,
-    locked: bool,
+    phase: CabinPhase,
 }
 
 impl CabinDoor {
@@ -62,12 +80,12 @@ impl CabinDoor {
                 right,
                 bottom,
             },
-            locked: false,
+            phase: CabinPhase::Watching,
         }))
     }
 
     pub(super) fn overlaps(self, x: i32, feet: i32, height: i32) -> bool {
-        !self.locked
+        !self.locked()
             && self.trigger.overlaps(
                 x.saturating_sub(4),
                 feet.saturating_sub(height),
@@ -77,11 +95,80 @@ impl CabinDoor {
     }
 
     pub(super) fn locked(self) -> bool {
-        self.locked
+        self.phase != CabinPhase::Watching
     }
 
     pub(super) fn lock(&mut self) {
-        self.locked = true;
+        if self.phase == CabinPhase::Watching {
+            self.phase = CabinPhase::FirstStep;
+        }
+    }
+
+    pub(super) fn can_transfer(self) -> bool {
+        self.phase == CabinPhase::Transfer
+    }
+
+    pub(super) fn begin_inside(mut self, spawn_y: i32) -> Self {
+        self.phase = CabinPhase::Arrived(spawn_y);
+        self
+    }
+
+    pub(super) fn inside_locked(self) -> bool {
+        self.phase == CabinPhase::Inside
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        actor: &mut NormalLocomotion,
+        blocked_x: impl FnMut(i32) -> bool,
+    ) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid Epilogue cabin motion");
+        match self.phase {
+            CabinPhase::FirstStep | CabinPhase::Walking => {
+                let speed = if self.phase == CabinPhase::FirstStep {
+                    // Settle the approach's residual velocity for its last step
+                    // before exposing the pace of the scripted walk.
+                    (actor.horizontal_speed.min(0.0) + 1000.0 * REFERENCE_DT).min(0.0)
+                } else {
+                    CABIN_WALK_SPEED
+                };
+                let step = actor
+                    .horizontal
+                    .advance_until_blocked(speed * REFERENCE_DT, blocked_x)
+                    .ok_or(BAD)?;
+                if step.blocked {
+                    actor.horizontal_speed = 0.0;
+                    return Ok(());
+                }
+                (self.phase, actor.horizontal_speed) =
+                    if actor.horizontal.position() <= self.trigger.left {
+                        (CabinPhase::Waiting(0), 0.0)
+                    } else {
+                        (CabinPhase::Walking, CABIN_WALK_SPEED)
+                    };
+            }
+            CabinPhase::Waiting(age) if age + 1 == CABIN_DOOR_WAIT => {
+                self.phase = CabinPhase::Transfer
+            }
+            CabinPhase::Waiting(age) => self.phase = CabinPhase::Waiting(age + 1),
+            CabinPhase::Arrived(y) => {
+                // In the arrival scene one settling step appears before the
+                // authored inside pose is restored and again owned by script.
+                actor.vertical.speed = 900.0 * REFERENCE_DT;
+                actor
+                    .vertical
+                    .axis
+                    .advance(actor.vertical.speed * REFERENCE_DT)
+                    .ok_or(BAD)?;
+                self.phase = CabinPhase::Settle(y);
+            }
+            CabinPhase::Settle(y) => {
+                actor.vertical = NormalVertical::new(PixelAxis::new(y), 0.0);
+                self.phase = CabinPhase::Inside;
+            }
+            CabinPhase::Watching | CabinPhase::Transfer | CabinPhase::Inside => (),
+        }
+        Ok(())
     }
 }
 
@@ -198,6 +285,71 @@ mod tests {
         assert!(door.locked() && !door.overlaps(-25, 24, 11));
         room.children[0].children.push(marker("ch8_door"));
         assert!(CabinDoor::load(&room, bounds).is_err());
+    }
+
+    #[test]
+    fn cabin_stop_obeys_authored_edge_then_inside_locks_once() {
+        let target = -20;
+        let mut door = CabinDoor {
+            trigger: SolidRect {
+                left: target,
+                top: -20,
+                right: 12,
+                bottom: 0,
+            },
+            phase: CabinPhase::Watching,
+        };
+        let mut actor = NormalLocomotion {
+            horizontal: PixelAxis::new(-8),
+            horizontal_speed: -55.0,
+            vertical: NormalVertical::new(PixelAxis::new(0), 0.0),
+        };
+        door.lock();
+        for _ in 0..50 {
+            if door.phase == CabinPhase::Waiting(0) {
+                break;
+            }
+            door.advance(&mut actor, |_| false).unwrap();
+        }
+        assert!(door.phase == CabinPhase::Waiting(0));
+        assert_eq!(actor.horizontal.position(), target);
+        assert_eq!(actor.horizontal_speed, 0.0);
+        let parked = actor;
+        for _ in 1..CABIN_DOOR_WAIT {
+            door.advance(&mut actor, |_| false).unwrap();
+            assert!(!door.can_transfer() && actor == parked);
+        }
+        door.advance(&mut actor, |_| false).unwrap();
+        assert!(door.can_transfer());
+        let spawn_y = -36;
+        actor.vertical = NormalVertical::new(PixelAxis::new(spawn_y), 0.0);
+        let mut inside = door.begin_inside(spawn_y);
+        assert!(!inside.can_transfer() && !inside.inside_locked());
+        inside.advance(&mut actor, |_| false).unwrap();
+        assert!(actor.vertical.axis.remainder() > 0.0 && !inside.inside_locked());
+        inside.advance(&mut actor, |_| false).unwrap();
+        assert!(inside.inside_locked());
+        assert_eq!(
+            actor.vertical,
+            NormalVertical::new(PixelAxis::new(spawn_y), 0.0)
+        );
+        inside.advance(&mut actor, |_| false).unwrap();
+        assert!(inside.inside_locked() && !inside.can_transfer());
+
+        let mut blocked = CabinDoor {
+            phase: CabinPhase::FirstStep,
+            ..door
+        };
+        let mut blocked_actor = NormalLocomotion {
+            horizontal: PixelAxis::new(-8),
+            horizontal_speed: -55.0,
+            ..parked
+        };
+        for _ in 0..80 {
+            blocked.advance(&mut blocked_actor, |_| true).unwrap();
+            assert!(!blocked.can_transfer());
+        }
+        assert_eq!(blocked_actor.horizontal.position(), -8);
     }
 
     fn world_x(row: EpilogueIntroFrame) -> f32 {

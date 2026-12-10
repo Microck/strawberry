@@ -1815,6 +1815,7 @@ pub fn play(
             } else if !ended {
                 let waking_before = room.old_site_wake_frame().is_some();
                 let cabin_before = room.epilogue_cabin_locked();
+                let cabin_inside_before = room.epilogue_inside_cabin_locked();
                 let mirror_before = room.dream_mirror_cinematic();
                 let badeline_before = room.badeline_intro_active();
                 let lobby_before = room.resort_lobby_phase();
@@ -1921,6 +1922,14 @@ pub fn play(
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
                             c"Strawberry debug | Epilogue cabin controls locked".as_ptr(),
+                        )
+                    };
+                }
+                if !cabin_inside_before && room.epilogue_inside_cabin_locked() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Epilogue cabin interior controls locked".as_ptr(),
                         )
                     };
                 }
@@ -2541,6 +2550,20 @@ pub fn play(
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
                             c"Strawberry debug | lvl_c-00".as_ptr(),
+                        )
+                    };
+                } else if let Some(next_room) = room
+                    .epilogue_cabin_arrival(map)
+                    .map_err(|e| e.to_string())?
+                {
+                    room = next_room;
+                    terrain = picture(&room)?;
+                    animation = Animation::default();
+                    ended = false;
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | lvl_inside".as_ptr(),
                         )
                     };
                 } else if let Some(side) = row.side_exit {
