@@ -1927,6 +1927,7 @@ pub fn play(
                 match phase {
                     LifecycleEvent::Active => animation.update(
                         room.mirror_entrance_facing()
+                            .or_else(|| room.temple_descent_facing())
                             .or_else(|| room.mirror_phone_facing())
                             .or_else(|| room.mirror_theo_facing())
                             .or_else(|| room.gondola_facing())
@@ -1967,6 +1968,8 @@ pub fn play(
                     LifecycleEvent::ControlsReady => unsafe {
                         let ready = if room.temple_void_wake_released() {
                             c"Strawberry debug | Mirror Temple wake controls restored"
+                        } else if room.temple_descent_released() {
+                            c"Strawberry debug | Mirror Temple descent controls restored"
                         } else {
                             title
                         };

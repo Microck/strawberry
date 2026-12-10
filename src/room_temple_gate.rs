@@ -1,7 +1,8 @@
 //! Room-scoped Mirror Temple switches, gate collision, and persistence.
 
 use super::{
-    Bounds, ClimbMotion, Direction, GripInput, RoomInput, RoomRun, RoomTick, REFERENCE_DT,
+    Bounds, ClimbMotion, Direction, GripInput, LifecycleEvent, RoomInput, RoomRun, RoomTick,
+    REFERENCE_DT,
 };
 use crate::{
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
@@ -25,6 +26,25 @@ const HOMING_START_SPEED: f32 = 400.0;
 const HOMING_BRAKE: f32 = 800.0;
 const VOID_RETURN_TICKS: u8 = 151;
 const VOID_WAKE_TICKS: u8 = 190;
+
+const DESCENT_ENTRY_DEPTH: i32 = 180;
+const DESCENT_RECOVERY_UPDATES: u8 = 60;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TempleDescent {
+    Watching,
+    Falling,
+    Landed(u8),
+}
+
+fn descent_velocity(from: f32, goal: f32, rate: f32) -> f32 {
+    let step = rate * REFERENCE_DT;
+    if from < goal {
+        (from + step).min(goal)
+    } else {
+        (from - step).max(goal)
+    }
+}
 
 enum SeekerHandoff {
     Steering,
@@ -1031,6 +1051,7 @@ impl RoomRun {
         self.inherit_temple_story(&mut next);
         next.inherit_temple_gate(self);
         next.temple_void_wake_age = Some(0);
+        next.temple_descent = Some(TempleDescent::Watching);
         Ok(Some(next))
     }
 
@@ -1050,6 +1071,121 @@ impl RoomRun {
     #[cfg(feature = "sdl2")]
     pub fn temple_void_wake_released(&self) -> bool {
         self.temple_void_wake_age == Some(VOID_WAKE_TICKS)
+    }
+
+    /// The shaft scene owns only the fall after the wake. Its boundary is
+    /// sampled from the previous whole-pixel foot position, before input.
+    pub(super) fn advance_temple_descent(
+        &mut self,
+        input: RoomInput,
+    ) -> Result<Option<(RoomTick, LifecycleEvent)>, TerrainError> {
+        let Some(phase) = self.temple_descent else {
+            return Ok(None);
+        };
+        let mut actor = self.actor;
+        let x = actor.horizontal.position();
+        let y = actor.vertical.axis.position();
+        let left = self.bounds.left;
+        let top = self.bounds.top;
+        let collision = &self.collision;
+        let blocks = |probe, xx: i32, yy: i32| {
+            xx.checked_sub(left)
+                .zip(yy.checked_sub(top))
+                .is_none_or(|(xx, yy)| collision.blocks_posture(probe, xx, yy, false))
+        };
+        const INVALID: TerrainError = TerrainError("invalid Temple shaft motion");
+        let supported = blocks(CollisionProbe::Ground, x, y.checked_add(1).ok_or(INVALID)?);
+        if phase == TempleDescent::Landed(DESCENT_RECOVERY_UPDATES) {
+            self.temple_descent = None;
+            return Ok(None);
+        }
+        if phase == TempleDescent::Watching
+            && (supported
+                || y.checked_sub(top)
+                    .is_none_or(|depth| depth <= DESCENT_ENTRY_DEPTH))
+        {
+            return Ok(None);
+        }
+
+        let (phase, event, blocked) = match phase {
+            TempleDescent::Watching | TempleDescent::Falling if !supported => {
+                let center = left.checked_add(160).ok_or(INVALID)?;
+                let error = i64::from(center) - i64::from(x);
+                let steer = if error.abs() <= 4 {
+                    0.0
+                } else {
+                    error.signum() as f32 * (90.0 * 0.6)
+                };
+                actor.horizontal_speed = descent_velocity(actor.horizontal_speed, steer, 325.0);
+                actor.vertical.speed = descent_velocity(actor.vertical.speed, 320.0, 225.0);
+                let blocked = actor
+                    .integrate_velocity(REFERENCE_DT, blocks)
+                    .ok_or(INVALID)?;
+                (
+                    Some(TempleDescent::Falling),
+                    LifecycleEvent::Active,
+                    blocked,
+                )
+            }
+            TempleDescent::Watching | TempleDescent::Falling => {
+                // Land on the queried room collider, not at a fixed Y.
+                actor.horizontal_speed = 0.0;
+                actor.vertical = NormalVertical::new(PixelAxis::new(y), 0.0);
+                (
+                    Some(TempleDescent::Landed(0)),
+                    LifecycleEvent::Active,
+                    (false, true),
+                )
+            }
+            TempleDescent::Landed(age) if age + 1 == DESCENT_RECOVERY_UPDATES => (
+                Some(TempleDescent::Landed(DESCENT_RECOVERY_UPDATES)),
+                LifecycleEvent::ControlsReady,
+                (false, false),
+            ),
+            TempleDescent::Landed(age) => (
+                Some(TempleDescent::Landed(age + 1)),
+                LifecycleEvent::Active,
+                (false, false),
+            ),
+        };
+        self.temple_descent = phase;
+        self.actor = actor;
+        self.previous_jump_held = input.jump_held;
+        self.grip.current = None;
+        self.grip.crouched = false;
+        self.grip.facing = 1;
+        self.jump_buffer = self.jump_buffer.map(|_| 0.0);
+        if let Some(dash) = self.ordinary_dash.as_mut() {
+            dash.active = None;
+            dash.button_buffer = 0.0;
+        }
+        Ok(Some((
+            RoomTick {
+                motion: LocomotionTick {
+                    before_move_grounded: supported,
+                    jumped: false,
+                    blocked_x: blocked.0,
+                    blocked_y: blocked.1,
+                },
+                left_bounds: false,
+                side_exit: None,
+            },
+            event,
+        )))
+    }
+
+    #[cfg(feature = "sdl2")]
+    pub fn temple_descent_released(&self) -> bool {
+        self.temple_descent == Some(TempleDescent::Landed(DESCENT_RECOVERY_UPDATES))
+    }
+
+    #[cfg(feature = "sdl2")]
+    pub fn temple_descent_facing(&self) -> Option<Direction> {
+        matches!(
+            self.temple_descent,
+            Some(TempleDescent::Falling | TempleDescent::Landed(_))
+        )
+        .then_some(Direction::Right)
     }
 
     pub(super) fn step_temple_void(
@@ -1450,6 +1586,90 @@ impl RoomRun {
 mod tests {
     use super::*;
     use crate::{map::Map, movement::PixelAxis, vertical::NormalVertical};
+
+    #[test]
+    fn temple_descent_uses_local_airborne_boundary_and_one_landing_release() {
+        let map = Map {
+            name: "synthetic",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![Node {
+                        name: "level",
+                        attributes: vec![
+                            ("name", Value::Text("lvl_c-00".into())),
+                            ("x", Value::Short(-992)),
+                            ("y", Value::Short(1584)),
+                            ("width", Value::Short(320)),
+                            ("height", Value::Short(256)),
+                        ],
+                        children: vec![Node {
+                            name: "solids",
+                            attributes: vec![(
+                                "innerText",
+                                Value::Text(
+                                    ("0000000000000000000000000000000000000000\n".repeat(31)
+                                        + "1111111111111111111111111111111111111111")
+                                        .into(),
+                                ),
+                            )],
+                            children: vec![],
+                        }],
+                    }],
+                }],
+            },
+        };
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(-752),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(1764), 160.0),
+        };
+        let mut room = RoomRun::load(&map, "lvl_c-00", actor).unwrap();
+        let held = RoomInput {
+            direction: Direction::Right,
+            jump_held: true,
+        };
+        assert!(room.advance_temple_descent(held).unwrap().is_none());
+        room.temple_descent = Some(TempleDescent::Watching);
+        assert!(room.advance_temple_descent(held).unwrap().is_none());
+
+        // Standing deeper in the shaft does not seize ordinary control.
+        room.actor.vertical.axis = PixelAxis::new(1832);
+        assert!(room.advance_temple_descent(held).unwrap().is_none());
+        room.actor.vertical.axis = PixelAxis::new(1765);
+        let (first, active) = room.advance_temple_descent(held).unwrap().unwrap();
+        assert_eq!(active, LifecycleEvent::Active);
+        assert!(!first.motion.jumped && !first.motion.before_move_grounded);
+        assert!(room.actor.horizontal_speed < 0.0);
+        assert_eq!(room.actor.vertical.speed, 163.75);
+        for _ in 0..100 {
+            if room.temple_descent == Some(TempleDescent::Landed(0)) {
+                break;
+            }
+            room.advance_temple_descent(held).unwrap().unwrap();
+        }
+        assert!(room.temple_descent == Some(TempleDescent::Landed(0)));
+        assert_eq!(room.actor.vertical.axis, PixelAxis::new(1832));
+        let landed = room.actor;
+        for i in 1..=DESCENT_RECOVERY_UPDATES {
+            let (row, event) = room.advance_temple_descent(held).unwrap().unwrap();
+            assert_eq!(room.actor, landed);
+            assert!(!row.motion.jumped);
+            assert_eq!(
+                event,
+                if i == DESCENT_RECOVERY_UPDATES {
+                    LifecycleEvent::ControlsReady
+                } else {
+                    LifecycleEvent::Active
+                }
+            );
+        }
+        assert!(room.advance_temple_descent(held).unwrap().is_none());
+        assert!(room.advance_temple_descent(held).unwrap().is_none());
+    }
 
     #[test]
     fn void_return_uses_authored_wake_spawn_only_after_the_contact_delay() {
