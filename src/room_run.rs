@@ -4110,9 +4110,8 @@ impl RoomRun {
                         .map(|(name, _)| name.as_str())
                 };
                 let temple_seam = map.name == "5-MirrorTemple"
-                    && self.name == "lvl_c-00"
                     && self.ordinary_dash.is_some()
-                    && right_neighbor() == Some("lvl_c-01");
+                    && self.temple_awake_pair(right_neighbor());
                 let old_site_seam = map.name == "2-OldSite"
                     && self.old_site_story
                     && self.timed_side_handoffs
@@ -6191,7 +6190,7 @@ impl RoomRun {
         let temple_c01_entry = self.temple_c01_departure
             && map.name == "5-MirrorTemple"
             && side == SideExit::Right
-            && name == "lvl_c-01";
+            && self.temple_awake_pair(Some(name));
         let old_site_awake_entry = self.old_site_awake_departure
             && map.name == "2-OldSite"
             && side == SideExit::Right
@@ -6206,7 +6205,9 @@ impl RoomRun {
                 remaining: 40,
             });
             next.actor = self.actor;
-            if old_site_awake_entry && name == "lvl_end_2" {
+            if old_site_awake_entry && name == "lvl_end_2"
+                || temple_c01_entry && name == "lvl_c-01b"
+            {
                 next.actor.vertical.axis = PixelAxis::new(y);
             }
             next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
