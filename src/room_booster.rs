@@ -70,6 +70,8 @@ impl RedBooster {
                             Some(96)
                         )
                     ),
+                    // Only the first observed red capture in the east shaft.
+                    "lvl_c-01c" => position == (Some(56), Some(120)),
                     _ => true,
                 }
             })
