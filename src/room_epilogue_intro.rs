@@ -8,7 +8,7 @@
 use super::{Bounds, REFERENCE_DT};
 use crate::{
     locomotion::NormalLocomotion,
-    map::{Node, Value},
+    map::{Map, Node, Value},
     movement::PixelAxis,
     room_collision::{coord, SolidRect},
     terrain::TerrainError,
@@ -40,11 +40,13 @@ enum CabinPhase {
 }
 
 /// First cabin walk, room arrival, and the first inside textbox cue.
-/// The preview does not show dialogue or advance beyond that cue.
+/// Textbox control belongs to the preview; the authored cabin pose is local.
 #[derive(Clone, Copy)]
 pub(super) struct CabinDoor {
     trigger: SolidRect,
     phase: CabinPhase,
+    granny_x: Option<i32>,
+    oshiro_entered: bool,
 }
 
 impl CabinDoor {
@@ -90,6 +92,8 @@ impl CabinDoor {
                 bottom,
             },
             phase: CabinPhase::Watching,
+            granny_x: None,
+            oshiro_entered: false,
         }))
     }
 
@@ -120,6 +124,52 @@ impl CabinDoor {
     pub(super) fn begin_inside(mut self, spawn_y: i32) -> Self {
         self.phase = CabinPhase::Arrived(spawn_y);
         self
+    }
+
+    fn authored_granny(room: &Node<'_>, bounds: Bounds) -> Option<i32> {
+        let mut granny = room
+            .children
+            .iter()
+            .filter(|node| node.name == "entities")
+            .flat_map(|node| &node.children)
+            .filter(|node| {
+                node.name == "npc"
+                    && node.attributes.iter().any(|(key, value)| {
+                        *key == "npc"
+                            && matches!(value, Value::Text(name) if name == "granny_08_inside")
+                    })
+            });
+        granny
+            .next()
+            .filter(|_| granny.next().is_none())
+            .and_then(|node| coord(node, "x"))
+            .and_then(|x| bounds.left.checked_add(x))
+            .filter(|&x| (bounds.left..bounds.right).contains(&x))
+    }
+
+    fn oshiro_enters(
+        &mut self,
+        actor: &mut NormalLocomotion,
+        granny_before: i32,
+        bounds: Bounds,
+    ) -> Option<i32> {
+        if self.oshiro_entered
+            || !self.textbox_ready()
+            || actor.horizontal_speed != 0.0
+            || actor.vertical.speed != 0.0
+        {
+            return None;
+        }
+        let x = granny_before.checked_add(8)?;
+        let granny_x = actor.horizontal.position().checked_add(8)?;
+        let valid = bounds.left..bounds.right;
+        if !valid.contains(&x) || !valid.contains(&granny_x) {
+            return None;
+        }
+        actor.horizontal = PixelAxis::from_snapshot(x, actor.horizontal.remainder())?;
+        self.granny_x = Some(granny_x);
+        self.oshiro_entered = true;
+        Some(granny_x)
     }
 
     pub(super) fn inside_locked(self) -> bool {
@@ -233,6 +283,20 @@ impl CabinDoor {
             | CabinPhase::InsideTextbox => (),
         }
         Ok(())
+    }
+}
+
+impl super::RoomRun {
+    /// Apply the cabin's first scripted reposition once, using the local NPC marker.
+    pub fn dispatch_epilogue_oshiro_enters(&mut self, map: &Map<'_>) -> Option<i32> {
+        if (map.name, self.name.as_str()) != ("8-Epilogue", "lvl_inside") {
+            return None;
+        }
+        let room = Self::find_room(map, &self.name).ok()?;
+        let granny = CabinDoor::authored_granny(room, self.bounds)?;
+        self.epilogue_cabin
+            .as_mut()?
+            .oshiro_enters(&mut self.actor, granny, self.bounds)
     }
 }
 
@@ -362,6 +426,8 @@ mod tests {
                 bottom: 0,
             },
             phase: CabinPhase::Watching,
+            granny_x: None,
+            oshiro_entered: false,
         };
         let mut actor = NormalLocomotion {
             horizontal: PixelAxis::new(-8),
@@ -402,6 +468,8 @@ mod tests {
 
         let mut blocked = CabinDoor {
             phase: CabinPhase::FirstStep,
+            granny_x: None,
+            oshiro_entered: false,
             ..door
         };
         let mut blocked_actor = NormalLocomotion {
@@ -425,6 +493,8 @@ mod tests {
                 bottom: 0,
             },
             phase: CabinPhase::Settle(-16),
+            granny_x: None,
+            oshiro_entered: false,
         };
         let actor = NormalLocomotion {
             horizontal: PixelAxis::new(-680),
@@ -432,6 +502,33 @@ mod tests {
             vertical: NormalVertical::new(PixelAxis::new(-16), 0.0),
         };
         (door, actor)
+    }
+
+    #[test]
+    fn oshiro_reposition_requires_locked_cabin_and_swaps_once_without_velocity() {
+        let (mut door, mut actor) = inside_fixture();
+        let bounds = Bounds {
+            left: -800,
+            right: -480,
+            top: -176,
+            bottom: 8,
+        };
+        actor.horizontal = PixelAxis::from_snapshot(-664, -0.466_63).unwrap();
+        let before = actor;
+        assert_eq!(door.oshiro_enters(&mut actor, -608, bounds), None);
+        door.phase = CabinPhase::InsideTextbox;
+        assert_eq!(door.oshiro_enters(&mut actor, -480, bounds), None);
+        actor.horizontal_speed = 1.0;
+        assert_eq!(door.oshiro_enters(&mut actor, -608, bounds), None);
+        actor.horizontal_speed = 0.0;
+        assert_eq!(actor, before);
+        assert_eq!(door.oshiro_enters(&mut actor, -608, bounds), Some(-656));
+        assert_eq!(actor.horizontal.position(), -600);
+        assert_eq!(actor.horizontal.remainder(), before.horizontal.remainder());
+        assert_eq!(actor.horizontal_speed, 0.0);
+        assert_eq!(actor.vertical, before.vertical);
+        assert!(door.inside_locked() && door.textbox_ready());
+        assert_eq!(door.oshiro_enters(&mut actor, -608, bounds), None);
     }
 
     #[test]

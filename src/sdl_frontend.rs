@@ -1981,9 +1981,14 @@ pub fn play(
                     dialogue.advance(&mut room, confirm)?;
                     let after = dialogue.cabin_boundary();
                     if before != after {
+                        if after == Some(9) {
+                            room.dispatch_epilogue_oshiro_enters(map)
+                                .ok_or("could not dispatch the Epilogue cabin reposition")?;
+                        }
                         let title = match after {
                             Some(0) => c"Strawberry debug | Epilogue cabin first textbox ready",
                             Some(1) => c"Strawberry debug | Epilogue cabin second page boundary",
+                            Some(9) => c"Strawberry debug | Epilogue cabin reposition",
                             _ => c"Strawberry debug | Epilogue cabin first textbox cue",
                         };
                         unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
@@ -2008,6 +2013,13 @@ pub fn play(
                             .or_else(|| room.city_campfire_facing())
                             .or_else(|| room.badeline_intro_facing())
                             .or_else(|| room.old_site_phone_facing())
+                            .or_else(|| {
+                                (cabin_dialogue
+                                    .as_ref()
+                                    .and_then(DialogueScene::cabin_boundary)
+                                    == Some(9))
+                                .then_some(Direction::Left)
+                            })
                             .unwrap_or(input.direction),
                         row.motion.before_move_grounded && !row.motion.jumped,
                         room.actor.horizontal_speed,
