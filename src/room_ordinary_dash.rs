@@ -164,6 +164,32 @@ impl RoomRun {
                     && self.actor.vertical.axis.position() == 2480
                     && self.actor.vertical.speed > 0.0
             }
+            ("lvl_c-01b", Some("lvl_c-01c"))
+                if self.temple_ceiling.is_some()
+                    && !self.grip.crouched
+                    && self.actor.horizontal.position() == 190
+                    && self.actor.vertical.axis.position() == 2480
+                    && self.actor.horizontal_speed == 90.0
+                    && self.actor.vertical.speed == 0.0
+                    && self.ordinary_dash.is_some_and(|dash| {
+                        dash.active.is_none()
+                            && dash.dream_flight.is_none()
+                            && dash.dream_hitstop == 0
+                    }) =>
+            {
+                // The raised foreground shelf supports the crossing hull.
+                let hull = 186_i32
+                    .checked_sub(self.bounds.left)
+                    .zip(194_i32.checked_sub(self.bounds.left))
+                    .zip(
+                        2480_i32
+                            .checked_sub(self.bounds.top)
+                            .zip(2481_i32.checked_sub(self.bounds.top)),
+                    );
+                hull.is_some_and(|((left, right), (top, bottom))| {
+                    self.collision.terrain.overlaps(left, top, right, bottom)
+                })
+            }
             _ => false,
         }
     }
