@@ -2293,9 +2293,13 @@ impl RoomRun {
             .flat_map(|n| &n.children)
             .find(|n| room_name(n) == Ok(self.name.as_str()))
             .ok_or(TerrainError("missing zip mover room"))?;
+        let city_up = map.name == "1-ForsakenCity"
+            && self.name == "lvl_5"
+            && self.timed_side_handoffs
+            && self.up_handoff.is_some();
         let motors: Vec<_> = ZipTrack::from_room(level)?
             .into_iter()
-            .map(ZipMotor::new)
+            .map(|track| ZipMotor::new_city_up_track(track, city_up))
             .collect();
         self.collision.zip_solids = motors.iter().map(|m| Some(m.solid())).collect();
         self.zip_movers = Some(motors);
