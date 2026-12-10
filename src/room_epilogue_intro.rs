@@ -17,6 +17,11 @@ use crate::{
 
 const CABIN_WALK_SPEED: f32 = -44.8;
 const CABIN_DOOR_WAIT: u8 = 45;
+const CABIN_INSIDE_WALK_WAIT: u8 = 62;
+const CABIN_INSIDE_WALK_ADVANCE: i32 = 16;
+const CABIN_INSIDE_WALK_SPEED: f32 = 64.0;
+const CABIN_INSIDE_WALK_ACCEL: f32 = 1000.0;
+const CABIN_INSIDE_TEXTBOX_WAIT: u8 = 19;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CabinPhase {
@@ -27,11 +32,15 @@ enum CabinPhase {
     Transfer,
     Arrived(i32),
     Settle(i32),
-    Inside,
+    InsideHold { age: u8, target: i32 },
+    InsideWalk(i32),
+    InsideSettled(u8),
+    InsideBlocked,
+    InsideTextbox,
 }
 
-/// First cabin walk and room arrival. The later inside walk and dialogue
-/// are not part of this preview state.
+/// First cabin walk, room arrival, and the first inside textbox cue.
+/// The preview does not show dialogue or advance beyond that cue.
 #[derive(Clone, Copy)]
 pub(super) struct CabinDoor {
     trigger: SolidRect,
@@ -114,7 +123,18 @@ impl CabinDoor {
     }
 
     pub(super) fn inside_locked(self) -> bool {
-        self.phase == CabinPhase::Inside
+        matches!(
+            self.phase,
+            CabinPhase::InsideHold { .. }
+                | CabinPhase::InsideWalk(_)
+                | CabinPhase::InsideSettled(_)
+                | CabinPhase::InsideBlocked
+                | CabinPhase::InsideTextbox
+        )
+    }
+
+    pub(super) fn textbox_ready(self) -> bool {
+        self.phase == CabinPhase::InsideTextbox
     }
 
     pub(super) fn advance(
@@ -164,9 +184,53 @@ impl CabinDoor {
             }
             CabinPhase::Settle(y) => {
                 actor.vertical = NormalVertical::new(PixelAxis::new(y), 0.0);
-                self.phase = CabinPhase::Inside;
+                let target = actor
+                    .horizontal
+                    .position()
+                    .checked_add(CABIN_INSIDE_WALK_ADVANCE)
+                    .ok_or(BAD)?;
+                self.phase = CabinPhase::InsideHold { age: 0, target };
             }
-            CabinPhase::Watching | CabinPhase::Transfer | CabinPhase::Inside => (),
+            CabinPhase::InsideHold { age, target } => {
+                if age + 1 == CABIN_INSIDE_WALK_WAIT {
+                    // This update exposes speed; horizontal movement starts
+                    // on the next update using that previous speed.
+                    actor.horizontal_speed = CABIN_INSIDE_WALK_ACCEL * REFERENCE_DT;
+                    self.phase = CabinPhase::InsideWalk(target);
+                } else {
+                    self.phase = CabinPhase::InsideHold {
+                        age: age + 1,
+                        target,
+                    };
+                }
+            }
+            CabinPhase::InsideWalk(target) => {
+                let step = actor
+                    .horizontal
+                    .advance_until_blocked(actor.horizontal_speed * REFERENCE_DT, blocked_x)
+                    .ok_or(BAD)?;
+                if step.blocked {
+                    // An obstructed hull did not reach the authored walk
+                    // endpoint. Keep controls locked and do not cue dialogue.
+                    actor.horizontal_speed = 0.0;
+                    self.phase = CabinPhase::InsideBlocked;
+                } else if actor.horizontal.position() >= target {
+                    actor.horizontal_speed = 0.0;
+                    self.phase = CabinPhase::InsideSettled(0);
+                } else {
+                    actor.horizontal_speed = (actor.horizontal_speed
+                        + CABIN_INSIDE_WALK_ACCEL * REFERENCE_DT)
+                        .min(CABIN_INSIDE_WALK_SPEED);
+                }
+            }
+            CabinPhase::InsideSettled(age) if age + 1 == CABIN_INSIDE_TEXTBOX_WAIT => {
+                self.phase = CabinPhase::InsideTextbox;
+            }
+            CabinPhase::InsideSettled(age) => self.phase = CabinPhase::InsideSettled(age + 1),
+            CabinPhase::Watching
+            | CabinPhase::Transfer
+            | CabinPhase::InsideBlocked
+            | CabinPhase::InsideTextbox => (),
         }
         Ok(())
     }
@@ -350,6 +414,74 @@ mod tests {
             assert!(!blocked.can_transfer());
         }
         assert_eq!(blocked_actor.horizontal.position(), -8);
+    }
+
+    fn inside_fixture() -> (CabinDoor, NormalLocomotion) {
+        let door = CabinDoor {
+            trigger: SolidRect {
+                left: -20,
+                top: -20,
+                right: 12,
+                bottom: 0,
+            },
+            phase: CabinPhase::Settle(-16),
+        };
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(-680),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(-16), 0.0),
+        };
+        (door, actor)
+    }
+
+    #[test]
+    fn inside_walk_exposes_speed_before_motion_and_waits_at_the_stop() {
+        let (mut door, mut actor) = inside_fixture();
+        door.advance(&mut actor, |_| false).unwrap(); // Second lock.
+        assert!(door.inside_locked());
+        for _ in 1..62 {
+            door.advance(&mut actor, |_| false).unwrap();
+            assert_eq!(actor.horizontal, PixelAxis::new(-680));
+            assert_eq!(actor.horizontal_speed, 0.0);
+            assert!(!door.textbox_ready());
+        }
+        door.advance(&mut actor, |_| false).unwrap();
+        assert_eq!(actor.horizontal, PixelAxis::new(-680));
+        assert_eq!(actor.horizontal_speed, 16.666_698);
+        door.advance(&mut actor, |_| false).unwrap();
+        assert!((actor.horizontal.remainder() - 0.277_778_86).abs() < 1e-8);
+        assert_eq!(actor.horizontal_speed, 33.333_397);
+        for _ in 64..=65 {
+            door.advance(&mut actor, |_| false).unwrap();
+        }
+        assert_eq!(actor.horizontal_speed, 64.0);
+        for _ in 66..=78 {
+            door.advance(&mut actor, |_| false).unwrap();
+            assert!(door.inside_locked() && !door.can_transfer() && !door.textbox_ready());
+        }
+        assert_eq!(actor.horizontal.position(), -664);
+        assert!((actor.horizontal.remainder() + 0.466_633_08).abs() < 1e-8);
+        assert_eq!(actor.horizontal_speed, 0.0);
+        let parked = actor;
+        for after_stop in 1..=90 {
+            door.advance(&mut actor, |_| panic!("parked hull must not sweep"))
+                .unwrap();
+            assert_eq!(actor, parked);
+            assert_eq!(door.textbox_ready(), after_stop >= 19);
+        }
+    }
+
+    #[test]
+    fn inside_obstruction_does_not_cue_the_textbox() {
+        let (mut door, mut actor) = inside_fixture();
+        door.advance(&mut actor, |_| false).unwrap();
+        for _ in 0..200 {
+            door.advance(&mut actor, |x| x >= -670).unwrap();
+            assert!(actor.horizontal.position() < -670);
+            assert!(door.inside_locked() && !door.can_transfer() && !door.textbox_ready());
+        }
+        assert!(door.phase == CabinPhase::InsideBlocked);
+        assert_eq!(actor.horizontal_speed, 0.0);
     }
 
     fn world_x(row: EpilogueIntroFrame) -> f32 {

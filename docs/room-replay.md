@@ -310,5 +310,9 @@ The [cabin comparison](https://github.com/Microck/strawberry/pull/565)
 matches the approach, first door lock, scripted walk, inside transfer,
 and second lock. The outside neutral remains ordinary, and ordinary
 direction and dash inputs after the first lock do not drive the scripted
-motion in the tested routes. The preview holds at the second lock; it
-does not yet play the next inside walk, dialogue, or ending.
+motion in the tested routes.
+
+The [first inside walk](https://github.com/Microck/strawberry/issues/566)
+matches the held start, walk, stationary pose, and first textbox cue.
+The outside neutral never enters the cabin. The preview stays locked at
+the cue; it does not render the textbox, accept dialogue, or play the ending.
