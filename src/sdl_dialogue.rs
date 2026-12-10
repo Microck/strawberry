@@ -412,7 +412,7 @@ impl<'a> DialogueAssets<'a> {
             .steps
             .into_iter()
             .take(if kind == DialogueKind::EpilogueCabin {
-                CABIN_LAST_PAGE + 1 + CABIN_CUE_AFTER.len()
+                CABIN_LAST_PAGE + 1 + CABIN_MARKERS.len()
             } else {
                 usize::MAX
             })
@@ -589,7 +589,7 @@ impl<'a> DialogueAssets<'a> {
             | DialogueKind::TempleBadeline
             | DialogueKind::TempleBadelineSecond
             | DialogueKind::TempleBadelineThird => (0, None),
-            DialogueKind::EpilogueCabin => (CABIN_CUE_AFTER.len() as u16, None),
+            DialogueKind::EpilogueCabin => (CABIN_MARKERS.len() as u16, None),
             DialogueKind::HugeMess(0) => (3, None),
             DialogueKind::ResortSuite => (7, None),
             DialogueKind::TempleBadelineFourth => (1, None),
@@ -1006,30 +1006,33 @@ const CABIN_OSHIRO_PAGE: usize = 9;
 const CABIN_PAGE16: usize = 16;
 const CABIN_PAGE23: usize = 23;
 const CABIN_PAGE24: usize = 24;
-const CABIN_LAST_PAGE: usize = CABIN_PAGE24;
-// These marker positions delimit localized pages; this preview does not dispatch marker 3.
-const CABIN_CUE_AFTER: [usize; 4] = [2, 8, 15, 22];
+const CABIN_PAGE25: usize = 25;
+const CABIN_LAST_PAGE: usize = CABIN_PAGE25;
+// Exact (page after which the marker occurs, authored ID) pairs. The repeated
+// ID is valid only at its measured position; this preview does not dispatch it.
+const CABIN_MARKERS: [(usize, u16); 5] = [(2, 0), (8, 1), (15, 2), (22, 3), (24, 3)];
 const CABIN_PAGE16_WAIT_AGE: u16 = 270;
 
 fn cabin_marker_matches(expected: u16, pages: usize, id: u16, silent: bool) -> bool {
     !silent
-        && id == expected
-        && CABIN_CUE_AFTER
+        && CABIN_MARKERS
             .get(usize::from(expected))
-            .is_some_and(|&page| pages == page + 1)
+            .is_some_and(|&(page, marker)| pages == page + 1 && id == marker)
 }
 
 // Ages count updates after the accepted P22 confirm, not replay frames.
 const CABIN_PANEL_CLOSE: u16 = 24;
-const CABIN_PAGE23_TURN: u16 = 33;
+const CABIN_PANEL_TURN: u16 = 33;
 const CABIN_PAGE23_OPEN: u16 = 41;
 const CABIN_PAGE24_OPEN: u16 = 25;
+const CABIN_PAGE25_OPEN: u16 = 41;
 const CABIN_PANEL_EASE_STEP: f32 = 0.041_666_746;
 
 fn cabin_panel_open_age(page: usize) -> Option<u16> {
     match page {
         CABIN_PAGE23 => Some(CABIN_PAGE23_OPEN),
         CABIN_PAGE24 => Some(CABIN_PAGE24_OPEN),
+        CABIN_PAGE25 => Some(CABIN_PAGE25_OPEN),
         _ => None,
     }
 }
@@ -1101,6 +1104,7 @@ fn cabin_reveal_gate(page: usize, age: u16, confirm: bool) -> CabinRevealGate {
         (22, 154..) => CabinRevealGate::Ready,
         (CABIN_PAGE23, 147..) => CabinRevealGate::Ready,
         (CABIN_PAGE24, 76..) => CabinRevealGate::Ready,
+        (CABIN_PAGE25, 165..) => CabinRevealGate::Ready,
         // The first update after the reported natural wait still ignored confirm.
         (11, 137..) => CabinRevealGate::Arming,
         _ => CabinRevealGate::Revealing,
@@ -1400,18 +1404,17 @@ impl<'a> DialogueScene<'a> {
         if page < CABIN_OSHIRO_PAGE {
             return None;
         }
-        let turned = page == CABIN_PAGE24
-            || (page == CABIN_PAGE23
-                && match self.phase {
-                    // The stored age is for the next update; draw after the completed turn.
-                    Phase::CabinReveal { age, .. } => age > CABIN_PAGE23_TURN,
-                    Phase::Ready { .. } => true,
-                    _ => false,
-                });
-        Some(if turned {
-            Direction::Right
-        } else {
-            Direction::Left
+        let turned = match self.phase {
+            // The stored age is for the next update; draw after the completed turn.
+            Phase::CabinReveal { age, .. } => age > CABIN_PANEL_TURN,
+            Phase::Ready { .. } => true,
+            _ => false,
+        };
+        Some(match page {
+            CABIN_PAGE23 if turned => Direction::Right,
+            CABIN_PAGE24 => Direction::Right,
+            CABIN_PAGE25 if !turned => Direction::Right,
+            _ => Direction::Left,
         })
     }
 
@@ -1614,10 +1617,12 @@ mod tests {
     }
 
     #[test]
-    fn epilogue_page23_and_page24_use_their_measured_draw_cutoffs() {
-        for (page, zero_end, hidden_end, ready) in
-            [(CABIN_PAGE23, 41, 46, 147), (CABIN_PAGE24, 25, 30, 76)]
-        {
+    fn epilogue_late_cabin_pages_use_their_measured_draw_cutoffs() {
+        for (page, zero_end, hidden_end, ready) in [
+            (CABIN_PAGE23, 41, 46, 147),
+            (CABIN_PAGE24, 25, 30, 76),
+            (CABIN_PAGE25, 41, 46, 165),
+        ] {
             let open = cabin_panel_open_age(page).unwrap();
             assert_eq!(open, zero_end);
             assert_eq!(cabin_panel_ease(0, open), 1.0);
@@ -1645,14 +1650,16 @@ mod tests {
     }
 
     #[test]
-    fn epilogue_cabin_accepts_only_the_four_ordered_markers() {
-        for (marker, pages) in [(0, 3), (1, 9), (2, 16), (3, 23)] {
-            assert!(cabin_marker_matches(marker, pages, marker, false));
-            assert!(!cabin_marker_matches(marker, pages + 1, marker, false));
-            assert!(!cabin_marker_matches(marker, pages, marker + 1, false));
-            assert!(!cabin_marker_matches(marker, pages, marker, true));
+    fn epilogue_cabin_accepts_the_repeated_marker_only_at_its_ordered_position() {
+        for (ordinal, pages, id) in [(0, 3, 0), (1, 9, 1), (2, 16, 2), (3, 23, 3), (4, 25, 3)] {
+            assert!(cabin_marker_matches(ordinal, pages, id, false));
+            assert!(!cabin_marker_matches(ordinal, pages + 1, id, false));
+            assert!(!cabin_marker_matches(ordinal, pages, id + 1, false));
+            assert!(!cabin_marker_matches(ordinal, pages, id, true));
         }
-        assert!(!cabin_marker_matches(4, 25, 3, false));
+        assert!(!cabin_marker_matches(3, 25, 3, false));
+        assert!(!cabin_marker_matches(4, 23, 3, false));
+        assert!(!cabin_marker_matches(5, 26, 3, false));
     }
 
     #[test]
