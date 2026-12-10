@@ -10,6 +10,10 @@ use std::{
 };
 
 const MAGIC: &str = "strawberry-campaign-preview-v1";
+const LEDGER_MAGIC: &str = "strawberry-campaign-preview-v2";
+// Includes the longest valid v2 record. A read of one more byte detects
+// oversize input rather than accepting a truncated prefix.
+const MAX_SAVE_BYTES: u64 = 128;
 pub(crate) const PLAYABLE_CHAPTERS: usize = 6;
 const MAX_CLEARED_CHAPTERS: u8 = 5;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -19,6 +23,78 @@ static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CampaignProgress {
     completed: u8,
+    hearts: PreviewHeartLedger,
+}
+
+/// The four characterized preview A-side sources, not a complete list of
+/// original collectibles. Parsing identities does not prove acquisition.
+#[derive(Clone, Copy)]
+enum PreviewHeartKey {
+    OldSite,
+    CelestialResort,
+    GoldenRidge,
+    MirrorTemple,
+}
+
+impl PreviewHeartKey {
+    const ORDERED: [(Self, &'static str); 4] = [
+        (Self::OldSite, "old-site-a"),
+        (Self::CelestialResort, "celestial-resort-a"),
+        (Self::GoldenRidge, "golden-ridge-a"),
+        (Self::MirrorTemple, "mirror-temple-a"),
+    ];
+
+    fn bit(self) -> u8 {
+        match self {
+            Self::OldSite => 1,
+            Self::CelestialResort => 2,
+            Self::GoldenRidge => 4,
+            Self::MirrorTemple => 8,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PreviewHeartLedger(u8);
+
+impl PreviewHeartLedger {
+    fn decode(tokens: &str) -> Option<Self> {
+        let mut ledger = Self::default();
+        let mut previous = 0;
+        for token in tokens.split(',') {
+            let bit = PreviewHeartKey::ORDERED
+                .into_iter()
+                .find(|&(_, name)| name == token)?
+                .0
+                .bit();
+            // The on-disk list has a single order and never repeats a key.
+            if bit <= previous {
+                return None;
+            }
+            ledger.0 |= bit;
+            previous = bit;
+        }
+        Some(ledger)
+    }
+
+    fn count(self) -> u32 {
+        self.0.count_ones()
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    fn write(self, out: &mut impl Write) -> io::Result<()> {
+        let mut delim = "hearts=";
+        for (key, name) in PreviewHeartKey::ORDERED {
+            if self.0 & key.bit() != 0 {
+                write!(out, "{delim}{name}")?;
+                delim = ",";
+            }
+        }
+        writeln!(out)
+    }
 }
 
 fn validate_path(path: &Path) -> io::Result<()> {
@@ -68,7 +144,7 @@ impl CampaignProgress {
             Err(error) => return Err(error),
         };
         let mut bytes = String::new();
-        file.take(81).read_to_string(&mut bytes)?;
+        file.take(MAX_SAVE_BYTES + 1).read_to_string(&mut bytes)?;
         Self::decode(&bytes)
     }
 
@@ -79,19 +155,51 @@ impl CampaignProgress {
                 "invalid Strawberry preview save",
             )
         };
-        let body = save
-            .strip_prefix(MAGIC)
-            .and_then(|s| s.strip_prefix("\ncomplete="))
+        if save.len() as u64 > MAX_SAVE_BYTES {
+            return Err(invalid());
+        }
+        let (body, has_ledger) = if let Some(body) = save.strip_prefix(MAGIC) {
+            (body, false)
+        } else {
+            (save.strip_prefix(LEDGER_MAGIC).ok_or_else(invalid)?, true)
+        };
+        let body = body
+            .strip_prefix("\ncomplete=")
             .and_then(|s| s.strip_suffix('\n'))
             .ok_or_else(invalid)?;
-        let [digit] = body.as_bytes() else {
+        let (clear_prefix, hearts) = if has_ledger {
+            let (clear_prefix, keys) = body.split_once("\nhearts=").ok_or_else(invalid)?;
+            (
+                clear_prefix,
+                PreviewHeartLedger::decode(keys).ok_or_else(invalid)?,
+            )
+        } else {
+            (body, PreviewHeartLedger::default())
+        };
+        let [digit] = clear_prefix.as_bytes() else {
             return Err(invalid());
         };
-        let count = digit
+        let completed = digit
             .checked_sub(b'0')
             .filter(|&n| n <= MAX_CLEARED_CHAPTERS)
             .ok_or_else(invalid)?;
-        Ok(Self { completed: count })
+        Ok(Self { completed, hearts })
+    }
+
+    fn merge(self, existing: Self) -> Self {
+        Self {
+            completed: self.completed.max(existing.completed),
+            hearts: self.hearts.union(existing.hearts),
+        }
+    }
+
+    fn write(self, out: &mut impl Write) -> io::Result<()> {
+        if self.hearts.count() == 0 {
+            writeln!(out, "{MAGIC}\ncomplete={}", self.completed)
+        } else {
+            writeln!(out, "{LEDGER_MAGIC}\ncomplete={}", self.completed)?;
+            self.hearts.write(out)
+        }
     }
 
     pub(crate) fn next(self) -> Option<u8> {
@@ -127,7 +235,9 @@ impl CampaignProgress {
         let locked_dir = lock_save_dir(dir)?;
         // Read under the same lock as replacement: two preview windows must not
         // both approve their writes against the same earlier checkpoint.
-        if Self::load(path)?.completed > self.completed {
+        let existing = Self::load(path)?;
+        let merged = self.merge(existing);
+        if existing.completed > self.completed && merged == existing {
             return Ok(());
         }
         let dest = path.file_name().ok_or_else(|| {
@@ -149,9 +259,12 @@ impl CampaignProgress {
             .write(true)
             .open(&temp)?;
         let update = (|| {
-            writeln!(f, "{MAGIC}\ncomplete={}", self.completed)?;
+            merged.write(&mut f)?;
             f.sync_all()?;
             drop(f);
+            // Recheck the staged replacement's destination while cooperating
+            // preview writes remain serialized under the directory lock.
+            validate_path(path)?;
             fs::rename(&temp, path)?;
             locked_dir.sync_all()
         })();
@@ -294,6 +407,189 @@ mod tests {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "strawberry-ledger-test-{}-{}",
+                std::process::id(),
+                TEMP_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn file(&self, name: &str) -> std::path::PathBuf {
+            self.0.join(format!("{name}.strawberry"))
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn synthetic_progress(completed: u8, keys: &str) -> CampaignProgress {
+        CampaignProgress::decode(&format!(
+            "{LEDGER_MAGIC}\ncomplete={completed}\nhearts={keys}\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn legacy_bytes_and_file_profiles_remain_independent_of_ledger() {
+        let dir = TestDir::new();
+        let zero = dir.file("zero");
+        let five = dir.file("five");
+        let ledger = dir.file("ledger");
+        let bytes = |n| format!("{MAGIC}\ncomplete={n}\n");
+        CampaignProgress::load(&zero).unwrap().save(&zero).unwrap();
+        assert_eq!(fs::read_to_string(&zero).unwrap(), bytes(0));
+        fs::write(&five, bytes(5)).unwrap();
+        let completed = CampaignProgress::load(&five).unwrap();
+        assert_eq!(completed.hearts.count(), 0);
+        completed.save(&five).unwrap();
+        assert_eq!(fs::read_to_string(&five).unwrap(), bytes(5));
+
+        let all = "old-site-a,celestial-resort-a,golden-ridge-a,mirror-temple-a";
+        let expected = format!("{LEDGER_MAGIC}\ncomplete=0\nhearts={all}\n");
+        assert!(expected.len() as u64 <= MAX_SAVE_BYTES);
+        synthetic_progress(0, all).save(&ledger).unwrap();
+        assert_eq!(fs::read_to_string(&ledger).unwrap(), expected);
+        let reloaded = CampaignProgress::load(&ledger).unwrap();
+        assert_eq!(reloaded.hearts.count(), 4);
+        // A clear-only snapshot created before the v2 write must not
+        // downgrade the save or reset its independent ledger.
+        let mut stale_v1 = CampaignProgress::load(&zero).unwrap();
+        assert!(stale_v1.record(0));
+        stale_v1.save(&ledger).unwrap();
+        assert_eq!(
+            CampaignProgress::load(&ledger).unwrap(),
+            synthetic_progress(1, all)
+        );
+        assert_eq!(CampaignProgress::load(&zero).unwrap().hearts.count(), 0);
+        assert_eq!(CampaignProgress::load(&five).unwrap().hearts.count(), 0);
+    }
+
+    #[test]
+    fn v2_parser_rejects_malformed_and_oversize_without_overwriting() {
+        let dir = TestDir::new();
+        let file = dir.file("invalid");
+        let template = |keys| format!("{LEDGER_MAGIC}\ncomplete=2\nhearts={keys}\n");
+        for bad in [
+            template(""),
+            template("old-site-a,old-site-a"),
+            template("golden-ridge-a,old-site-a"),
+            template("old-site-c"),
+            template("old-site-a,summit-a"),
+            template(" old-site-a"),
+            template("old-site-a,"),
+            template("old-site-a\nhearts=mirror-temple-a"),
+            format!("{LEDGER_MAGIC}\ncomplete=6\nhearts=old-site-a\n"),
+            format!("{LEDGER_MAGIC}\ncomplete=2\nhearts=old-site-a"),
+            format!("{MAGIC}\ncomplete=2\nhearts=old-site-a\n"),
+            format!("{}{}", template("old-site-a"), " ".repeat(128)),
+        ] {
+            fs::write(&file, &bad).unwrap();
+            assert_eq!(
+                CampaignProgress::load(&file).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                CampaignProgress::default().save(&file).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), bad);
+        }
+        let bytes = [0xff, 0x80];
+        fs::write(&file, bytes).unwrap();
+        assert_eq!(
+            CampaignProgress::default().save(&file).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn crossed_and_concurrent_writes_union_ledger_and_keep_max_clear() {
+        use std::{
+            sync::{Arc, Barrier},
+            thread,
+        };
+
+        let dir = TestDir::new();
+        let file = dir.file("concurrent");
+        let earlier_progress = synthetic_progress(2, "old-site-a");
+        let later_progress = synthetic_progress(5, "golden-ridge-a");
+        let overlap = synthetic_progress(3, "old-site-a,mirror-temple-a");
+        let expected = synthetic_progress(5, "old-site-a,golden-ridge-a,mirror-temple-a");
+        // Test specifically the stale snapshot with a lower clear whose
+        // independent collectible must not be dropped.
+        later_progress.save(&file).unwrap();
+        earlier_progress.save(&file).unwrap();
+        let merged = CampaignProgress::load(&file).unwrap();
+        assert_eq!(merged, synthetic_progress(5, "old-site-a,golden-ridge-a"));
+        let original = fs::read(&file).unwrap();
+        earlier_progress.save(&file).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), original);
+
+        fs::remove_file(&file).unwrap();
+        let start = Arc::new(Barrier::new(3));
+        let workers: Vec<_> = [earlier_progress, later_progress, overlap]
+            .into_iter()
+            .map(|writer| {
+                let (start, path) = (Arc::clone(&start), file.clone());
+                thread::spawn(move || {
+                    start.wait();
+                    writer.save(&path).unwrap();
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        let actual = CampaignProgress::load(&file).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.hearts.count(), 3);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn symlink_or_directory_save_targets_are_rejected_without_replacement() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new();
+        let destination = dir.file("link");
+        let target = dir.file("target");
+        let directory = dir.file("directory");
+        let original = format!("{MAGIC}\ncomplete=1\n");
+        fs::write(&target, &original).unwrap();
+        symlink(&target, &destination).unwrap();
+        fs::create_dir(&directory).unwrap();
+        for path in [&destination, &directory] {
+            assert_eq!(
+                CampaignProgress::load(path).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                synthetic_progress(3, "mirror-temple-a")
+                    .save(path)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert!(fs::symlink_metadata(&destination)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(directory.is_dir());
+        assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    }
+
     #[test]
     fn a_waiting_writer_reads_the_newer_checkpoint_under_the_save_lock() {
         use std::{sync::mpsc, thread, time::Duration};
@@ -305,8 +601,8 @@ mod tests {
         ));
         fs::create_dir(&dir).unwrap();
         let file = dir.join("progress.strawberry");
-        let old = CampaignProgress { completed: 2 };
-        let latest = CampaignProgress { completed: 5 };
+        let old = synthetic_progress(2, "old-site-a");
+        let latest = synthetic_progress(5, "golden-ridge-a");
         old.save(&file).unwrap();
 
         let lock = lock_save_dir(&dir).unwrap();
@@ -319,7 +615,9 @@ mod tests {
         });
         ready_rx.recv().unwrap();
         let before = finished_rx.recv_timeout(Duration::from_millis(40));
-        fs::write(&file, format!("{MAGIC}\ncomplete={}\n", latest.completed)).unwrap();
+        let mut staged = Vec::new();
+        latest.write(&mut staged).unwrap();
+        fs::write(&file, staged).unwrap();
         drop(lock);
         let blocked = match before {
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -337,7 +635,10 @@ mod tests {
         };
         waiting.join().unwrap();
         assert!(blocked);
-        assert_eq!(CampaignProgress::load(&file).unwrap(), latest);
+        assert_eq!(
+            CampaignProgress::load(&file).unwrap(),
+            synthetic_progress(5, "old-site-a,golden-ridge-a")
+        );
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
