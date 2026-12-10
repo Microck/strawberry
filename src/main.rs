@@ -334,6 +334,7 @@ struct PreviewOptions<'a> {
     ridge_story: Option<&'a Path>,
     mirror_intro: Option<&'a Path>,
     old_site_wake: bool,
+    epilogue_intro: bool,
     dormant_dreams: bool,
     dream_dash: bool,
     follow: bool,
@@ -424,6 +425,7 @@ fn play_room(
             ridge_story: None,
             mirror_intro: None,
             old_site_wake: false,
+            epilogue_intro: false,
             dormant_dreams,
             dream_dash,
             follow,
@@ -443,6 +445,7 @@ enum PreviewChapter {
     CelestialResort,
     GoldenRidge,
     MirrorTemple,
+    Epilogue,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -464,6 +467,7 @@ impl PreviewChapter {
             Self::CelestialResort => "play-resort-preview",
             Self::GoldenRidge => "play-ridge-preview",
             Self::MirrorTemple => "play-mirror-temple-preview",
+            Self::Epilogue => "play-epilogue-preview",
         }
     }
 
@@ -475,6 +479,7 @@ impl PreviewChapter {
             Self::CelestialResort => ("Maps/3-CelestialResort.bin", "lvl_s0"),
             Self::GoldenRidge => ("Maps/4-GoldenRidge.bin", "lvl_a-00"),
             Self::MirrorTemple => ("Maps/5-MirrorTemple.bin", "lvl_a-00b"),
+            Self::Epilogue => ("Maps/8-Epilogue.bin", "lvl_outside"),
         }
     }
 }
@@ -547,6 +552,7 @@ fn play_chapter(
             city_story: matches!(chapter, PreviewChapter::ForsakenCity).then_some(content),
             old_site_story: matches!(chapter, PreviewChapter::OldSite).then_some(content),
             old_site_wake: matches!(chapter, PreviewChapter::OldSite),
+            epilogue_intro: matches!(chapter, PreviewChapter::Epilogue),
             resort_intro: matches!(chapter, PreviewChapter::CelestialResort).then_some(content),
             ridge_story: matches!(chapter, PreviewChapter::GoldenRidge).then_some(content),
             mirror_intro: matches!(chapter, PreviewChapter::MirrorTemple).then_some(content),
@@ -654,6 +660,11 @@ fn play_viewport(
         || {
             let mut viewport = RoomRun::load(map, room, actor).map_err(|e| e.to_string())?;
             viewport.enable_buffered_jump();
+            if options.epilogue_intro {
+                viewport
+                    .enable_epilogue_intro(map)
+                    .map_err(|e| e.to_string())?;
+            }
             if options.ordinary_dash {
                 viewport.enable_ordinary_dash();
                 viewport.enable_timed_side_handoffs();
@@ -757,7 +768,10 @@ fn run() -> Result<ExitCode, String> {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
                 println!("usage: strawberry-parity {CAMPAIGN_USAGE} {GRAB_MODE_USAGE}");
-                for chapter in PreviewChapter::ALL {
+                for chapter in PreviewChapter::ALL
+                    .into_iter()
+                    .chain([PreviewChapter::Epilogue])
+                {
                     println!(
                         "usage: strawberry-parity {} <content-dir> {GRAB_MODE_USAGE}",
                         chapter.command()
@@ -802,6 +816,10 @@ fn run() -> Result<ExitCode, String> {
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-mirror-temple-preview") => {
             return play_chapter_preview(args, PreviewChapter::MirrorTemple)
+        }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-epilogue-preview") => {
+            return play_chapter_preview(args, PreviewChapter::Epilogue)
         }
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {
