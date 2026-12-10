@@ -1965,7 +1965,12 @@ pub fn play(
                         };
                     }
                     LifecycleEvent::ControlsReady => unsafe {
-                        SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr());
+                        let ready = if room.temple_void_wake_released() {
+                            c"Strawberry debug | Mirror Temple wake controls restored"
+                        } else {
+                            title
+                        };
+                        SDL_SetWindowTitle(window.0.as_ptr(), ready.as_ptr());
                     },
                     LifecycleEvent::Absent | LifecycleEvent::Recovering => {}
                 }

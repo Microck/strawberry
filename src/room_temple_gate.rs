@@ -24,6 +24,7 @@ const HOMING_RADIUS: f32 = 50.0;
 const HOMING_START_SPEED: f32 = 400.0;
 const HOMING_BRAKE: f32 = 800.0;
 const VOID_RETURN_TICKS: u8 = 151;
+const VOID_WAKE_TICKS: u8 = 190;
 
 enum SeekerHandoff {
     Steering,
@@ -1005,7 +1006,7 @@ impl RoomRun {
     }
 
     /// Begin the locked wake in the authored destination after the measured
-    /// return interval. This does not play the wipes or unlock controls.
+    /// return interval. This does not play the wipes.
     pub fn mirror_void_return_room(&self, map: &Map<'_>) -> Result<Option<Self>, TerrainError> {
         if !self.temple_void.as_ref().is_some_and(|state| {
             matches!(
@@ -1029,8 +1030,26 @@ impl RoomRun {
         next.enable_ordinary_dash();
         self.inherit_temple_story(&mut next);
         next.inherit_temple_gate(self);
-        next.temple_void_wake_locked = true;
+        next.temple_void_wake_age = Some(0);
         Ok(Some(next))
+    }
+
+    /// Return whether this locked update releases ordinary control on the
+    /// next update. The release update itself does not move the actor.
+    pub(super) fn advance_temple_void_wake(&mut self) -> Option<bool> {
+        let age = self.temple_void_wake_age?;
+        if age == VOID_WAKE_TICKS {
+            self.temple_void_wake_age = None;
+            return None;
+        }
+        let next = age + 1;
+        self.temple_void_wake_age = Some(next);
+        Some(next == VOID_WAKE_TICKS)
+    }
+
+    #[cfg(feature = "sdl2")]
+    pub fn temple_void_wake_released(&self) -> bool {
+        self.temple_void_wake_age == Some(VOID_WAKE_TICKS)
     }
 
     pub(super) fn step_temple_void(
@@ -1434,27 +1453,39 @@ mod tests {
 
     #[test]
     fn void_return_uses_authored_wake_spawn_only_after_the_contact_delay() {
-        let level = |name: &'static str, left, top, spawns: &[u8]| Node {
-            name: "level",
-            attributes: vec![
-                ("name", Value::Text(name.into())),
-                ("x", Value::Short(left)),
-                ("y", Value::Short(top)),
-                ("width", Value::Byte(160)),
-                ("height", Value::Byte(96)),
-            ],
-            children: vec![Node {
-                name: "entities",
-                attributes: vec![],
-                children: spawns
-                    .iter()
-                    .map(|&x| Node {
-                        name: "player",
-                        attributes: vec![("x", Value::Byte(x)), ("y", Value::Byte(50))],
-                        children: vec![],
-                    })
-                    .collect(),
-            }],
+        let level = |name: &'static str, left, top, spawns: &[u8]| {
+            let y = if name == "lvl_c-00" { 56 } else { 50 };
+            let mut room = Node {
+                name: "level",
+                attributes: vec![
+                    ("name", Value::Text(name.into())),
+                    ("x", Value::Short(left)),
+                    ("y", Value::Short(top)),
+                    ("width", Value::Byte(160)),
+                    ("height", Value::Byte(96)),
+                ],
+                children: vec![Node {
+                    name: "entities",
+                    attributes: vec![],
+                    children: spawns
+                        .iter()
+                        .map(|&x| Node {
+                            name: "player",
+                            attributes: vec![("x", Value::Byte(x)), ("y", Value::Byte(y))],
+                            children: vec![],
+                        })
+                        .collect(),
+                }],
+            };
+            if name == "lvl_c-00" {
+                let floor = "00000000000000000000\n".repeat(7) + "11111111111111111111";
+                room.children.push(Node {
+                    name: "solids",
+                    attributes: vec![("innerText", Value::Text(floor.into()))],
+                    children: vec![],
+                });
+            }
+            room
         };
         let map = Map {
             name: "synthetic",
@@ -1513,18 +1544,45 @@ mod tests {
         let mut wake = room.mirror_void_return_room(&map).unwrap().unwrap();
         assert_eq!(wake.name, "lvl_c-00");
         assert_eq!(wake.actor.horizontal.position(), -1063);
-        assert_eq!(wake.actor.vertical.axis.position(), 1750);
+        assert_eq!(wake.actor.vertical.axis.position(), 1756);
         assert!(wake.has_ordinary_dash());
         let parked = wake.actor;
-        for _ in 0..320 {
+        let held_right = RoomInput {
+            direction: Direction::Right,
+            jump_held: false,
+        };
+        use crate::room_run::LifecycleEvent;
+        for age in 1..=190 {
+            let input = if (10..=29).contains(&age) || age >= 184 {
+                held_right
+            } else {
+                neutral
+            };
             let (tick, event) = wake
-                .step_with_dash_lifecycle(&map, left_jump, GripInput::default(), true)
+                .step_with_dash_lifecycle(&map, input, GripInput::default(), false)
                 .unwrap();
-            assert!(matches!(event, crate::room_run::LifecycleEvent::Active));
+            assert_eq!(wake.temple_void_wake_age, Some(age));
+            if age == 190 {
+                assert!(matches!(event, LifecycleEvent::ControlsReady));
+            } else {
+                assert!(matches!(event, LifecycleEvent::Active));
+            }
             assert!(!tick.motion.jumped && !tick.left_bounds && tick.side_exit.is_none());
             assert_eq!(wake.actor, parked);
             assert!(wake.mirror_void_return_room(&map).unwrap().is_none());
         }
+        let (_, event) = wake
+            .step_with_dash_lifecycle(&map, held_right, GripInput::default(), false)
+            .unwrap();
+        assert!(matches!(event, LifecycleEvent::Active));
+        assert_eq!(wake.temple_void_wake_age, None);
+        assert_eq!(
+            wake.actor.horizontal.position(),
+            parked.horizontal.position()
+        );
+        assert_eq!(wake.actor.vertical.axis, parked.vertical.axis);
+        assert_eq!(wake.actor.horizontal.remainder(), 0.277_778_86);
+        assert_eq!(wake.actor.horizontal_speed, 16.666_698);
     }
 
     #[test]
