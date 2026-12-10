@@ -311,6 +311,13 @@ release sequence; the neutral control stays on the first page. The next
 jump after release matches in both Rust starts. Later encounters, visual
 reveal parity, camera, and the chapter clear remain separate.
 
+The [second Badeline stop](https://github.com/Microck/strawberry/issues/576)
+uses the actor's first authored destination after the conversation.
+Both Rust starts match the first jump across the gap, the second lock,
+and the braking into a stationary hold. A delayed walk-up shifts the
+same cue; the Right-only spike and respawn control never triggers it.
+The second textbox, actor visuals, and later rooms are still separate.
+
 ### Epilogue first inside arrival
 
 The [cabin comparison](https://github.com/Microck/strawberry/pull/565)

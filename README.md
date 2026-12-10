@@ -12,8 +12,9 @@ standalone replays enter `void`, break three cracked blocks, and turn into
 the west passage. Replays match the original's free horizontal repeat-dash,
 first cracked-block recharge, and seeker slowdown and homing to first
 contact with Madeline. Both Rust routes wake in `c-00`, descend the shaft,
-and match the first `c-01` entry, Badeline conversation, and return of
-control. Later Temple scenes, rooms and the chapter clear remain unfinished.
+and match the first `c-01` entry and Badeline conversation. Both replays
+then jump the first gap and match the second Badeline stop. Later dialogue,
+rooms and the chapter clear remain unfinished.
 Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks

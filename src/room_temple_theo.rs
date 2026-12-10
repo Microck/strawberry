@@ -83,9 +83,42 @@ enum BadelineCue {
     Seen,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SecondCue {
+    Watching,
+    Queued,
+    Locked,
+}
+
+struct SecondBadelineStop {
+    anchor: [i32; 2],
+    cue: SecondCue,
+}
+
+impl SecondBadelineStop {
+    fn observe(&mut self, previous: [i32; 2]) -> bool {
+        if self.cue == SecondCue::Queued {
+            self.cue = SecondCue::Locked;
+            return true;
+        }
+        if self.cue == SecondCue::Watching && shadow_reached(previous, self.anchor) {
+            self.cue = SecondCue::Queued;
+        }
+        false
+    }
+}
+
+fn shadow_reached(previous: [i32; 2], anchor: [i32; 2]) -> bool {
+    let [dx, dy] =
+        std::array::from_fn(|axis| i64::from(previous[axis]).abs_diff(i64::from(anchor[axis])));
+    const RADIUS: u64 = 70;
+    dx <= RADIUS && dy <= RADIUS && dx * dx + dy * dy <= RADIUS * RADIUS
+}
+
 pub(super) struct TempleBadelineIntro {
     anchor: [i32; 2],
     cue: BadelineCue,
+    second: Option<SecondBadelineStop>,
 }
 
 impl TempleBadelineIntro {
@@ -119,15 +152,32 @@ impl TempleBadelineIntro {
         if shadows.next().is_some() {
             return Err(BAD);
         }
-        let axis = |key| {
-            coord(room, key)
-                .zip(coord(shadow, key))
-                .and_then(|(origin, local)| origin.checked_add(local))
-                .ok_or(BAD)
+        let at = |node: &Node<'_>| -> Result<[i32; 2], TerrainError> {
+            let axis = |key| {
+                coord(room, key)
+                    .zip(coord(node, key))
+                    .and_then(|(origin, local)| origin.checked_add(local))
+                    .ok_or(BAD)
+            };
+            Ok([axis("x")?, axis("y")?])
         };
+        // After the first conversation, this actor waits at its first
+        // authored destination. A room without that node has no second cue.
+        let second = shadow
+            .children
+            .iter()
+            .find(|node| node.name == "node")
+            .map(|node| {
+                Ok(SecondBadelineStop {
+                    anchor: at(node)?,
+                    cue: SecondCue::Watching,
+                })
+            })
+            .transpose()?;
         Ok(Some(Self {
-            anchor: [axis("x")?, axis("y")?],
+            anchor: at(shadow)?,
             cue: BadelineCue::Watching,
+            second,
         }))
     }
 
@@ -136,14 +186,8 @@ impl TempleBadelineIntro {
             self.cue = BadelineCue::BeforeTextbox(Self::TEXTBOX_LEAD);
             return true;
         }
-        if self.cue == BadelineCue::Watching {
-            let [dx, dy] = std::array::from_fn(|axis| {
-                i64::from(previous[axis]).abs_diff(i64::from(self.anchor[axis]))
-            });
-            const RADIUS: u64 = 70;
-            if dx <= RADIUS && dy <= RADIUS && dx * dx + dy * dy <= RADIUS * RADIUS {
-                self.cue = BadelineCue::Queued;
-            }
+        if self.cue == BadelineCue::Watching && shadow_reached(previous, self.anchor) {
+            self.cue = BadelineCue::Queued;
         }
         false
     }
@@ -347,19 +391,33 @@ impl RoomRun {
         true
     }
 
+    pub fn temple_badeline_second_locked(&self) -> bool {
+        self.temple_badeline_intro
+            .as_ref()
+            .and_then(|scene| scene.second.as_ref())
+            .is_some_and(|second| second.cue == SecondCue::Locked)
+    }
+
     pub(super) fn observe_temple_badeline_intro(&mut self, previous: NormalLocomotion) {
-        if !self.mirror_theo_story || self.temple_badeline_intro_done {
+        if !self.mirror_theo_story {
             return;
         }
         let previous = [
             previous.horizontal.position(),
             previous.vertical.axis.position(),
         ];
-        if self
-            .temple_badeline_intro
-            .as_mut()
-            .is_some_and(|scene| scene.observe(previous))
-        {
+        let Some(scene) = self.temple_badeline_intro.as_mut() else {
+            return;
+        };
+        let locked = if self.temple_badeline_intro_done {
+            scene
+                .second
+                .as_mut()
+                .is_some_and(|second| second.observe(previous))
+        } else {
+            scene.observe(previous)
+        };
+        if locked {
             self.grip.current = None;
             self.grip.crouched = false;
             self.jump_buffer = self.jump_buffer.map(|_| 0.0);
@@ -385,8 +443,12 @@ impl RoomRun {
         story::settle(&mut actor, grounded, false, REFERENCE_DT);
         let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
         let scene = self.temple_badeline_intro.as_mut()?;
-        scene.advance();
-        self.temple_badeline_intro_done = scene.cue == BadelineCue::Seen;
+        if scene.locked() {
+            scene.advance();
+            self.temple_badeline_intro_done = scene.cue == BadelineCue::Seen;
+        }
+        // The second encounter is still a preview boundary. Apply the same
+        // locked settling, but do not replay the first dialogue or release.
         self.actor = actor;
         self.previous_jump_held = input.jump_held;
         Some(RoomTick {
@@ -576,6 +638,7 @@ mod temple_badeline_tests {
         let mut scene = TempleBadelineIntro {
             anchor: [700, -20],
             cue: BadelineCue::Watching,
+            second: None,
         };
         for prior in [[629, -20], [630, -21], [750, 30], [i32::MIN, i32::MAX]] {
             assert!(!scene.observe(prior));
@@ -590,10 +653,50 @@ mod temple_badeline_tests {
     }
 
     #[test]
+    fn second_stop_uses_the_first_destination_and_the_queued_update() {
+        let marker = |x, y| Node {
+            name: "node",
+            attributes: vec![("x", Value::Byte(x)), ("y", Value::Byte(y))],
+            children: vec![],
+        };
+        let room = Node {
+            name: "level",
+            attributes: vec![("x", Value::Short(-300)), ("y", Value::Short(800))],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "npc",
+                    attributes: vec![
+                        ("npc", Value::Text("evil_05".into())),
+                        ("x", Value::Byte(96)),
+                        ("y", Value::Byte(32)),
+                    ],
+                    children: vec![marker(184, 48), marker(232, 48)],
+                }],
+            }],
+        };
+        let first = TempleBadelineIntro::load("5-MirrorTemple", "lvl_c-01", &room)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.anchor, [-204, 832]);
+        let mut second = first.second.unwrap();
+        assert_eq!(second.anchor, [-116, 848]);
+        assert!(!second.observe([-184, 866]));
+        assert!(second.cue == SecondCue::Watching);
+        assert!(!second.observe([-184, 864]));
+        assert!(second.cue == SecondCue::Queued);
+        assert!(second.observe([-183, 864]));
+        assert!(second.cue == SecondCue::Locked);
+        assert!(!second.observe([-116, 848]));
+    }
+
+    #[test]
     fn temple_badeline_waits_for_dialogue_and_clears_the_lock_once() {
         let mut scene = TempleBadelineIntro {
             anchor: [0, 0],
             cue: BadelineCue::BeforeTextbox(TempleBadelineIntro::TEXTBOX_LEAD),
+            second: None,
         };
         for _ in 1..TempleBadelineIntro::TEXTBOX_LEAD {
             scene.advance();

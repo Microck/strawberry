@@ -38,7 +38,7 @@ CHECKED = {
     "spring": ("ordinary-dash", "catches"),
     "room_swap": ("room-replay", "advance_swap_blocks"),
     "room_temple_gate": ("room-replay", "advance_temple_descent"),
-    "room_temple_theo": ("room-replay", "observe_temple_badeline_intro step_temple_badeline_intro finish_temple_badeline_intro_dialogue"),
+    "room_temple_theo": ("room-replay", "observe_temple_badeline_intro step_temple_badeline_intro finish_temple_badeline_intro_dialogue temple_badeline_second_locked shadow_reached"),
     "room_epilogue_intro": ("room-replay", "begin_inside advance textbox_ready"),
     "swap_block": ("room-replay", "dash step"),
     "switch_gate": ("ordinary-dash", "step solid"),
