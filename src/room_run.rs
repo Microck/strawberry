@@ -2955,6 +2955,13 @@ impl RoomRun {
             .is_some_and(room_epilogue_intro::CabinDoor::inside_locked)
     }
 
+    /// The first inside textbox cue was reached. It does not expose a
+    /// rendered textbox or accept dialogue controls.
+    pub fn epilogue_cabin_textbox_ready(&self) -> bool {
+        self.epilogue_cabin
+            .is_some_and(room_epilogue_intro::CabinDoor::textbox_ready)
+    }
+
     /// The outside scene requests the authored cabin spawn once. The caller
     /// replaces the room, so the outside scene cannot transfer twice.
     pub fn epilogue_cabin_arrival(&self, map: &Map<'_>) -> Result<Option<Self>, TerrainError> {

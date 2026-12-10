@@ -24,9 +24,8 @@ not implemented. Run either chapter on its own with
 `play-ridge-preview <content-dir>` or
 `play-mirror-temple-preview <content-dir>`.
 The standalone `play-epilogue-preview <content-dir>` plays the outside
-opening. Staged replays match the bridge crossing and the first cabin entry,
-including the second control lock inside. The later cabin scene and Rust
-ending remain unfinished.
+opening. Staged replays match the bridge crossing, cabin entry, and first
+inside walk to the textbox cue. Dialogue and the Rust ending remain unfinished.
 The Ridge preview can play its main and heavy-wind themes and background
 ambience with `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing
 `Content`). Room-specific layers, the mix, and ending audio remain unverified.

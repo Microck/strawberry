@@ -1816,6 +1816,7 @@ pub fn play(
                 let waking_before = room.old_site_wake_frame().is_some();
                 let cabin_before = room.epilogue_cabin_locked();
                 let cabin_inside_before = room.epilogue_inside_cabin_locked();
+                let cabin_textbox_before = room.epilogue_cabin_textbox_ready();
                 let mirror_before = room.dream_mirror_cinematic();
                 let badeline_before = room.badeline_intro_active();
                 let lobby_before = room.resort_lobby_phase();
@@ -1931,6 +1932,14 @@ pub fn play(
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
                             c"Strawberry debug | Epilogue cabin interior controls locked".as_ptr(),
+                        )
+                    };
+                }
+                if !cabin_textbox_before && room.epilogue_cabin_textbox_ready() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Epilogue cabin first textbox cue".as_ptr(),
                         )
                     };
                 }
