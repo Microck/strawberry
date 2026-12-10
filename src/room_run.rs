@@ -2946,6 +2946,36 @@ impl RoomRun {
             .is_some_and(room_epilogue_intro::CabinDoor::locked)
     }
 
+    pub fn epilogue_inside_cabin_locked(&self) -> bool {
+        self.epilogue_cabin
+            .is_some_and(room_epilogue_intro::CabinDoor::inside_locked)
+    }
+
+    /// The outside scene requests the authored cabin spawn once. The caller
+    /// replaces the room, so the outside scene cannot transfer twice.
+    pub fn epilogue_cabin_arrival(&self, map: &Map<'_>) -> Result<Option<Self>, TerrainError> {
+        let Some(door) = self.epilogue_cabin.filter(|door| door.can_transfer()) else {
+            return Ok(None);
+        };
+        if (map.name, self.name.as_str()) != ("8-Epilogue", "lvl_outside") {
+            return Err(TerrainError("unsupported Epilogue cabin transfer"));
+        }
+        let name = "lvl_inside";
+        let [x, y] = Self::spawn_at(map, name, 0)?;
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(x),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+        };
+        let mut next = Self::load(map, name, actor)?;
+        if self.ordinary_dash.is_some() {
+            next.enable_ordinary_dash();
+        }
+        next.previous_jump_held = self.previous_jump_held;
+        next.epilogue_cabin = Some(door.begin_inside(y));
+        Ok(Some(next))
+    }
+
     fn set_epilogue_intro_position(
         &mut self,
         frame: room_epilogue_intro::EpilogueIntroFrame,
@@ -3876,10 +3906,26 @@ impl RoomRun {
                 ));
             }
             Recovery::Active => {
-                if self.epilogue_cabin_locked() {
+                if let Some(door) = self.epilogue_cabin.as_mut().filter(|door| door.locked()) {
                     self.previous_jump_held = input.jump_held;
-                    self.actor.horizontal_speed = 0.0;
-                    self.actor.vertical.speed = 0.0;
+                    let feet = self
+                        .actor
+                        .vertical
+                        .axis
+                        .position()
+                        .checked_sub(self.bounds.top);
+                    door.advance(&mut self.actor, |x| {
+                        x.checked_sub(self.bounds.left)
+                            .zip(feet)
+                            .is_none_or(|(x, y)| {
+                                self.collision.blocks_posture(
+                                    CollisionProbe::Horizontal,
+                                    x,
+                                    y,
+                                    false,
+                                )
+                            })
+                    })?;
                     return Ok((
                         RoomTick {
                             motion: LocomotionTick {
