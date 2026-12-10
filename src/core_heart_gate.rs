@@ -70,8 +70,8 @@ impl CoreGateRoom {
         let room_y = gate_integer(room, "y")?;
         let left = room_x.checked_add(x)?;
         let right = room_x.checked_add(right)?;
-        let center_x = left.checked_add(20)?;
-        // Keep integer origin and center exactly representable in the clock.
+        // The native gate samples both proximity X values at its origin,
+        // not at the midpoint of the two collision slabs.
         if left.unsigned_abs() > (1 << 24) || right.unsigned_abs() > (1 << 24) {
             return None;
         }
@@ -82,7 +82,7 @@ impl CoreGateRoom {
         top_cap.checked_sub(24)?;
         bottom_cap.checked_add(24)?;
         Some(Self {
-            gate: CoreHeartGate::new(left as f32, center_x as f32, count)?,
+            gate: CoreHeartGate::new(left as f32, left as f32, count)?,
             closed: CoreGateSlabs {
                 upper: [left, top_cap, right, split],
                 lower: [left, split, right, bottom_cap],
@@ -303,6 +303,53 @@ mod tests {
         Map {
             name: "9-Core",
             root: node("Map", vec![], vec![node("levels", vec![], vec![room])]),
+        }
+    }
+
+    #[test]
+    fn map_gate_measures_strict_proximity_from_the_native_origin() {
+        let map = map_fixture();
+        let load = || {
+            CoreGateRoom::from_map(
+                &map,
+                "lvl_02",
+                VerifiedHeartCount::from_active_inventory(|| Some(4)),
+            )
+            .unwrap()
+        };
+        let just_inside_west = f32::from_bits(520.0_f32.to_bits() + 1);
+        let just_inside_east = f32::from_bits(600.0_f32.to_bits() - 1);
+        for (x, eligible) in [
+            (519.0, false),
+            (520.0, false),
+            (just_inside_west, true),
+            (526.0, true),
+            (just_inside_east, true),
+            (600.0, false),
+            (601.0, false),
+        ] {
+            let mut gate = load();
+            let closed = gate.slabs();
+            assert!(!gate.step(Some(x)));
+            assert_eq!(gate.sample().charge > 0.0, eligible, "x={x}");
+            assert_eq!(gate.slabs(), closed);
+        }
+
+        for outside in [520.0, 600.0, 601.0] {
+            let mut gate = load();
+            let closed = gate.slabs();
+            for _ in 0..8 {
+                assert!(!gate.step(Some(526.0)));
+            }
+            let charge = gate.sample().charge;
+            assert!(charge > 0.0);
+            assert!(!gate.step(Some(outside)));
+            assert!(gate.sample().charge < charge);
+            assert!(!gate.step(Some(outside)));
+            assert_eq!(gate.sample().charge, 0.0);
+            assert!(!gate.step(Some(526.0)));
+            assert!(gate.sample().charge > 0.0);
+            assert_eq!(gate.slabs(), closed);
         }
     }
 
