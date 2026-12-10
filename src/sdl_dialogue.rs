@@ -1003,8 +1003,9 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
 
 const CABIN_OSHIRO_PAGE: usize = 9;
 const CABIN_PAGE16: usize = 16;
-const CABIN_LAST_PAGE: usize = 22;
-const CABIN_CUE_AFTER: [usize; 3] = [2, 8, 15];
+const CABIN_LAST_PAGE: usize = 23;
+// These marker positions delimit localized pages; this preview does not dispatch marker 3.
+const CABIN_CUE_AFTER: [usize; 4] = [2, 8, 15, 22];
 const CABIN_PAGE16_WAIT_AGE: u16 = 270;
 
 fn cabin_marker_matches(expected: u16, pages: usize, id: u16, silent: bool) -> bool {
@@ -1070,6 +1071,7 @@ fn cabin_reveal_gate(page: usize, age: u16, confirm: bool) -> CabinRevealGate {
         (20, 139..) => CabinRevealGate::Ready,
         (21, 58..) => CabinRevealGate::Ready,
         (22, 154..) => CabinRevealGate::Ready,
+        (23, 147..) => CabinRevealGate::Ready,
         // The first update after the reported natural wait still ignored confirm.
         (11, 137..) => CabinRevealGate::Arming,
         _ => CabinRevealGate::Revealing,
@@ -1551,14 +1553,14 @@ mod tests {
     }
 
     #[test]
-    fn epilogue_cabin_accepts_only_the_three_ordered_markers() {
-        for (marker, pages) in [(0, 3), (1, 9), (2, 16)] {
+    fn epilogue_cabin_accepts_only_the_four_ordered_markers() {
+        for (marker, pages) in [(0, 3), (1, 9), (2, 16), (3, 23)] {
             assert!(cabin_marker_matches(marker, pages, marker, false));
             assert!(!cabin_marker_matches(marker, pages + 1, marker, false));
             assert!(!cabin_marker_matches(marker, pages, marker + 1, false));
             assert!(!cabin_marker_matches(marker, pages, marker, true));
         }
-        assert!(!cabin_marker_matches(3, 23, 3, false));
+        assert!(!cabin_marker_matches(4, 25, 3, false));
     }
 
     #[test]
