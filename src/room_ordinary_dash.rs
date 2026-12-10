@@ -12,6 +12,27 @@ use crate::{
 use super::{DashButtons, GripInput, RoomInput, RoomRun, RoomTick, REFERENCE_DT};
 
 impl RoomRun {
+    // This verified foreground face uses the ordinary retention clock when
+    // horizontal movement actually contacts it, including on approach.
+    pub(super) fn temple_east_lip_retention(
+        &self,
+        direction: Direction,
+        crouched: bool,
+        local_x: i32,
+        local_y: i32,
+    ) -> bool {
+        self.temple_badeline_intro.is_some()
+            && direction == Direction::Right
+            && !crouched
+            && self.bounds.left.checked_add(local_x) == Some(-163)
+            && self
+                .bounds
+                .top
+                .checked_add(local_y)
+                .is_some_and(|y| (2505..=2528).contains(&y))
+            && self.collision.tile_blocks_posture(local_x, local_y, false)
+    }
+
     pub(super) fn step_dash_button(
         &mut self,
         input: RoomInput,
