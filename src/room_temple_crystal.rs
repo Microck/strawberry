@@ -1,4 +1,4 @@
-//! Scoped Temple crystal hazards, separate from the Resort dust entities.
+//! Scoped crystal hazards, separate from the Resort dust entities.
 
 use super::{coord, Node, RoomRun, SolidRect, SwapBlock, TerrainError, Value};
 
@@ -67,6 +67,11 @@ impl TempleCrystal {
                     crystals.extend(Self::load_stationary(room, [4664, y])?);
                 }
                 Ok(crystals)
+            }
+            ("7-Summit", "lvl_a-00") => {
+                // The first verified contact is the second crystal on the
+                // opening ledge. Other Summit crystals stay out of scope.
+                Self::load_stationary(room, [176, -184])
             }
             _ => Ok(Vec::new()),
         }
@@ -149,6 +154,23 @@ fn touches([x, y]: [i32; 2], player: SolidRect) -> bool {
 }
 
 impl RoomRun {
+    pub(super) fn hazard_retry(
+        &self,
+        map: &crate::map::Map<'_>,
+        level: &Node<'_>,
+        crystal: bool,
+    ) -> Result<[i32; 2], TerrainError> {
+        if crystal && (map.name, self.name.as_str()) == ("7-Summit", "lvl_a-00") {
+            // The authored checkpoint trigger may have advanced during the
+            // approach. A crystal uses the currently selected retry point.
+            return self
+                .spike_respawn_point()
+                .ok_or(TerrainError("missing Summit crystal respawn point"));
+        }
+        super::nearest_spawn(level, self.bounds, self.entry)
+            .ok_or(TerrainError("missing hazard respawn point"))
+    }
+
     pub fn temple_crystal_centers(&self) -> impl Iterator<Item = [i64; 2]> + '_ {
         self.temple_crystals.iter().map(|crystal| {
             let [x, y] = crystal.center(&self.swap_blocks).map(i64::from);
@@ -242,6 +264,53 @@ mod tests {
         assert!(TempleCrystal::load("synthetic", "lvl_a-08", &room, &[])
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn summit_opening_loads_only_the_measured_second_spinner() {
+        let spinner = |x, y, attached| Node {
+            name: "spinner",
+            attributes: vec![
+                ("x", Value::Int(x)),
+                ("y", Value::Int(y)),
+                ("attachToSolid", Value::Bool(attached)),
+            ],
+            children: vec![],
+        };
+        let room = |measured_attached| Node {
+            name: "level",
+            attributes: vec![("x", Value::Int(144)), ("y", Value::Int(-224))],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: vec![
+                    spinner(16, 40, false),
+                    spinner(32, 40, measured_attached),
+                    spinner(48, 40, false),
+                ],
+            }],
+        };
+        let centers = TempleCrystal::load("7-Summit", "lvl_a-00", &room(false), &[])
+            .unwrap()
+            .iter()
+            .map(|spinner| spinner.center(&[]))
+            .collect::<Vec<_>>();
+        assert_eq!(centers, [[32, 40]]);
+        assert!(
+            TempleCrystal::load("7H-Summit", "lvl_a-00", &room(false), &[])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            TempleCrystal::load("7-Summit", "lvl_a-01", &room(false), &[])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            TempleCrystal::load("7-Summit", "lvl_a-00", &room(true), &[])
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
