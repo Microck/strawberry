@@ -118,6 +118,7 @@ pub struct RoomCollision {
     platforms: Vec<Platform>,
     bridges: Vec<BridgeLayout>,
     ending_roofs: Vec<SolidRect>,
+    fixed_bridge_solids: Vec<SolidRect>,
     pub(crate) zip_solids: Vec<Option<SolidRect>>,
     pub(crate) switch_solid: Option<SolidRect>,
     pub(crate) lock_solids: Vec<Option<SolidRect>>,
@@ -225,6 +226,7 @@ impl RoomCollision {
         let mut platforms = Vec::new();
         let mut bridges = Vec::new();
         let mut ending_roofs = Vec::new();
+        let mut fixed_bridge_solids = Vec::new();
         for entity in room
             .children
             .iter()
@@ -236,6 +238,24 @@ impl RoomCollision {
                 if bridge.start != bridge.end {
                     bridges.push(bridge);
                 }
+                continue;
+            }
+            if entity.name == "bridgeFixed" {
+                const BAD: TerrainError = TerrainError("invalid fixed bridge geometry");
+                let left = coord(entity, "x").ok_or(BAD)?;
+                let top = coord(entity, "y").ok_or(BAD)?;
+                let right = coord(entity, "width")
+                    .filter(|&w| w > 0)
+                    .and_then(|w| left.checked_add(w))
+                    .ok_or(BAD)?;
+                // Distinct from the moving one-way planks: the fixed span
+                // is solid on all faces and never enters a collapse clock.
+                fixed_bridge_solids.push(SolidRect {
+                    left,
+                    top,
+                    right,
+                    bottom: top.checked_add(8).ok_or(BAD)?,
+                });
                 continue;
             }
             if entity.name == "resortRoofEnding" {
@@ -275,6 +295,7 @@ impl RoomCollision {
             platforms,
             bridges,
             ending_roofs,
+            fixed_bridge_solids,
             zip_solids: Vec::new(),
             falling_solids: Vec::new(),
             switch_solid: None,
@@ -610,6 +631,7 @@ impl RoomCollision {
                 .clutter_solids
                 .iter()
                 .chain(&self.ending_roofs)
+                .chain(&self.fixed_bridge_solids)
                 .any(|solid| solid.overlaps(left, top, right, bottom))
             || self
                 .zip_solids

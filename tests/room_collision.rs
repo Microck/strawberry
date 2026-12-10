@@ -174,3 +174,51 @@ fn resort_ending_roof_is_a_two_pixel_full_solid() {
     level.children[0].children[0].attributes[2].1 = Value::Byte(0);
     assert!(RoomCollision::from_room(&level).is_err());
 }
+
+fn fixed_bridge(x: Value<'static>, y: Value<'static>, width: Value<'static>) -> Node<'static> {
+    let mut level = room(8);
+    level.children[0].children = vec![node(
+        "bridgeFixed",
+        vec![("x", x), ("y", y), ("width", width)],
+        vec![],
+    )];
+    level
+}
+
+#[test]
+fn fixed_bridge_is_a_single_static_eight_pixel_full_solid() {
+    use CollisionProbe::{Down, Ground, Horizontal, Up};
+    let world = RoomCollision::from_room(&fixed_bridge(
+        Value::Byte(16),
+        Value::Byte(40),
+        Value::Byte(16),
+    ))
+    .unwrap();
+    assert_eq!(world.one_way_count(), 0);
+    assert!(!world.blocks_standing(Down, 24, 40));
+    assert!(world.blocks_standing(Ground, 24, 41));
+    assert!(world.blocks_standing(Down, 24, 41));
+    assert!(world.blocks_standing(Up, 24, 58));
+    assert!(!world.blocks_standing(Up, 24, 59));
+    assert!(world.blocks_standing(Horizontal, 13, 49));
+    assert!(!world.blocks_standing(Horizontal, 12, 49));
+    assert!(world.blocks_standing(Horizontal, 35, 49));
+    assert!(!world.blocks_standing(Horizontal, 36, 49));
+}
+
+#[test]
+fn fixed_bridge_rejects_bad_dimensions_and_overflow() {
+    use Value::{Byte, Float, Int};
+    for (x, y, width) in [
+        (Byte(16), Byte(40), Byte(0)),
+        (Byte(16), Byte(40), Int(-1)),
+        (Int(i32::MAX), Byte(40), Byte(1)),
+        (Byte(16), Int(i32::MAX - 7), Byte(16)),
+        (Byte(16), Byte(40), Float(f32::NAN)),
+    ] {
+        assert!(RoomCollision::from_room(&fixed_bridge(x, y, width)).is_err());
+    }
+    let mut missing = fixed_bridge(Byte(16), Byte(40), Byte(16));
+    missing.children[0].children[0].attributes.pop();
+    assert!(RoomCollision::from_room(&missing).is_err());
+}
