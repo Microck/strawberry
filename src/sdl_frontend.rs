@@ -2080,9 +2080,7 @@ pub fn play(
                             .or_else(|| {
                                 cabin_dialogue
                                     .as_ref()
-                                    .and_then(DialogueScene::cabin_boundary)
-                                    .is_some_and(|page| page >= 9)
-                                    .then_some(Direction::Left)
+                                    .and_then(DialogueScene::cabin_facing)
                             })
                             .unwrap_or(input.direction),
                         row.motion.before_move_grounded && !row.motion.jumped,
