@@ -5920,7 +5920,7 @@ impl RoomRun {
                                 })
                             })
                         });
-                    let hit_dream_wall = Cell::new(false);
+                    let hit_retention_wall = Cell::new(false);
                     let hit_b09_gate_rim = Cell::new(false);
                     let (step, speed) = actor.step_with_posture_sampled(
                         direction,
@@ -5945,9 +5945,15 @@ impl RoomRun {
                                 && probe == CollisionProbe::Horizontal
                                 && local(x, y).is_some_and(|(x, y)| {
                                     collision.dormant_dream_blocks_posture(x, y, grip.crouched)
+                                        || self.temple_east_lip_retention(
+                                            direction,
+                                            grip.crouched,
+                                            x,
+                                            y,
+                                        )
                                 })
                             {
-                                hit_dream_wall.set(true);
+                                hit_retention_wall.set(true);
                             }
                             // The short right jump clips the lower gate rim
                             // for one update, then regains its attempted speed.
@@ -5974,7 +5980,7 @@ impl RoomRun {
                         grip.wall_retention =
                             if let Some(retention) = retried_wall_speed.filter(|_| !tick.jumped) {
                                 Some(WallRetention { speed, ..retention })
-                            } else if hit_dream_wall.get() || hit_b09_gate_rim.get() {
+                            } else if hit_retention_wall.get() || hit_b09_gate_rim.get() {
                                 Some(WallRetention::new(speed, false))
                             } else {
                                 None
