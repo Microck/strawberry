@@ -81,14 +81,13 @@ enum BadelineCue {
     Textbox,
     AfterTextbox(u8),
     Seen,
-    Held,
 }
 
 impl BadelineCue {
     fn locked(self) -> bool {
         matches!(
             self,
-            Self::BeforeTextbox(_) | Self::Textbox | Self::AfterTextbox(_) | Self::Held
+            Self::BeforeTextbox(_) | Self::Textbox | Self::AfterTextbox(_)
         )
     }
 
@@ -145,10 +144,12 @@ pub(super) struct TempleBadelineIntro {
     second: Option<BadelineStop>,
     third: Option<BadelineStop>,
     fourth: Option<BadelineStop>,
+    fourth_departure_dispatched: bool,
 }
 
 impl TempleBadelineIntro {
     const TEXTBOX_LEAD: u8 = 50;
+    const FOURTH_TEXTBOX_LEAD: u8 = 63;
     // Original control stays locked after the textbox closes.
     const AFTER_TEXTBOX: u8 = 33;
 
@@ -204,6 +205,7 @@ impl TempleBadelineIntro {
             second,
             third,
             fourth,
+            fourth_departure_dispatched: false,
         }))
     }
 
@@ -228,10 +230,13 @@ impl TempleBadelineIntro {
         if third.cue != BadelineCue::Seen {
             return third.observe(previous);
         }
-        // This preview covers the fourth approach and stop, not its textbox yet.
-        self.fourth
-            .as_mut()
-            .is_some_and(|stop| stop.cue.queue(previous, stop.anchor, BadelineCue::Held))
+        self.fourth.as_mut().is_some_and(|stop| {
+            stop.cue.queue(
+                previous,
+                stop.anchor,
+                BadelineCue::BeforeTextbox(Self::FOURTH_TEXTBOX_LEAD),
+            )
+        })
     }
 
     fn locked(&self) -> bool {
@@ -463,6 +468,42 @@ impl RoomRun {
             .as_ref()
             .and_then(|scene| scene.fourth.as_ref())
             .is_some_and(|fourth| fourth.cue.locked())
+    }
+
+    pub fn temple_badeline_fourth_dialogue(&self) -> bool {
+        self.temple_badeline_intro
+            .as_ref()
+            .and_then(|scene| scene.fourth.as_ref())
+            .is_some_and(|fourth| fourth.cue == BadelineCue::Textbox)
+    }
+
+    /// Register the authored late departure once, while the player remains locked.
+    pub fn dispatch_temple_badeline_fourth_departure(&mut self) -> bool {
+        let Some(scene) = self.temple_badeline_intro.as_mut().filter(|scene| {
+            !scene.fourth_departure_dispatched
+                && scene
+                    .fourth
+                    .as_ref()
+                    .is_some_and(|fourth| fourth.cue == BadelineCue::Textbox)
+        }) else {
+            return false;
+        };
+        scene.fourth_departure_dispatched = true;
+        true
+    }
+
+    pub fn finish_temple_badeline_fourth_dialogue(&mut self) -> bool {
+        let Some(fourth) = self
+            .temple_badeline_intro
+            .as_mut()
+            .filter(|scene| scene.fourth_departure_dispatched)
+            .and_then(|scene| scene.fourth.as_mut())
+            .filter(|fourth| fourth.cue == BadelineCue::Textbox)
+        else {
+            return false;
+        };
+        fourth.cue = BadelineCue::AfterTextbox(BadelineStop::AFTER_TEXTBOX);
+        true
     }
 
     pub(super) fn temple_badeline_controls_locked(&self) -> bool {
@@ -738,6 +779,7 @@ mod temple_badeline_tests {
             second: None,
             third: None,
             fourth: None,
+            fourth_departure_dispatched: false,
         };
         for prior in [[629, -20], [630, -21], [750, 30], [i32::MIN, i32::MAX]] {
             assert!(!scene.observe(prior));
@@ -828,6 +870,7 @@ mod temple_badeline_tests {
                 cue: BadelineCue::Watching,
             }),
             fourth: None,
+            fourth_departure_dispatched: false,
         };
         // Being already within reach before release must not queue the third cue.
         assert!(!scene.observe_later([300, 0]));
@@ -874,6 +917,7 @@ mod temple_badeline_tests {
                 anchor: [500, 0],
                 cue: BadelineCue::Watching,
             }),
+            fourth_departure_dispatched: false,
         };
         assert!(!scene.observe_later([500, 0]));
         assert!(scene.fourth.as_ref().unwrap().cue == BadelineCue::Watching);
@@ -885,8 +929,14 @@ mod temple_badeline_tests {
         assert!(!scene.observe_later([430, 0]));
         assert!(scene.fourth.as_ref().unwrap().cue == BadelineCue::Queued);
         assert!(scene.observe_later([431, 0]));
-        let fourth = scene.fourth.as_ref().unwrap().cue;
-        assert!(fourth == BadelineCue::Held && fourth.locked() && fourth.advance() == fourth);
+        let fourth = scene.fourth.as_mut().unwrap();
+        assert!(fourth.cue == BadelineCue::BeforeTextbox(TempleBadelineIntro::FOURTH_TEXTBOX_LEAD));
+        for _ in 1..TempleBadelineIntro::FOURTH_TEXTBOX_LEAD {
+            fourth.cue = fourth.cue.advance();
+            assert!(fourth.cue.locked() && fourth.cue != BadelineCue::Textbox);
+        }
+        fourth.cue = fourth.cue.advance();
+        assert!(fourth.cue == BadelineCue::Textbox && fourth.cue.advance() == fourth.cue);
         assert!(!scene.observe_later([500, 0]));
     }
 
@@ -898,6 +948,7 @@ mod temple_badeline_tests {
             second: None,
             third: None,
             fourth: None,
+            fourth_departure_dispatched: false,
         };
         for _ in 1..TempleBadelineIntro::TEXTBOX_LEAD {
             scene.advance();
