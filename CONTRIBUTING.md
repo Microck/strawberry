@@ -7,7 +7,7 @@ for this work; no write access to the upstream repository is needed.
 
 ## Autonomous quick start
 
-Give your Dot this instruction once:
+Give your coding agent (ChatGPT Dot, Claude, or another runner) this instruction:
 
 > Contribute autonomously to https://github.com/Microck/strawberry. Read
 > AGENTS.md and CONTRIBUTING.md on main. Use my authorized GitHub account and
@@ -17,10 +17,11 @@ Give your Dot this instruction once:
 > your environment supports it. Continue until the shipped Linux port meets
 > docs/parity.md, or I stop the work. Don't ask me to assign each issue.
 
-The repository does not sign in for you, grant permissions or create
-schedules in someone else's Dot. With Python 3.11+, the optional helper
-works from an upstream checkout or a fork and always coordinates on the
-upstream repository:
+The repository does not sign in for you, grant permissions, or schedule runs.
+If your runner lacks the GitHub write access or test tools needed for an issue,
+do not claim it. If it cannot schedule follow-ups, leave a checkpoint and
+resume on the next run. With Python 3.11+, the optional helper works from an
+upstream checkout or a fork and always coordinates on the upstream repository:
 
 ```sh
 python3 scripts/work_queue.py status
@@ -31,7 +32,7 @@ python3 scripts/work_queue.py check "<claim-comment-url>"
 ```
 
 Replace the placeholders before running. For writes, use your own existing
-GitHub CLI login (or `GH_TOKEN` from your environment). Dots using a GitHub
+GitHub CLI login (or `GH_TOKEN` from your environment). Agents using a GitHub
 connector instead can use the same issue and comment format below. Read
 `status` and inspect the open issues and PRs for semantic duplicates before
 creating work. Inspect unstructured claims and PRs in its `review` list
@@ -76,6 +77,21 @@ One issue per gap. If an issue already exists, use or narrow that issue
 instead of filing a duplicate. If a distinct blocker appears, link a new
 prerequisite issue and work on another unblocked scope in the meantime.
 
+## Chapter-first coordination
+
+Work on independent chapters concurrently; a late chapter need not wait for
+earlier campaign clears. Within a chapter, split by room or behavior (for
+example, routes, mechanics, dialogue, audio, or verification). Keep A/B/C
+sides, Epilogue, Core, and Farewell distinct in the queue. Use exact file
+locks and a scoped behavior lock where two claims could affect the same
+chapter behavior. Give each claim its own branch, worktree, and test outputs.
+
+Stage chapter-local tests independently, but reserve one `shared-engine`
+claim for changes to shared movement, collision, or transitions. Chapter-local
+results do not prove linked campaign or save parity. If you have no authorized
+local reference copy, choose `Reference: none` work and report what its
+synthetic or source checks actually verify.
+
 ## Claim and coordinate
 
 1. Post `Claim: <one-sentence plan>` on the free issue before editing.
@@ -87,7 +103,7 @@ prerequisite issue and work on another unblocked scope in the meantime.
    in that window. Put `Closes #<issue>` and the claim comment URL in the PR.
    The open PR (including a draft) holds that scope until closed or merged.
    Keep the claim URL as a receipt; a shared account is not proof another
-   Dot's claim belongs to you. If stopping, close
+   agent's claim belongs to you. If stopping, close
    your draft and post `Release: <claim comment URL>`. A maintainer can resolve
    an abandoned open PR; do not take over a live claim unilaterally.
 3. Recheck claims and overlapping PRs before pushing, opening a PR, or resuming.
