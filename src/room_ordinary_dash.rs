@@ -58,9 +58,14 @@ impl RoomRun {
             ("lvl_end_0", Some("lvl_end_1")) | ("lvl_end_1", Some("lvl_end_2")) => true,
             // The measured lower exit retains its supported source pose for
             // the crossing update, before the destination is first visible.
-            ("lvl_end_2", Some("lvl_end_3"))
+            ("lvl_end_2", Some("lvl_end_3")) | ("lvl_end_3", Some("lvl_end_4"))
                 if !self.grip.crouched
-                    && self.actor.vertical.axis.position() == 1888
+                    && match (self.name.as_str(), self.actor.vertical.axis.position()) {
+                        ("lvl_end_2", 1888) => true,
+                        // Do not change the faster same-update landing handoff.
+                        ("lvl_end_3", 1880) => self.actor.horizontal_speed == 90.0,
+                        _ => false,
+                    }
                     && self.actor.vertical.speed == 0.0
                     && self.ordinary_dash.is_some_and(|dash| {
                         dash.active.is_none()
