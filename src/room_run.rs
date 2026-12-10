@@ -533,6 +533,7 @@ pub struct RoomRun {
     mirror_theo: Option<room_temple_theo::TheoMirror>,
     mirror_theo_story: bool,
     mirror_theo_done: bool,
+    temple_badeline_intro: Option<room_temple_theo::TempleBadelineIntro>,
     ridge_movers: Vec<RidgeMover>,
     swap_blocks: Vec<SwapBlock>,
     boosters: Vec<GreenBooster>,
@@ -920,6 +921,9 @@ impl RoomRun {
             mirror_theo: room_temple_theo::TheoMirror::load(map.name, name, room)?,
             mirror_theo_story: false,
             mirror_theo_done: false,
+            temple_badeline_intro: room_temple_theo::TempleBadelineIntro::load(
+                map.name, name, room,
+            )?,
             ridge_movers,
             temple_crystals: room_temple_crystal::TempleCrystal::load(
                 map.name,
@@ -3946,6 +3950,12 @@ impl RoomRun {
                         .ok_or(TerrainError("invalid Temple curtain walk"))?;
                     return Ok((row, LifecycleEvent::Active));
                 }
+                if self.temple_badeline_intro_locked() {
+                    let row = self
+                        .step_temple_badeline_intro(input)
+                        .ok_or(TerrainError("invalid Temple Badeline intro motion"))?;
+                    return Ok((row, LifecycleEvent::Active));
+                }
                 if self.mirror_theo_locked() {
                     let row = self
                         .step_mirror_theo(input)
@@ -4323,6 +4333,9 @@ impl RoomRun {
                     }
                     self.sample_city_ending();
                     self.observe_mirror_theo();
+                    // The cue samples the preceding pose. This ordinary update
+                    // still finishes before the queued scene takes control.
+                    self.observe_temple_badeline_intro(before_clouds);
                     if let Some(hall) = &mut self.resort_hallway {
                         hall.observe(self.actor.horizontal.position());
                     }

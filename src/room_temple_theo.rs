@@ -1,8 +1,8 @@
-//! Mirror Temple arrival dialogue and the first Depths encounter.
+//! Mirror Temple arrival dialogue and staged character encounters.
 
 use super::{RoomInput, RoomRun, RoomTick, REFERENCE_DT};
 use crate::{
-    locomotion::{CollisionProbe, LocomotionTick},
+    locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
     map::{Map, Node, Value},
     movement::Direction,
     room_collision::coord,
@@ -69,6 +69,76 @@ impl TheoMirror {
             leave: x.checked_add(24).ok_or(BAD)?,
             phase: Phase::Ready,
         }))
+    }
+}
+
+// The c-01 shadow is a distinct actor and scene from the earlier Theo mirror.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BadelineCue {
+    Watching,
+    Queued,
+    Locked,
+}
+
+pub(super) struct TempleBadelineIntro {
+    anchor: [i32; 2],
+    cue: BadelineCue,
+}
+
+impl TempleBadelineIntro {
+    pub(super) fn load(
+        chapter: &str,
+        name: &str,
+        room: &Node<'_>,
+    ) -> Result<Option<Self>, TerrainError> {
+        if (chapter, name) != ("5-MirrorTemple", "lvl_c-01") {
+            return Ok(None);
+        }
+        let mut shadows = room
+            .children
+            .iter()
+            .filter(|node| node.name == "entities")
+            .flat_map(|group| &group.children)
+            .filter(|node| {
+                node.name == "npc"
+                    && node.attributes.iter().any(|(key, value)| {
+                        *key == "npc" && matches!(value, Value::Text(kind) if kind == "evil_05")
+                    })
+            });
+        let Some(shadow) = shadows.next() else {
+            return Ok(None);
+        };
+        const BAD: TerrainError = TerrainError("invalid Temple Badeline position");
+        if shadows.next().is_some() {
+            return Err(BAD);
+        }
+        let axis = |key| {
+            coord(room, key)
+                .zip(coord(shadow, key))
+                .and_then(|(origin, local)| origin.checked_add(local))
+                .ok_or(BAD)
+        };
+        Ok(Some(Self {
+            anchor: [axis("x")?, axis("y")?],
+            cue: BadelineCue::Watching,
+        }))
+    }
+
+    fn observe(&mut self, previous: [i32; 2]) -> bool {
+        if self.cue == BadelineCue::Queued {
+            self.cue = BadelineCue::Locked;
+            return true;
+        }
+        if self.cue == BadelineCue::Watching {
+            let [dx, dy] = std::array::from_fn(|axis| {
+                i64::from(previous[axis]).abs_diff(i64::from(self.anchor[axis]))
+            });
+            const RADIUS: u64 = 70;
+            if dx <= RADIUS && dy <= RADIUS && dx * dx + dy * dy <= RADIUS * RADIUS {
+                self.cue = BadelineCue::Queued;
+            }
+        }
+        false
     }
 }
 
@@ -214,6 +284,63 @@ impl RoomRun {
             phase => phase,
         };
         self.grip.facing = if actor.horizontal_speed < 0.0 { -1 } else { 1 };
+        self.actor = actor;
+        self.previous_jump_held = input.jump_held;
+        Some(RoomTick {
+            motion: LocomotionTick {
+                before_move_grounded: grounded,
+                jumped: false,
+                blocked_x,
+                blocked_y,
+            },
+            left_bounds: false,
+            side_exit: None,
+        })
+    }
+
+    pub fn temple_badeline_intro_locked(&self) -> bool {
+        self.temple_badeline_intro
+            .as_ref()
+            .is_some_and(|scene| scene.cue == BadelineCue::Locked)
+    }
+
+    pub(super) fn observe_temple_badeline_intro(&mut self, previous: NormalLocomotion) {
+        if !self.mirror_theo_story {
+            return;
+        }
+        let previous = [
+            previous.horizontal.position(),
+            previous.vertical.axis.position(),
+        ];
+        if self
+            .temple_badeline_intro
+            .as_mut()
+            .is_some_and(|scene| scene.observe(previous))
+        {
+            self.grip.current = None;
+            self.grip.crouched = false;
+            self.jump_buffer = self.jump_buffer.map(|_| 0.0);
+            if let Some(dash) = self.ordinary_dash.as_mut() {
+                dash.active = None;
+                dash.button_buffer = 0.0;
+            }
+        }
+    }
+
+    pub(super) fn step_temple_badeline_intro(&mut self, input: RoomInput) -> Option<RoomTick> {
+        let mut actor = self.actor;
+        let origin = [self.bounds.left, self.bounds.top];
+        let collision = &self.collision;
+        let blocks = |probe, x: i32, y: i32| {
+            x.checked_sub(origin[0])
+                .zip(y.checked_sub(origin[1]))
+                .is_none_or(|(x, y)| collision.blocks_posture(probe, x, y, false))
+        };
+        let grounded = actor
+            .vertical
+            .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
+        story::settle(&mut actor, grounded, false, REFERENCE_DT);
+        let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
         self.actor = actor;
         self.previous_jump_held = input.jump_held;
         Some(RoomTick {
@@ -391,5 +518,27 @@ mod tests {
         }
         assert!(reloaded.mirror_theo_done);
         assert!(!reloaded.mirror_theo_locked());
+    }
+}
+
+#[cfg(test)]
+mod temple_badeline_tests {
+    use super::*;
+
+    #[test]
+    fn badeline_uses_a_circle_and_takes_control_after_the_queued_update() {
+        let mut scene = TempleBadelineIntro {
+            anchor: [700, -20],
+            cue: BadelineCue::Watching,
+        };
+        for prior in [[629, -20], [630, -21], [750, 30], [i32::MIN, i32::MAX]] {
+            assert!(!scene.observe(prior));
+            assert!(scene.cue == BadelineCue::Watching);
+        }
+        assert!(!scene.observe([658, 36])); // 42² + 56² = 70².
+        assert!(scene.cue == BadelineCue::Queued);
+        assert!(scene.observe([656, 36]));
+        assert!(scene.cue == BadelineCue::Locked);
+        assert!(!scene.observe([700, -20]));
     }
 }
