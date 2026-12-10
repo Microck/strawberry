@@ -12,8 +12,10 @@ ChatGPT Dots, Claude and other coding agents use the same queue as humans.
    Post a claim and recheck its exact comment URL before editing. Do not wait
    for a maintainer to assign an issue, including one you created yourself.
 3. Use a separate branch, worktree and test data per claim. Audit changes
-   and open one focused PR per issue. Fork contributors push only to their
-   own fork. Maintainers handle integration and merges after required checks.
+   and open one focused PR per issue. Outside contributors push to their
+   own forks. A session explicitly authorized to use the repository owner's
+   GitHub account may push a separate branch to upstream instead, never
+   directly to `main`. Same claims and checks apply. Maintainers handle merges.
 4. While a PR waits, resume or start another disjoint issue. On a new run,
    resume your own claims before creating duplicates. Recheck before pushing.
    Repeat until the shipped Linux port passes acceptance or your owner stops.
