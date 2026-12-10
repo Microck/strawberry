@@ -52,6 +52,8 @@ pub use crate::{
 
 #[path = "room_booster.rs"]
 mod room_booster;
+#[path = "room_epilogue_intro.rs"]
+mod room_epilogue_intro;
 #[path = "room_ordinary_dash.rs"]
 mod room_ordinary_dash;
 #[path = "room_swap.rs"]
@@ -585,6 +587,7 @@ pub struct RoomRun {
     story_completed: bool,
     city_ending: Option<CityEnding>,
     old_site_wake: Option<u8>,
+    epilogue_intro: Option<room_epilogue_intro::EpilogueIntro>,
     neighbors: Vec<(String, Bounds)>,
     ended: bool,
 }
@@ -996,6 +999,7 @@ impl RoomRun {
             story_completed: false,
             city_ending: None,
             old_site_wake: None,
+            epilogue_intro: None,
             neighbors,
             ended: false,
         })
@@ -2910,6 +2914,32 @@ impl RoomRun {
         )
     }
 
+    /// Enable the outside entrance only for a fresh standalone Epilogue run.
+    pub fn enable_epilogue_intro(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("unsupported Epilogue entrance");
+        if (map.name, self.name.as_str()) != ("8-Epilogue", "lvl_outside") {
+            return Err(BAD);
+        }
+        if self.epilogue_intro.is_none() {
+            let spawn = Self::single_spawn(map, &self.name)?;
+            let intro = room_epilogue_intro::EpilogueIntro::new(spawn).ok_or(BAD)?;
+            self.set_epilogue_intro_position(intro.frame())?;
+            self.epilogue_intro = Some(intro);
+        }
+        Ok(())
+    }
+
+    fn set_epilogue_intro_position(
+        &mut self,
+        frame: room_epilogue_intro::EpilogueIntroFrame,
+    ) -> Result<(), TerrainError> {
+        self.actor.horizontal = PixelAxis::from_snapshot(frame.x, frame.carry_x)
+            .ok_or(TerrainError("invalid Epilogue entrance position"))?;
+        self.actor.horizontal_speed = 0.0;
+        self.actor.vertical = NormalVertical::new(PixelAxis::new(frame.y), 0.0);
+        Ok(())
+    }
+
     pub fn enable_old_site_wake(&mut self) {
         if matches!(self.name.as_str(), "lvl_start" | "lvl_end_0") {
             self.old_site_wake = Some(0);
@@ -3727,6 +3757,31 @@ impl RoomRun {
         ordinary_dash_pressed: bool,
         move_actor: impl FnOnce(&mut Self, RoomInput, GripInput) -> Option<RoomTick>,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
+        if let Some(frame) = self
+            .epilogue_intro
+            .as_mut()
+            .and_then(room_epilogue_intro::EpilogueIntro::advance)
+        {
+            self.set_epilogue_intro_position(frame)?;
+            self.previous_jump_held = input.jump_held;
+            return Ok((
+                RoomTick {
+                    motion: LocomotionTick {
+                        before_move_grounded: true,
+                        jumped: false,
+                        blocked_x: false,
+                        blocked_y: false,
+                    },
+                    left_bounds: false,
+                    side_exit: None,
+                },
+                if frame.released {
+                    LifecycleEvent::ControlsReady
+                } else {
+                    LifecycleEvent::Active
+                },
+            ));
+        }
         let event = match self.recovery {
             Recovery::Active if self.boost_auto_pause => {
                 self.boost_auto_pause = false;

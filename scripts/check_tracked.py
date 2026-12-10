@@ -18,7 +18,7 @@ ALLOWED = {
     "src/locomotion.rs", "tests/locomotion.rs", "docs/locomotion-oracle.md",
     "src/room_collision.rs", "tests/room_collision.rs", "docs/one-way-terrain.md",
     "src/room_run.rs", "src/room_swap.rs", "src/swap_block.rs",
-    "src/room_ordinary_dash.rs",
+    "src/room_ordinary_dash.rs", "src/room_epilogue_intro.rs",
     "src/room_temple_theo.rs",
     "src/room_temple_phone.rs", "src/room_booster.rs", "src/room_temple_gate.rs", "src/room_temple_crystal.rs", "tests/room_run.rs", "docs/room-replay.md",
     "src/atlas.rs", "tests/atlas.rs", "docs/atlas-format.md",
