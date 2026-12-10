@@ -1003,7 +1003,7 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
 
 const CABIN_OSHIRO_PAGE: usize = 9;
 const CABIN_PAGE16: usize = 16;
-const CABIN_LAST_PAGE: usize = 19;
+const CABIN_LAST_PAGE: usize = 20;
 const CABIN_CUE_AFTER: [usize; 3] = [2, 8, 15];
 const CABIN_PAGE16_WAIT_AGE: u16 = 270;
 
@@ -1067,6 +1067,7 @@ fn cabin_reveal_gate(page: usize, age: u16, confirm: bool) -> CabinRevealGate {
         (17, 63..) => CabinRevealGate::Ready,
         (18, 148..) => CabinRevealGate::Ready,
         (19, 132..) => CabinRevealGate::Ready,
+        (20, 139..) => CabinRevealGate::Ready,
         // The first update after the reported natural wait still ignored confirm.
         (11, 137..) => CabinRevealGate::Arming,
         _ => CabinRevealGate::Revealing,
