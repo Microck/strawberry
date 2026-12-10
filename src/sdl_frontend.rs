@@ -2051,6 +2051,7 @@ pub fn play(
                             Some(19) => c"Strawberry debug | Epilogue cabin page 19",
                             Some(20) => c"Strawberry debug | Epilogue cabin page 20",
                             Some(21) => c"Strawberry debug | Epilogue cabin page 21",
+                            Some(22) => c"Strawberry debug | Epilogue cabin page 22",
                             _ => c"Strawberry debug | Epilogue cabin first textbox cue",
                         };
                         unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
