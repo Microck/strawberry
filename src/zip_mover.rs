@@ -76,6 +76,7 @@ pub struct ZipMotor {
     track: ZipTrack,
     leg: Leg,
     position: [f32; 2],
+    defer_first_outset: bool,
 }
 
 impl ZipMotor {
@@ -84,7 +85,17 @@ impl ZipMotor {
             track,
             leg: Leg::Waiting,
             position: track.start.map(|v| v as f32),
+            defer_first_outset: false,
         }
+    }
+
+    pub(crate) fn new_city_up_track(track: ZipTrack, city_up: bool) -> Self {
+        let mut motor = Self::new(track);
+        motor.defer_first_outset = city_up
+            && track.start == [104, 264]
+            && track.end == [104, 184]
+            && track.size == [32, 16];
+        motor
     }
 
     pub fn position(self) -> [f32; 2] {
@@ -119,6 +130,10 @@ impl ZipMotor {
         self.leg = match self.leg {
             Leg::Waiting if rider => Leg::Windup(WINDUP),
             Leg::Waiting => Leg::Waiting,
+            Leg::Windup(0) if self.defer_first_outset => {
+                self.defer_first_outset = false;
+                Leg::Windup(0)
+            }
             Leg::Windup(0) => self.travel(0.0, false),
             Leg::Windup(ticks) => Leg::Windup(ticks - 1),
             Leg::Outward(progress) => self.travel(progress, false),
@@ -196,7 +211,43 @@ impl ZipLift {
 
 #[cfg(test)]
 mod tests {
-    use super::ZipLift;
+    use super::{Leg, ZipLift, ZipMotor, ZipTrack};
+
+    #[test]
+    fn first_outset_deferral_does_not_change_return_or_retrigger() {
+        let track = ZipTrack {
+            start: [104, 264],
+            end: [104, 184],
+            size: [32, 16],
+        };
+        let mut ordinary = ZipMotor::new_city_up_track(track, false);
+        assert!(!ordinary.defer_first_outset);
+        let neighboring = ZipTrack {
+            end: [track.end[0] + 1, track.end[1]],
+            ..track
+        };
+        assert!(!ZipMotor::new_city_up_track(neighboring, true).defer_first_outset);
+        let mut scoped = ZipMotor::new_city_up_track(track, true);
+        assert!(scoped.defer_first_outset);
+        for _ in 0..7 {
+            ordinary.step(true);
+            scoped.step(true);
+            assert_eq!(ordinary.position(), scoped.position());
+        }
+        scoped.step(true);
+        assert!(matches!(scoped.leg, Leg::Windup(0)));
+        assert_eq!(scoped.position(), track.start.map(|v| v as f32));
+        assert!(!scoped.defer_first_outset);
+        for _ in 0..400 {
+            ordinary.step(true);
+            scoped.step(true);
+            assert_eq!(ordinary.position(), scoped.position());
+            assert_eq!(
+                std::mem::discriminant(&ordinary.leg),
+                std::mem::discriminant(&scoped.leg)
+            );
+        }
+    }
 
     #[test]
     fn jump_lift_caps_components_and_expires_after_nine_following_ticks() {
