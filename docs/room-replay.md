@@ -316,7 +316,16 @@ uses the actor's first authored destination after the conversation.
 Both Rust starts match the first jump across the gap, the second lock,
 and the braking into a stationary hold. A delayed walk-up shifts the
 same cue; the Right-only spike and respawn control never triggers it.
-The second textbox, actor visuals, and later rooms are still separate.
+The [second Badeline conversation](https://github.com/Microck/strawberry/issues/578)
+opens its eleven pages from the local game content. Both Rust starts
+match natural input waits, paced reveal-skip and page advancement, and
+the final close followed by ordinary control. A skip finishes the reveal
+without advancing that page; the next confirm acts only after the input
+gate. Separate early-press and speaker-transition guards distinguish
+ignored and accepted input. Neutral stays parked on the first page, and the
+next ordinary jump after the paced release matches the original.
+Actor animation, camera, exact visual reveal, later encounters and chapter
+completion are not part of this comparison.
 
 ### Epilogue first inside arrival
 
