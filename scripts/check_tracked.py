@@ -21,6 +21,7 @@ ALLOWED = {
     "src/room_ordinary_dash.rs", "src/room_epilogue_intro.rs",
     "src/core_heart_gate.rs",
     "src/room_temple_theo.rs",
+    "src/room_summit_intro.rs",
     "src/room_temple_phone.rs", "src/room_booster.rs", "src/room_temple_gate.rs", "src/room_temple_crystal.rs", "tests/room_run.rs", "docs/room-replay.md",
     "src/atlas.rs", "tests/atlas.rs", "docs/atlas-format.md",
     "src/sdl_terrain.rs", "src/sdl_frontend.rs", "src/sdl_dialogue.rs", "docs/debug-viewport.md",

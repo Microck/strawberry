@@ -411,7 +411,7 @@ impl<'a> DialogueAssets<'a> {
             .steps
             .into_iter()
             .take(if kind == DialogueKind::EpilogueCabin {
-                CABIN_LAST_PAGE + 3 // pages 0–12 plus two asset cue markers
+                CABIN_LAST_PAGE + 3 // preview pages plus two asset cue markers
             } else {
                 usize::MAX
             })
@@ -602,8 +602,8 @@ impl<'a> DialogueAssets<'a> {
         }
         if kind == DialogueKind::EpilogueCabin
             && !matches!(
-                steps.as_slice(),
-                [
+                steps.get(..=12),
+                Some([
                     Step::Page(Page {
                         speaker: Speaker::Granny,
                         side: Side::Right,
@@ -620,7 +620,7 @@ impl<'a> DialogueAssets<'a> {
                         side: Side::Left,
                         ..
                     })
-                ]
+                ])
             )
         {
             return Err("unsupported Epilogue cabin opening pages".into());
@@ -1005,7 +1005,7 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
 }
 
 const CABIN_OSHIRO_PAGE: usize = 9;
-const CABIN_LAST_PAGE: usize = 12;
+const CABIN_LAST_PAGE: usize = 13;
 const CABIN_OSHIRO_AGE: u16 = 134;
 // First eligible reveal-skip sample in the measured cabin prefix. Some
 // boundaries include a waiting portrait/cue hold; do not make a generic rule.
@@ -1035,7 +1035,7 @@ fn cabin_reveal_gate(page: usize, age: u16, confirm: bool) -> CabinRevealGate {
         return CabinRevealGate::Blocked;
     }
     match (page, age) {
-        (0, 63..) | (9, 119..) | (12, 62..) => CabinRevealGate::Ready,
+        (0, 63..) | (9, 119..) | (12, 62..) | (13, 99..) => CabinRevealGate::Ready,
         // The first update after the reported natural wait still ignored confirm.
         (11, 137..) => CabinRevealGate::Arming,
         _ => CabinRevealGate::Revealing,

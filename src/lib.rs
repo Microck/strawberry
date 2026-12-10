@@ -301,6 +301,7 @@ mod ridge_mover;
 pub mod room_collision;
 mod room_lock;
 pub mod room_run;
+pub mod room_summit_intro;
 mod story;
 mod swap_block;
 mod switch_gate;
