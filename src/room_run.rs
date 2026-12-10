@@ -546,6 +546,7 @@ pub struct RoomRun {
     temple_b16_curtain: Option<room_temple_gate::TempleMirrorCurtain>,
     temple_void: Option<room_temple_gate::TempleVoid>,
     temple_void_wake_age: Option<u8>,
+    temple_descent: Option<room_temple_gate::TempleDescent>,
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
     temple_ceiling_pressed: [bool; 4],
     temple_switch_pressed: bool,
@@ -957,6 +958,7 @@ impl RoomRun {
             temple_b16_curtain,
             temple_void: None,
             temple_void_wake_age: None,
+            temple_descent: None,
             temple_ceiling,
             temple_ceiling_pressed: [false; 4],
             temple_switch_pressed: false,
@@ -3803,6 +3805,11 @@ impl RoomRun {
                     LifecycleEvent::Active
                 },
             ));
+        }
+        if let Recovery::Active = self.recovery {
+            if let Some(result) = self.advance_temple_descent(input)? {
+                return Ok(result);
+            }
         }
         let event = match self.recovery {
             Recovery::Active if self.boost_auto_pause => {
