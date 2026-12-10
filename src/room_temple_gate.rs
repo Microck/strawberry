@@ -1588,6 +1588,97 @@ mod tests {
     use crate::{map::Map, movement::PixelAxis, vertical::NormalVertical};
 
     #[test]
+    fn lower_temple_seam_keeps_source_pose_then_locks_destination() {
+        let room = |name, x| Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text(name)),
+                ("x", Value::Byte(x)),
+                ("y", Value::Byte(0)),
+                ("width", Value::Byte(96)),
+                ("height", Value::Byte(32)),
+            ],
+            children: vec![Node {
+                name: "solids",
+                attributes: vec![(
+                    "innerText",
+                    Value::Text("000000000000\n000000000000\n000000000000\n111111111111".into()),
+                )],
+                children: vec![],
+            }],
+        };
+        let mut map = Map {
+            name: "5-MirrorTemple",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![room("lvl_c-00".into(), 0), room("lvl_c-01".into(), 96)],
+                }],
+            },
+        };
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(91),
+            horizontal_speed: 90.0,
+            vertical: NormalVertical::new(PixelAxis::new(24), 0.0),
+        };
+        let step = |run: &mut RoomRun, name: &Map<'_>, direction| {
+            run.step_with_dash_buttons_lifecycle(
+                name,
+                RoomInput {
+                    direction,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                Default::default(),
+            )
+            .unwrap()
+            .0
+        };
+        let mut from = RoomRun::load(&map, "lvl_c-00", actor).unwrap();
+        from.enable_ordinary_dash();
+        assert_eq!(step(&mut from, &map, Direction::Right).side_exit, None);
+        let edge = from.actor;
+        assert!(from.temple_c01_departure && !from.ended);
+        assert!(from
+            .enter_side_room(&map, super::super::SideExit::Right)
+            .is_err());
+        let release = step(&mut from, &map, Direction::Left);
+        assert_eq!(release.side_exit, Some(super::super::SideExit::Right));
+        assert_eq!(from.actor, edge);
+        let mut to = from
+            .enter_side_room(&map, super::super::SideExit::Right)
+            .unwrap();
+        assert_eq!(to.horizontal_handoff.unwrap().remaining, 39);
+        assert_eq!(
+            to.actor.horizontal.position(),
+            edge.horizontal.position() + 1
+        );
+        for remaining in (0..39).rev() {
+            step(&mut to, &map, Direction::Left);
+            assert_eq!(to.horizontal_handoff.map_or(0, |h| h.remaining), remaining);
+            assert_eq!(to.actor.horizontal_speed, 90.0);
+        }
+        assert_eq!(to.actor.horizontal.position(), 100);
+        step(&mut to, &map, Direction::Left);
+        assert!(to.actor.horizontal_speed < 90.0);
+        map.name = "unrelated";
+        let mut ordinary = RoomRun::load(&map, "lvl_c-00", actor).unwrap();
+        ordinary.enable_ordinary_dash();
+        assert_eq!(
+            step(&mut ordinary, &map, Direction::Right).side_exit,
+            Some(super::super::SideExit::Right)
+        );
+        assert!(ordinary
+            .enter_side_room(&map, super::super::SideExit::Right)
+            .unwrap()
+            .horizontal_handoff
+            .is_none());
+    }
+
+    #[test]
     fn temple_descent_uses_local_airborne_boundary_and_one_landing_release() {
         let map = Map {
             name: "synthetic",

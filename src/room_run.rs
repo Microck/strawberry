@@ -546,6 +546,7 @@ pub struct RoomRun {
     temple_b16_curtain: Option<room_temple_gate::TempleMirrorCurtain>,
     temple_void: Option<room_temple_gate::TempleVoid>,
     temple_void_wake_age: Option<u8>,
+    temple_c01_departure: bool,
     temple_descent: Option<room_temple_gate::TempleDescent>,
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
     temple_ceiling_pressed: [bool; 4],
@@ -959,6 +960,7 @@ impl RoomRun {
             temple_b16_curtain,
             temple_void: None,
             temple_void_wake_age: None,
+            temple_c01_departure: false,
             temple_descent: None,
             temple_ceiling,
             temple_ceiling_pressed: [false; 4],
@@ -3822,6 +3824,23 @@ impl RoomRun {
                 return Ok(result);
             }
         }
+        if self.temple_c01_departure {
+            self.previous_jump_held = input.jump_held;
+            self.ended = true;
+            return Ok((
+                RoomTick {
+                    motion: LocomotionTick {
+                        before_move_grounded: true,
+                        jumped: false,
+                        blocked_x: false,
+                        blocked_y: false,
+                    },
+                    left_bounds: false,
+                    side_exit: Some(SideExit::Right),
+                },
+                LifecycleEvent::Active,
+            ));
+        }
         let event = match self.recovery {
             Recovery::Active if self.boost_auto_pause => {
                 self.boost_auto_pause = false;
@@ -4017,6 +4036,23 @@ impl RoomRun {
                 let before_clouds = self.actor;
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
+                if map.name == "5-MirrorTemple"
+                    && self.name == "lvl_c-00"
+                    && self.ordinary_dash.is_some()
+                    && row.side_exit == Some(SideExit::Right)
+                    && self
+                        .side_neighbor(SideExit::Right)
+                        .is_some_and(|(name, _)| name == "lvl_c-01")
+                {
+                    // The edge-crossing update still belongs to the source room.
+                    // Preserve that ordinary pose and begin the room change next.
+                    self.temple_c01_departure = true;
+                    self.ended = false;
+                    row.side_exit = None;
+                    row.left_bounds = false;
+                    return Ok((row, LifecycleEvent::Active));
+                }
+
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
                     self.advance_temple_behind_gate();
                     self.advance_b16_floor_weight()
@@ -6072,7 +6108,11 @@ impl RoomRun {
         next.grip.crouched = self.grip.crouched;
         next.story_completed = self.story_completed;
         next.timed_side_handoffs = self.timed_side_handoffs;
-        if self.timed_side_handoffs
+        let temple_c01_entry = self.temple_c01_departure
+            && map.name == "5-MirrorTemple"
+            && side == SideExit::Right
+            && name == "lvl_c-01";
+        if (self.timed_side_handoffs || temple_c01_entry)
             && self.ordinary_dash.is_some()
             && self.actor.vertical.axis.position() == y
         {
@@ -6091,6 +6131,16 @@ impl RoomRun {
             next.automatic_jump = self.automatic_jump;
             if map.name == "5-MirrorTemple" && side == SideExit::Right {
                 self.carry_temple_east_flight(&mut next);
+            }
+            if temple_c01_entry {
+                // The destination is first visible after one locked step;
+                // that first update must not consume ordinary input.
+                next.step_horizontal_handoff(
+                    next.horizontal_handoff
+                        .ok_or(TerrainError("missing Temple entry lock"))?,
+                    self.previous_jump_held,
+                )
+                .ok_or(TerrainError("invalid Temple entry step"))?;
             }
         } else {
             next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
