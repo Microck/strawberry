@@ -37,6 +37,7 @@ CHECKED = {
     "spikes": ("ordinary-dash", "touches"),
     "spring": ("ordinary-dash", "catches"),
     "room_swap": ("room-replay", "advance_swap_blocks"),
+    "room_temple_gate": ("room-replay", "advance_temple_descent"),
     "swap_block": ("room-replay", "dash step"),
     "switch_gate": ("ordinary-dash", "step solid"),
     "zip_mover": ("ordinary-dash", "step travel boost"),
