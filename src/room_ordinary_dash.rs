@@ -468,6 +468,8 @@ impl RoomRun {
                     crouched,
                 )
                 && dash.keep_roof_contact(phase);
+            let temple_switch_roof =
+                !crouched && self.c01b_switch_dash(&mut actor, &dash, &mut phase)?;
             if let DashTick::Contact {
                 horizontal,
                 vertical,
@@ -530,6 +532,7 @@ impl RoomRun {
                 }
             }
             let continuing_tile = roof
+                || temple_switch_roof
                 || tile_contact.get()
                     && matches!(
                         phase,

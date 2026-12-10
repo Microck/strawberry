@@ -5,6 +5,7 @@ use super::{
     REFERENCE_DT,
 };
 use crate::{
+    dash::{DashTick, OrdinaryDash},
     locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
     map::{Map, Node, Value},
     movement::PixelAxis,
@@ -1361,12 +1362,10 @@ impl RoomRun {
         self.temple_floor_pressed = previous.temple_floor_pressed;
         self.temple_ceiling_pressed = previous.temple_ceiling_pressed;
         if let Some(gates) = &mut self.temple_ceiling {
-            for (pair, pressed) in gates
-                .pairs
-                .iter_mut()
-                .zip(&self.temple_ceiling_pressed[gates.first_slot..])
-            {
-                pair.opened_after = pressed.then_some(0);
+            for (i, pair) in gates.pairs.iter_mut().enumerate() {
+                if let Some(pressed) = self.temple_ceiling_pressed.get(gates.first_slot + i) {
+                    pair.opened_after = pressed.then_some(0);
+                }
             }
             self.collision.temple_passage_solids = gates.solids();
         }
@@ -1452,7 +1451,10 @@ pub(super) struct CeilingPassages {
 impl CeilingPassages {
     pub(super) fn load(room: &Node<'_>, name: &str) -> Result<Option<Self>, TerrainError> {
         const BAD: TerrainError = TerrainError("invalid Temple ceiling switch or gate");
+        // The lower post-dialogue switch never enters the inherited four-bit ledger.
+        let local = name == "lvl_c-01b";
         let (expected, first_slot) = match name {
+            "lvl_c-01b" => (1, 4),
             "lvl_a-05" => (2, 0),
             "lvl_b-11" => (1, 2),
             "lvl_b-13" => (1, 3),
@@ -1488,7 +1490,24 @@ impl CeilingPassages {
             || gates.len() != expected
             || switches
                 .iter()
-                .any(|switch| !flag(switch, "ceiling") || !flag(switch, "persistent"))
+                .any(|switch| !flag(switch, "ceiling") || flag(switch, "persistent") == local)
+            || local
+                && (!matches!(
+                    (
+                        coord(switches[0], "id"),
+                        coord(switches[0], "x"),
+                        coord(switches[0], "y")
+                    ),
+                    (Some(58), Some(112), Some(16))
+                ) || !matches!(
+                    (
+                        coord(gates[0], "id"),
+                        coord(gates[0], "x"),
+                        coord(gates[0], "y"),
+                        coord(gates[0], "height")
+                    ),
+                    (Some(47), Some(208), Some(32), Some(40))
+                ))
         {
             return Err(BAD);
         }
@@ -1556,6 +1575,73 @@ impl CeilingPassages {
 }
 
 impl RoomRun {
+    // The local switch slides out of this diagonal dash. Subsequent
+    // foreground contact preserves x flight but stops the upward component.
+    pub(super) fn c01b_switch_dash(
+        &mut self,
+        actor: &mut NormalLocomotion,
+        dash: &OrdinaryDash,
+        phase: &mut DashTick,
+    ) -> Option<bool> {
+        if self.name != "lvl_c-01b"
+            || dash.resolved_aim() != [-std::f32::consts::FRAC_1_SQRT_2; 2]
+            || !matches!(*phase, DashTick::Contact { vertical: true, .. })
+        {
+            return Some(false);
+        }
+        let Some(gates) = &mut self.temple_ceiling else {
+            return Some(false);
+        };
+        let pair = gates.pairs.first_mut()?;
+        let x = actor.horizontal.position().checked_sub(self.bounds.left)?;
+        let y = actor
+            .vertical
+            .axis
+            .position()
+            .checked_sub(self.bounds.top)?;
+        let top = y.checked_sub(11)?;
+        let overlap = i64::from(x) + 4 > i64::from(pair.switch.left)
+            && i64::from(x) - 4 < i64::from(pair.switch.right);
+        if pair.opened_after.is_none()
+            && dash.has_remaining_ticks()
+            && top == pair.switch.bottom
+            && overlap
+            && matches!(
+                *phase,
+                DashTick::Contact {
+                    horizontal: false,
+                    ..
+                }
+            )
+        {
+            pair.opened_after = Some(OPEN_TICKS);
+            self.collision.temple_passage_solids = gates.solids();
+            let x = x.checked_sub(1)?;
+            let y = y.checked_sub(1)?;
+            if self.collision.blocks_standing(CollisionProbe::Up, x, y) {
+                return Some(false);
+            }
+            actor.horizontal = PixelAxis::from_snapshot(
+                x.checked_add(self.bounds.left)?,
+                actor.horizontal.remainder(),
+            )?;
+            actor.vertical.axis = PixelAxis::new(y.checked_add(self.bounds.top)?);
+            actor.vertical.speed = dash.resolved_aim()[1] * 240.0;
+            *phase = DashTick::Burst;
+            Some(false)
+        } else {
+            Some(
+                pair.opened_after.is_some_and(|ticks| ticks > 0)
+                    && top == pair.switch.top
+                    && i64::from(x) + 4 >= i64::from(pair.switch.left)
+                    && i64::from(x) - 4 < i64::from(pair.switch.right)
+                    && self
+                        .collision
+                        .tile_blocks_posture(x, y.checked_sub(1)?, false),
+            )
+        }
+    }
+
     pub(super) fn press_temple_ceiling_switch(&mut self, actor: NormalLocomotion, crouched: bool) {
         let Some(gates) = &mut self.temple_ceiling else {
             return;
@@ -1978,6 +2064,107 @@ mod tests {
         outside.speed = [0.0; 2];
         step(&mut outside, Direction::Neutral, ClimbMotion::Hold, false);
         assert!(matches!(outside.handoff, SeekerHandoff::Steering));
+    }
+
+    #[test]
+    fn c01b_ceiling_is_a_nonpersistent_local_pair() {
+        let entity = |name, attributes| Node {
+            name,
+            attributes,
+            children: vec![],
+        };
+        let room = |persistent| Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text("lvl_c-01b".into())),
+                ("x", Value::Int(-128)),
+                ("y", Value::Int(2432)),
+                ("width", Value::Int(320)),
+                ("height", Value::Int(184)),
+            ],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: vec![
+                    entity(
+                        "dashSwitchV",
+                        vec![
+                            ("id", Value::Int(58)),
+                            ("x", Value::Int(112)),
+                            ("y", Value::Int(16)),
+                            ("ceiling", Value::Bool(true)),
+                            ("persistent", Value::Bool(persistent)),
+                        ],
+                    ),
+                    entity(
+                        "templeGate",
+                        vec![
+                            ("id", Value::Int(47)),
+                            ("x", Value::Int(208)),
+                            ("y", Value::Int(32)),
+                            ("height", Value::Int(40)),
+                            ("type", Value::Text("NearestSwitch".into())),
+                        ],
+                    ),
+                    entity(
+                        "templeGate",
+                        vec![
+                            ("id", Value::Int(32)),
+                            ("x", Value::Int(8)),
+                            ("y", Value::Int(16)),
+                            ("height", Value::Int(32)),
+                            ("type", Value::Text("CloseBehindPlayer".into())),
+                        ],
+                    ),
+                ],
+            }],
+        };
+        let valid = room(false);
+        let group = &valid.children[0].children;
+        assert_eq!(group.len(), 3);
+        let mut gates = CeilingPassages::load(&valid, "lvl_c-01b").unwrap().unwrap();
+        assert_eq!(gates.first_slot, 4);
+        assert_eq!(gates.pairs.len(), 1);
+        assert_eq!(gates.solids()[0].unwrap().left, 112);
+        assert_eq!(gates.solids()[1].unwrap().left, 208);
+        gates.pairs[0].opened_after = Some(OPEN_TICKS);
+        assert!(gates.solids()[0].is_none());
+        assert!(gates.solids()[1].is_some());
+        gates.pairs[0].opened_after = Some(0);
+        assert!(gates.solids().iter().all(Option::is_none));
+        assert!(CeilingPassages::load(&room(true), "lvl_c-01b").is_err());
+
+        let map = Map {
+            name: "5-MirrorTemple",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![valid],
+                }],
+            },
+        };
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(-20),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(2496), 0.0),
+        };
+        let mut previous = RoomRun::load(&map, "lvl_c-01b", actor).unwrap();
+        previous.temple_ceiling_pressed = [true, true, true, true];
+        previous.temple_switch_pressed = true;
+        previous.temple_ceiling = Some(gates);
+        previous.advance_temple_gate();
+        assert_eq!(previous.temple_passage_markers().count(), 0);
+
+        let mut reentered = RoomRun::load(&map, "lvl_c-01b", actor).unwrap();
+        reentered.inherit_temple_gate(&previous);
+        assert!(reentered.temple_switch_pressed);
+        assert_eq!(reentered.temple_ceiling_pressed, [true; 4]);
+        assert!(reentered
+            .temple_passage_markers()
+            .eq([[-16, 2448, 0, 2456], [80, 2464, 88, 2504]]));
     }
 
     #[test]
