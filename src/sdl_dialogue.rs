@@ -1007,7 +1007,8 @@ const CABIN_PAGE16: usize = 16;
 const CABIN_PAGE23: usize = 23;
 const CABIN_PAGE24: usize = 24;
 const CABIN_PAGE25: usize = 25;
-const CABIN_LAST_PAGE: usize = CABIN_PAGE25;
+const CABIN_PAGE26: usize = 26;
+const CABIN_LAST_PAGE: usize = CABIN_PAGE26;
 // Exact (page after which the marker occurs, authored ID) pairs. The repeated
 // ID is valid only at its measured position; this preview does not dispatch it.
 const CABIN_MARKERS: [(usize, u16); 5] = [(2, 0), (8, 1), (15, 2), (22, 3), (24, 3)];
@@ -1105,6 +1106,7 @@ fn cabin_reveal_gate(page: usize, age: u16, confirm: bool) -> CabinRevealGate {
         (CABIN_PAGE23, 147..) => CabinRevealGate::Ready,
         (CABIN_PAGE24, 76..) => CabinRevealGate::Ready,
         (CABIN_PAGE25, 165..) => CabinRevealGate::Ready,
+        (CABIN_PAGE26, 50..) => CabinRevealGate::Ready,
         // The first update after the reported natural wait still ignored confirm.
         (11, 137..) => CabinRevealGate::Arming,
         _ => CabinRevealGate::Revealing,
@@ -1647,6 +1649,18 @@ mod tests {
                 CabinRevealGate::Ready
             );
         }
+    }
+
+    #[test]
+    fn epilogue_page26_reaches_the_observed_natural_wait() {
+        assert_eq!(
+            cabin_reveal_gate(CABIN_PAGE26, 49, false),
+            CabinRevealGate::Revealing
+        );
+        assert_eq!(
+            cabin_reveal_gate(CABIN_PAGE26, 50, false),
+            CabinRevealGate::Ready
+        );
     }
 
     #[test]
