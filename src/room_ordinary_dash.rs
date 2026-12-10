@@ -13,10 +13,37 @@ use super::{DashButtons, GripInput, RoomInput, RoomRun, RoomTick, REFERENCE_DT};
 
 impl RoomRun {
     pub(super) fn old_site_awake_pair(&self, destination: Option<&str>) -> bool {
-        matches!(
-            (self.name.as_str(), destination),
-            ("lvl_end_0", Some("lvl_end_1")) | ("lvl_end_1", Some("lvl_end_2"))
-        )
+        match (self.name.as_str(), destination) {
+            ("lvl_end_0", Some("lvl_end_1")) | ("lvl_end_1", Some("lvl_end_2")) => true,
+            // The measured lower exit retains its supported source pose for
+            // the crossing update, before the destination is first visible.
+            ("lvl_end_2", Some("lvl_end_3"))
+                if !self.grip.crouched
+                    && self.actor.vertical.axis.position() == 1888
+                    && self.actor.vertical.speed == 0.0
+                    && self.ordinary_dash.is_some_and(|dash| {
+                        dash.active.is_none()
+                            && dash.dream_flight.is_none()
+                            && dash.dream_hitstop == 0
+                    }) =>
+            {
+                let x = self
+                    .actor
+                    .horizontal
+                    .position()
+                    .checked_sub(self.bounds.left);
+                let y = self
+                    .actor
+                    .vertical
+                    .axis
+                    .position()
+                    .checked_sub(self.bounds.top)
+                    .and_then(|y| y.checked_add(1));
+                matches!((x, y), (Some(x), Some(y)) if
+                    self.collision.blocks_posture(CollisionProbe::Ground, x, y, false))
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn temple_awake_pair(&self, destination: Option<&str>) -> bool {
@@ -744,6 +771,104 @@ mod old_site_awake_handoff_tests {
                     .remaining,
                 40
             );
+        }
+    }
+
+    fn lower_seam_map(top: i32, support: bool) -> Map<'static> {
+        let mut map = seam_map("lvl_end_2", "lvl_end_3");
+        let rooms = &mut map.root.children[0].children;
+        for room in rooms.iter_mut() {
+            room.attributes
+                .iter_mut()
+                .find(|(k, _)| *k == "y")
+                .unwrap()
+                .1 = Value::Int(top);
+        }
+        if !support {
+            rooms[0].children.clear();
+        }
+        map
+    }
+
+    fn lower_seam_actor(y: i32) -> NormalLocomotion {
+        NormalLocomotion {
+            horizontal: PixelAxis::new(91),
+            horizontal_speed: 90.0,
+            vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+        }
+    }
+
+    #[test]
+    fn old_site_supported_lower_seam_keeps_source_then_transfers_without_y_trim() {
+        let map = lower_seam_map(1864, true);
+        let mut source = RoomRun::load(&map, "lvl_end_2", lower_seam_actor(1888)).unwrap();
+        source.enable_ordinary_dash();
+        source.enable_timed_side_handoffs();
+        source.enable_old_site_story(&map).unwrap();
+        let step = |run: &mut RoomRun, direction, jump_held| {
+            run.step_with_dash_buttons_lifecycle(
+                &map,
+                RoomInput {
+                    direction,
+                    jump_held,
+                },
+                GripInput::default(),
+                Default::default(),
+            )
+            .unwrap()
+            .0
+        };
+
+        assert_eq!(step(&mut source, Direction::Right, false).side_exit, None);
+        assert!(source.old_site_awake_departure && !source.ended);
+        assert_eq!(source.name, "lvl_end_2");
+        assert!(source.enter_side_room(&map, SideExit::Right).is_err());
+        // A synthetic remainder makes unintended reuse of the earlier
+        // airborne handoff's Y normalization observable.
+        source.actor.vertical.axis = PixelAxis::from_snapshot(1888, 0.125).unwrap();
+        let edge = source.actor;
+        assert_eq!(
+            step(&mut source, Direction::Left, true).side_exit,
+            Some(SideExit::Right)
+        );
+        assert_eq!(source.actor, edge);
+        let target = source.enter_side_room(&map, SideExit::Right).unwrap();
+        assert_eq!(target.name, "lvl_end_3");
+        assert_eq!(target.horizontal_handoff.unwrap().remaining, 39);
+        assert_eq!(target.actor.vertical.axis, edge.vertical.axis);
+        assert_eq!(target.actor.vertical.speed, 0.0);
+    }
+
+    #[test]
+    fn old_site_lower_special_case_rejects_other_height_or_lack_of_support() {
+        for (top, feet, support, timed, story) in [
+            (1856, 1880, true, true, true),
+            (1864, 1888, false, true, true),
+            (1864, 1888, true, false, true),
+            (1864, 1888, true, true, false),
+        ] {
+            let map = lower_seam_map(top, support);
+            let mut source = RoomRun::load(&map, "lvl_end_2", lower_seam_actor(feet)).unwrap();
+            source.enable_ordinary_dash();
+            if timed {
+                source.enable_timed_side_handoffs();
+            }
+            if story {
+                source.enable_old_site_story(&map).unwrap();
+            }
+            let (row, _) = source
+                .step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction: Direction::Right,
+                        jump_held: false,
+                    },
+                    GripInput::default(),
+                    Default::default(),
+                )
+                .unwrap();
+            assert!(!source.old_site_awake_departure);
+            assert_eq!(row.side_exit, Some(SideExit::Right));
         }
     }
 
