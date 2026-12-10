@@ -338,6 +338,13 @@ next ordinary jump after the paced release matches the original.
 Actor animation, camera, exact visual reveal, later encounters and chapter
 completion are not part of this comparison.
 
+The [third Badeline stop](https://github.com/Microck/strawberry/issues/584)
+uses the actor's second authored destination and cannot start until the
+second conversation returns control. Both Rust starts match the third
+automatic lock and braking into a stationary hold. A delayed walk shifts
+the same cue; the no-approach guard remains under ordinary control.
+The third textbox, later movement and Mirror Temple clear are separate.
+
 ### Epilogue first inside arrival
 
 The [cabin comparison](https://github.com/Microck/strawberry/pull/565)

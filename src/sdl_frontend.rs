@@ -1873,6 +1873,7 @@ pub fn play(
                 let theo_before = room.mirror_theo_locked();
                 let temple_badeline_before = room.temple_badeline_intro_locked();
                 let temple_badeline_second_before = room.temple_badeline_second_locked();
+                let temple_badeline_third_before = room.temple_badeline_third_locked();
                 let temple_talk = dash_edge
                     && dialogue_kind == DialogueKind::MirrorEntrance
                     && room.begin_mirror_phone();
@@ -2110,6 +2111,15 @@ pub fn play(
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
                             c"Strawberry debug | Mirror Temple second Badeline controls restored"
+                                .as_ptr(),
+                        )
+                    };
+                }
+                if !temple_badeline_third_before && room.temple_badeline_third_locked() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Mirror Temple third Badeline controls locked"
                                 .as_ptr(),
                         )
                     };

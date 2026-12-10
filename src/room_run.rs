@@ -3961,7 +3961,7 @@ impl RoomRun {
                         .ok_or(TerrainError("invalid Temple curtain walk"))?;
                     return Ok((row, LifecycleEvent::Active));
                 }
-                if self.temple_badeline_intro_locked() || self.temple_badeline_second_locked() {
+                if self.temple_badeline_controls_locked() {
                     let row = self
                         .step_temple_badeline_intro(input)
                         .ok_or(TerrainError("invalid Temple Badeline intro motion"))?;
