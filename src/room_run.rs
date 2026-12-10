@@ -731,6 +731,7 @@ impl RoomRun {
             return Err(TerrainError("checkpoint is outside room"));
         }
         let mut collision = RoomCollision::from_room(room)?;
+        collision.register_reflection_crush(map.name, name, room)?;
         let temple_b19_rims = if (map.name, name) == ("5-MirrorTemple", "lvl_b-19") {
             [
                 ("spikesUp", 360, 45, 356, 0.25),
@@ -762,7 +763,7 @@ impl RoomRun {
         } else {
             [None; 5]
         };
-        // The observed hanger ends at row 16, unlike neighboring walls.
+        // The hanger ends at row 16.
         let temple_b19_hanger = (map.name == "5-MirrorTemple"
             && name == "lvl_b-19"
             && [108, 109].into_iter().all(|tile| {
@@ -5920,7 +5921,8 @@ impl RoomRun {
                         });
                     let hit_retention_wall = Cell::new(false);
                     let hit_b09_gate_rim = Cell::new(false);
-                    let (step, speed) = actor.step_with_posture_sampled(
+                    let (step, speed) = self.step_normal_room_motion(
+                        &mut actor,
                         direction,
                         jump,
                         NormalPosture {
@@ -5994,6 +5996,7 @@ impl RoomRun {
         if grounded || tick.jumped || grip.current.is_some() {
             self.automatic_jump = false;
         }
+        self.automatic_jump |= self.collision.take_reflection_rebound();
         self.story_active = false;
         self.grip = grip;
         let motion = tick;
