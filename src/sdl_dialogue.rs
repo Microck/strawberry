@@ -1023,6 +1023,7 @@ fn cabin_marker_matches(expected: u16, pages: usize, id: u16, silent: bool) -> b
 
 // Ages count updates after the accepted P22 confirm, not replay frames.
 const CABIN_PANEL_CLOSE: u16 = 24;
+const CABIN_DISMISS_REMOVE: u16 = CABIN_PANEL_CLOSE + 2;
 const CABIN_PANEL_TURN: u16 = 33;
 const CABIN_PAGE23_OPEN: u16 = 41;
 const CABIN_PAGE24_OPEN: u16 = 25;
@@ -1038,9 +1039,13 @@ fn cabin_panel_open_age(page: usize) -> Option<u16> {
     }
 }
 
+fn cabin_panel_close_ease(age: u16) -> f32 {
+    (1.0 - f32::from(age) * CABIN_PANEL_EASE_STEP).max(0.0)
+}
+
 fn cabin_panel_ease(age: u16, open_age: u16) -> f32 {
     if age <= CABIN_PANEL_CLOSE {
-        (1.0 - f32::from(age) * CABIN_PANEL_EASE_STEP).max(0.0)
+        cabin_panel_close_ease(age)
     } else if age <= open_age {
         0.0
     } else {
@@ -1129,6 +1134,8 @@ enum Phase<'a> {
     CabinCue(u16),
     CabinRepositioned,
     CabinWaitArming,
+    CabinDismiss(u16),
+    CabinGap,
 
     Ready {
         gate: f32,
@@ -1333,6 +1340,24 @@ impl<'a> DialogueScene<'a> {
             },
             Phase::Ready { .. }
                 if confirm
+                    && self.kind == DialogueKind::EpilogueCabin
+                    && self.index == CABIN_PAGE26 =>
+            {
+                // Leave the full panel on the accepted input update.
+                Phase::CabinDismiss(0)
+            }
+            Phase::CabinDismiss(age) => {
+                let age = age + 1;
+                self.ease = cabin_panel_close_ease(age);
+                if age == CABIN_DISMISS_REMOVE {
+                    self.visible = None;
+                    Phase::CabinGap
+                } else {
+                    Phase::CabinDismiss(age)
+                }
+            }
+            Phase::Ready { .. }
+                if confirm
                     && !(self.kind == DialogueKind::EpilogueCabin
                         && self.index == CABIN_LAST_PAGE) =>
             {
@@ -1391,6 +1416,8 @@ impl<'a> DialogueScene<'a> {
             Phase::CabinReveal { .. }
             | Phase::ConfirmBlocked
             | Phase::CabinWaitArming
+            | Phase::CabinDismiss(_)
+            | Phase::CabinGap
             | Phase::Ready { .. }
                 if self.kind == DialogueKind::EpilogueCabin
                     && (CABIN_OSHIRO_PAGE..=CABIN_LAST_PAGE).contains(&self.index) =>
@@ -1649,6 +1676,15 @@ mod tests {
                 CabinRevealGate::Ready
             );
         }
+    }
+
+    #[test]
+    fn epilogue_cabin_dismissal_times_panel_cutoff_before_removal() {
+        assert_eq!(cabin_panel_close_ease(0), 1.0);
+        assert!(cube_in_out(cabin_panel_close_ease(18)) >= 0.05);
+        assert!(cube_in_out(cabin_panel_close_ease(19)) < 0.05);
+        assert_eq!(cabin_panel_close_ease(CABIN_PANEL_CLOSE), 0.0);
+        assert_eq!(CABIN_DISMISS_REMOVE, 26);
     }
 
     #[test]
