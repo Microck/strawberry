@@ -2,11 +2,18 @@
 //!
 //! Tick 1 is the first comparable update of the local chapter-start replays
 //! (TAS export frame 2). The caller advances it once per simulation update.
-//! This controller does not compute scripted movement, visual jitter, camera
-//! effects, terrain, or room transitions. The handoff is an event for the
-//! caller, not an ordinary bounds exit.
+//! The phase clock is presentation-independent. The geometry-only adapter
+//! uses a separate scripted flight and real collision to mount the checkpoint;
+//! it does not recreate visual jitter, camera effects, sprites or audio.
 
-use crate::{map::Map, room_run::RoomRun, terrain::TerrainError};
+use crate::{
+    locomotion::{CollisionProbe, NormalLocomotion},
+    map::Map,
+    movement::PixelAxis,
+    room_run::{RoomRun, REFERENCE_DT},
+    terrain::TerrainError,
+    vertical::NormalVertical,
+};
 
 pub const SUMMIT_INTRO_ROOM: &str = "lvl_a-00-intro";
 pub const SUMMIT_CHECKPOINT_ROOM: &str = "lvl_a-00";
@@ -107,6 +114,239 @@ impl SummitIntro {
             // input is separate from changing the end-of-update phase.
             accepts_input: false,
         }
+    }
+}
+
+/// Geometry-only chapter start. Scripted phases never run ordinary locomotion;
+/// after the end-of-update unlock, SDL resumes its normal input path.
+pub struct SummitIntroPreview {
+    rooms: SummitIntroRooms,
+    clock: SummitIntro,
+    flight: Option<SummitFlight>,
+}
+
+impl SummitIntroPreview {
+    pub fn new(rooms: SummitIntroRooms) -> Self {
+        Self {
+            rooms,
+            clock: SummitIntro::new(),
+            flight: None,
+        }
+    }
+
+    pub fn advance(
+        &mut self,
+        map: &Map<'_>,
+        room: &mut RoomRun,
+    ) -> Result<SummitIntroStep, TerrainError> {
+        const INVALID: TerrainError = TerrainError("unsupported Summit intro geometry or phase");
+        let step = self.clock.advance();
+        use SummitIntroEvent as Event;
+        use SummitIntroPhase as Phase;
+        if step.accepts_input {
+            return Ok(step);
+        }
+        let checkpoint = self.rooms.checkpoint_spawn;
+        match step.phase {
+            Phase::LockedIntro => {
+                if room.name != SUMMIT_INTRO_ROOM {
+                    return Err(INVALID);
+                }
+                // The deterministic center of the measured envelope, without
+                // original shake RNG, visual movement, or camera effects.
+                let age = self.clock.age - 1;
+                let rise = if age < 155 {
+                    0.0
+                } else if age < 215 {
+                    let t = f64::from(age - 155) / 60.0;
+                    let ease = if t < 0.5 {
+                        4.0 * t.powi(3)
+                    } else {
+                        1.0 - 4.0 * (1.0 - t).powi(3)
+                    };
+                    60.0 * ease
+                } else {
+                    let t = f64::from(age - 215) / 60.0;
+                    let turn = 60.0 * (1.0 - 4.0 * (1.0_f64 / 60.0).powi(3));
+                    turn - 160.0 * (1.0 - (std::f64::consts::PI * t).cos())
+                };
+                let y = f64::from(self.rooms.intro_spawn[1]) + rise;
+                let whole = y.round();
+                if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&whole) {
+                    return Err(INVALID);
+                }
+                let y =
+                    PixelAxis::from_snapshot(whole as i32, (y - whole) as f32).ok_or(INVALID)?;
+                room.actor.vertical = NormalVertical::new(y, 0.0);
+            }
+            Phase::Launch => {
+                let flight = SummitFlight::launch(checkpoint).ok_or(INVALID)?;
+                room.actor = flight.actor();
+                self.flight = Some(flight);
+            }
+            Phase::DestinationJump | Phase::LandedDelay
+                if step.event == Some(Event::Land) || step.phase == Phase::DestinationJump =>
+            {
+                let flight = self.flight.as_mut().ok_or(INVALID)?;
+                let stage = flight.advance(room).ok_or(INVALID)?;
+                if step.event == Some(Event::Handoff) {
+                    if room.name != SUMMIT_INTRO_ROOM || flight.age != 1 {
+                        return Err(INVALID);
+                    }
+                    let mut destination =
+                        RoomRun::load(map, SUMMIT_CHECKPOINT_ROOM, flight.actor())?;
+                    destination.enable_buffered_jump();
+                    destination.enable_ordinary_dash();
+                    destination.enable_spike_respawn(map)?;
+                    destination.enable_floor_springs(map)?;
+                    destination.enable_zip_movers(map)?;
+                    destination.enable_crumble_blocks(map)?;
+                    destination.enable_falling_blocks(map)?;
+                    destination.enable_dash_blocks(map)?;
+                    destination.enable_dash_refills(map)?;
+                    *room = destination;
+                } else if room.name != SUMMIT_CHECKPOINT_ROOM {
+                    return Err(INVALID);
+                }
+                room.actor = flight.actor();
+                if (stage == Stage::Landed) != (step.event == Some(Event::Land))
+                    || (stage == Stage::Landed
+                        && (flight.x != checkpoint[0]
+                            || flight.flight.y != PixelAxis::new(checkpoint[1])))
+                {
+                    return Err(INVALID);
+                }
+            }
+            Phase::LandedDelay | Phase::Normal => {}
+            Phase::DestinationJump => return Err(INVALID),
+        }
+        Ok(step)
+    }
+}
+
+const GRAVITY: f32 = 800.0;
+
+#[derive(Clone, Copy, Debug)]
+struct Flight {
+    y: PixelAxis,
+    vy: f32,
+}
+
+impl Flight {
+    fn seeded(floor: i32, offset: i32, vy: f32) -> Option<Self> {
+        Some(Self {
+            y: PixelAxis::new(floor.checked_add(offset)?),
+            vy,
+        })
+    }
+
+    fn advance(&mut self, chamber: &RoomRun) -> Option<bool> {
+        self.vy += GRAVITY * REFERENCE_DT;
+        let probe = if self.vy < 0.0 {
+            CollisionProbe::Up
+        } else {
+            CollisionProbe::Down
+        };
+        let local_x = chamber
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(chamber.bounds.left)?;
+        let top = chamber.bounds.top;
+        let attempt = self.y.advance_until_blocked(self.vy * REFERENCE_DT, |y| {
+            y.checked_sub(top)
+                .is_none_or(|local_y| chamber.collision.blocks_standing(probe, local_x, local_y))
+        })?;
+        if attempt.blocked {
+            self.vy = 0.0;
+        }
+        Some(attempt.blocked)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Stage {
+    Launch,
+    Destination,
+    Ballistic,
+    ApexHold,
+    Landed,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SummitFlight {
+    checkpoint: [i32; 2],
+    x: i32,
+    age: u16,
+    stage: Stage,
+    flight: Flight,
+    held: Option<u16>,
+}
+
+impl SummitFlight {
+    // Measured canonical branch only, relative to the authored destination.
+    // Nearby observed source jitter was snapped away before this event.
+    fn launch(checkpoint: [i32; 2]) -> Option<Self> {
+        Some(Self {
+            checkpoint,
+            x: checkpoint[0].checked_sub(1)?,
+            age: 0,
+            stage: Stage::Launch,
+            flight: Flight::seeded(checkpoint[1], 12, -105.0)?,
+            held: None,
+        })
+    }
+
+    fn actor(self) -> NormalLocomotion {
+        NormalLocomotion {
+            horizontal: PixelAxis::new(self.x),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(self.flight.y, self.flight.vy),
+        }
+    }
+
+    fn advance(&mut self, chamber: &RoomRun) -> Option<Stage> {
+        if self.stage == Stage::Landed {
+            return Some(Stage::Landed);
+        }
+        self.age = self.age.checked_add(1)?;
+        match self.age {
+            1..=5 => {
+                self.stage = Stage::Destination;
+                self.flight = Flight::seeded(self.checkpoint[1], 12 - i32::from(self.age), -105.0)?;
+            }
+            6..=12 => {
+                self.x = self.checkpoint[0];
+                // Calibrated shove displacements, distinct from reported speed.
+                // The callback's own substeps are not observed by this model.
+                let extra = if self.age <= 7 { 2.666_668 } else { 2.0 };
+                self.flight
+                    .y
+                    .advance_until_blocked(self.flight.vy * REFERENCE_DT - extra, |_| false)?;
+            }
+            _ => {
+                if self.age == 13 {
+                    self.flight.vy = -100.0;
+                }
+                if let Some(left) = self.held.filter(|left| *left > 0) {
+                    self.stage = Stage::ApexHold;
+                    self.flight.vy = 0.0;
+                    self.held = Some(left - 1);
+                } else {
+                    self.stage = Stage::Ballistic;
+                    let descending = self.flight.vy >= 0.0;
+                    let blocked = self.flight.advance(chamber)?;
+                    if blocked && descending {
+                        self.stage = Stage::Landed;
+                    } else if blocked {
+                        return None; // No ceiling-contact branch established.
+                    } else if self.held.is_none() && self.flight.vy > 0.0 {
+                        self.held = Some(20);
+                    }
+                }
+            }
+        }
+        Some(self.stage)
     }
 }
 
@@ -268,5 +508,66 @@ mod tests {
             }
         }
         assert_eq!(accepted, (326..=343).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn geometry_preview_requires_a_real_floor_at_the_indexed_spawn() {
+        use super::{RoomRun, SummitIntroPreview};
+        use crate::{locomotion::NormalLocomotion, movement::PixelAxis, vertical::NormalVertical};
+
+        for floor in [true, false] {
+            let from = room(SUMMIT_INTRO_ROOM, -16, 8, &[20]);
+            let mut to = room(SUMMIT_CHECKPOINT_ROOM, 112, 0, &[36, 12]);
+            let mut tiles = ["00000000"; 8];
+            if floor {
+                tiles[5] = "11111111";
+            }
+            to.children.push(Node {
+                name: "solids",
+                attributes: vec![("innerText", Value::Text(tiles.join("\n").into()))],
+                children: vec![],
+            });
+            let m = map(vec![from, to]);
+            let resolved = SummitIntroRooms::resolve(&m).unwrap();
+            let [x, y] = resolved.intro_spawn;
+            let mut room = RoomRun::load(
+                &m,
+                SUMMIT_INTRO_ROOM,
+                NormalLocomotion {
+                    horizontal: PixelAxis::new(x),
+                    horizontal_speed: 0.0,
+                    vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+                },
+            )
+            .unwrap();
+            let mut preview = SummitIntroPreview::new(resolved);
+            for age in 1..=300 {
+                let step = preview.advance(&m, &mut room).unwrap();
+                assert!(!step.accepts_input);
+                assert_eq!(
+                    room.name,
+                    if age <= 246 {
+                        SUMMIT_INTRO_ROOM
+                    } else {
+                        SUMMIT_CHECKPOINT_ROOM
+                    }
+                );
+            }
+            let landing = preview.advance(&m, &mut room);
+            if floor {
+                assert_eq!(landing.unwrap().event, Some(Event::Land));
+                assert_eq!(
+                    room.actor.vertical.axis,
+                    PixelAxis::new(resolved.checkpoint_spawn[1])
+                );
+                assert_eq!(room.actor.vertical.speed, 0.0);
+                for _ in 302..=324 {
+                    assert!(!preview.advance(&m, &mut room).unwrap().accepts_input);
+                }
+                assert!(preview.advance(&m, &mut room).unwrap().accepts_input);
+            } else {
+                assert!(landing.is_err());
+            }
+        }
     }
 }

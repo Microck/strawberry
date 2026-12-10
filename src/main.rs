@@ -340,6 +340,7 @@ struct PreviewOptions<'a> {
     follow: bool,
     ordinary_dash: bool,
     campaign: bool,
+    summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -431,6 +432,7 @@ fn play_room(
             follow,
             ordinary_dash,
             campaign: false,
+            summit_intro: None,
         },
     )
     .map(|_| ExitCode::SUCCESS)
@@ -447,6 +449,7 @@ enum PreviewChapter {
     MirrorTemple,
     Epilogue,
     SummitCheckpoint,
+    SummitIntro,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -469,6 +472,7 @@ impl PreviewChapter {
             Self::GoldenRidge => "play-ridge-preview",
             Self::MirrorTemple => "play-mirror-temple-preview",
             Self::SummitCheckpoint => "play-summit-checkpoint-preview",
+            Self::SummitIntro => "play-summit-intro-preview",
             Self::Epilogue => "play-epilogue-preview",
         }
     }
@@ -482,6 +486,10 @@ impl PreviewChapter {
             Self::GoldenRidge => ("Maps/4-GoldenRidge.bin", "lvl_a-00"),
             Self::MirrorTemple => ("Maps/5-MirrorTemple.bin", "lvl_a-00b"),
             Self::SummitCheckpoint => ("Maps/7-Summit.bin", "lvl_a-00"),
+            Self::SummitIntro => (
+                "Maps/7-Summit.bin",
+                strawberry_parity::room_summit_intro::SUMMIT_INTRO_ROOM,
+            ),
             Self::Epilogue => ("Maps/8-Epilogue.bin", "lvl_outside"),
         }
     }
@@ -533,7 +541,15 @@ fn play_chapter(
     if summit_checkpoint && map.name != "7-Summit" {
         return Err("expected the Summit A-side map".into());
     }
-    let [x, y] = match chapter {
+    let summit_intro = matches!(chapter, PreviewChapter::SummitIntro)
+        .then(|| strawberry_parity::room_summit_intro::SummitIntroRooms::resolve(&map))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let summit_geometry = summit_checkpoint || summit_intro.is_some();
+    let spawn = match chapter {
+        PreviewChapter::SummitIntro => summit_intro.map(|rooms| rooms.intro_spawn).ok_or(
+            strawberry_parity::terrain::TerrainError("missing Summit intro rooms"),
+        ),
         PreviewChapter::OldSite
         | PreviewChapter::CelestialResort
         | PreviewChapter::GoldenRidge
@@ -542,6 +558,7 @@ fn play_chapter(
         _ => RoomRun::single_spawn(&map, room),
     }
     .map_err(|e| e.to_string())?;
+    let [x, y] = spawn;
     let actor = NormalLocomotion {
         horizontal: PixelAxis::new(x),
         horizontal_speed: 0.0,
@@ -554,8 +571,8 @@ fn play_chapter(
         room,
         actor,
         None,
-        // The isolated checkpoint is a geometry-only debug preview.
-        (!summit_checkpoint).then_some(graphics.as_path()),
+        // The isolated Summit previews are geometry-only.
+        (!summit_geometry).then_some(graphics.as_path()),
         PreviewOptions {
             grab_mode,
             story: prologue.then_some(content),
@@ -568,9 +585,10 @@ fn play_chapter(
             mirror_intro: matches!(chapter, PreviewChapter::MirrorTemple).then_some(content),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
             dream_dash: false,
-            follow: !summit_checkpoint,
+            follow: !summit_geometry,
             ordinary_dash: !prologue,
             campaign,
+            summit_intro,
         },
     )
 }
@@ -636,6 +654,7 @@ fn play_viewport(
             grab_mode: options.grab_mode,
             atlas_dir: atlas,
             graphics_dir: graphics,
+            summit_intro: options.summit_intro,
             story_content: options
                 .story
                 .map(sdl_frontend::SceneContent::Prologue)
@@ -781,10 +800,11 @@ fn run() -> Result<ExitCode, String> {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
                 println!("usage: strawberry-parity {CAMPAIGN_USAGE} {GRAB_MODE_USAGE}");
-                for chapter in PreviewChapter::ALL
-                    .into_iter()
-                    .chain([PreviewChapter::Epilogue, PreviewChapter::SummitCheckpoint])
-                {
+                for chapter in PreviewChapter::ALL.into_iter().chain([
+                    PreviewChapter::Epilogue,
+                    PreviewChapter::SummitCheckpoint,
+                    PreviewChapter::SummitIntro,
+                ]) {
                     println!(
                         "usage: strawberry-parity {} <content-dir> {GRAB_MODE_USAGE}",
                         chapter.command()
@@ -837,6 +857,10 @@ fn run() -> Result<ExitCode, String> {
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-summit-checkpoint-preview") => {
             return play_chapter_preview(args, PreviewChapter::SummitCheckpoint)
+        }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-summit-intro-preview") => {
+            return play_chapter_preview(args, PreviewChapter::SummitIntro)
         }
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {

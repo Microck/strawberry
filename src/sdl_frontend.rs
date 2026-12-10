@@ -1492,6 +1492,7 @@ pub(super) struct PlayConfig<'a> {
     pub(super) grab_mode: GrabMode,
     pub(super) atlas_dir: Option<&'a Path>,
     pub(super) graphics_dir: Option<&'a Path>,
+    pub(super) summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
     pub(super) story_content: Option<SceneContent<'a>>,
 }
 
@@ -1507,12 +1508,19 @@ pub fn play(
         grab_mode,
         atlas_dir,
         graphics_dir,
+        summit_intro: summit_rooms,
         story_content,
     } = config;
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
     let mut room = load()?;
-    let title = if room.has_ordinary_dash() {
+    use strawberry_parity::room_summit_intro::{
+        SummitIntroEvent, SummitIntroPhase, SummitIntroPreview,
+    };
+    let mut summit_intro = summit_rooms.map(SummitIntroPreview::new);
+    let title = if summit_intro.is_some() {
+        c"Strawberry debug | Summit intro, R reset, Esc quit"
+    } else if room.has_ordinary_dash() {
         c"Strawberry debug | Arrows, Space, Shift grab, X dash, C crouch dash, R reset, Esc quit"
     } else if story_content.is_some() {
         c"Strawberry debug | Arrows, Space, Shift grab, Enter dialogue, R reset, Esc quit"
@@ -1694,6 +1702,9 @@ pub fn play(
                     let bytes = unsafe { event.bytes };
                     let scancode = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
                     let held = kind == EVENT_KEY_DOWN;
+                    if summit_intro.is_some() && held && bytes[13] != 0 {
+                        continue;
+                    }
                     match scancode {
                         SCAN_ESCAPE if held => return Ok(exit),
                         SCAN_LEFT => keys.left = held,
@@ -1712,6 +1723,10 @@ pub fn play(
                                 && !(campaign && exit.completed && ridge_results_age.is_some()) =>
                         {
                             room = load()?;
+                            if let Some(rooms) = summit_rooms {
+                                summit_intro = Some(SummitIntroPreview::new(rooms));
+                                keys = Keys::default();
+                            }
                             grab.reset();
                             terrain = picture(&room)?;
                             animation = Animation::at_entry(&room);
@@ -1770,7 +1785,42 @@ pub fn play(
             let input = keys.input();
             let raw_grab = [keys.left_shift, keys.right_shift];
             let grip = keys.grip(grab.active(raw_grab));
-            if !ended && dash_active {
+            let summit_step = summit_intro
+                .as_mut()
+                .filter(|_| !ended)
+                .map(|intro| intro.advance(map, &mut room))
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            let summit_locked = summit_step.filter(|step| !step.accepts_input);
+            if let Some(step) = summit_locked {
+                let label = match step.event {
+                    Some(SummitIntroEvent::Launch) => Some(c"Strawberry debug | Summit launch"),
+                    Some(SummitIntroEvent::Handoff) => {
+                        terrain = picture(&room)?;
+                        animation = Animation::at_entry(&room);
+                        Some(c"Strawberry debug | lvl_a-00")
+                    }
+                    Some(SummitIntroEvent::Land) => {
+                        Some(c"Strawberry debug | Summit checkpoint landed")
+                    }
+                    Some(SummitIntroEvent::Unlock) => {
+                        Some(c"Strawberry debug | Summit checkpoint ready")
+                    }
+                    None => None,
+                };
+                if let Some(label) = label {
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), label.as_ptr()) };
+                }
+                animation.update(
+                    Direction::Neutral,
+                    matches!(
+                        step.phase,
+                        SummitIntroPhase::LandedDelay | SummitIntroPhase::Normal
+                    ),
+                    room.actor.horizontal_speed,
+                    room.actor.vertical.speed,
+                );
+            } else if !ended && dash_active {
                 let landed = room
                     .step_bridge_tutorial_dash()
                     .map_err(|e| e.to_string())?;
@@ -3063,7 +3113,9 @@ pub fn play(
                     )?;
                 }
             }
-            grab.finish_tick(raw_grab);
+            if summit_locked.is_none() {
+                grab.finish_tick(raw_grab);
+            }
             unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
             let audio_error = audio.as_mut().and_then(|audio| {
                 let ridge_track = ridge_music
