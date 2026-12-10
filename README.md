@@ -10,9 +10,9 @@ where it rides the first red booster, presses both floor switches, and
 starts the grounded mirror scene from the curtain. Both the blank-save and
 standalone replays enter `void`, break three cracked blocks, and turn into
 the west passage. Replays match the original's free horizontal repeat-dash,
-first cracked-block recharge, and seeker slowdown near Madeline. Rust
-reaches the lower west approach but does not yet exit `void` or clear
-Mirror Temple.
+first cracked-block recharge, and seeker slowdown and homing to first
+contact with Madeline. Rust stops at that contact and does not yet exit
+`void` or clear Mirror Temple.
 Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks

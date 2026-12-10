@@ -18,6 +18,26 @@ const OPEN_TICKS: u8 = 23;
 const VOID_STEERING_TICK: u16 = 510;
 const SEEKER_HALF: i32 = 5;
 
+const PARKED_HALF_WIDTH: i64 = 4;
+const PARKED_HEIGHT: i64 = 11;
+const HOMING_RADIUS: f32 = 50.0;
+const HOMING_START_SPEED: f32 = 400.0;
+const HOMING_BRAKE: f32 = 800.0;
+
+enum SeekerHandoff {
+    Steering,
+    Homing { direction: [f32; 2], speed: f32 },
+    Contact,
+    AwaitingTransition,
+}
+
+fn seeker_overlaps_parked(seeker: [i32; 2], parked: [i32; 2]) -> bool {
+    let dx = i64::from(seeker[0]) - i64::from(parked[0]);
+    let dy = i64::from(seeker[1]) - i64::from(parked[1]);
+    let half = i64::from(SEEKER_HALF);
+    dx.abs() < half + PARKED_HALF_WIDTH && (-PARKED_HEIGHT - half < dy && dy < half)
+}
+
 // The original sets the next update's rate from the settled whole-pixel
 // centers. At the beginning of a seeker step these are still the previous
 // update's positions. Keep the time change local to this preview actor.
@@ -52,6 +72,7 @@ pub(super) struct TempleVoid {
     dash: SeekerDash,
     cracks: Vec<SolidRect>,
     rebound: Option<CrackRebound>,
+    handoff: SeekerHandoff,
 }
 
 impl TempleVoid {
@@ -103,6 +124,7 @@ impl TempleVoid {
             dash: SeekerDash::Unused,
             cracks,
             rebound: None,
+            handoff: SeekerHandoff::Steering,
         })
     }
 
@@ -140,7 +162,36 @@ impl TempleVoid {
             return Some([false; 2]);
         }
 
-        let dt = seeker_step_delta([self.x.position(), self.y.position()], parked);
+        if matches!(
+            self.handoff,
+            SeekerHandoff::Contact | SeekerHandoff::AwaitingTransition
+        ) {
+            self.handoff = SeekerHandoff::AwaitingTransition;
+            self.speed = [0.0; 2];
+            return Some([false; 2]);
+        }
+
+        let center = [self.x.position(), self.y.position()];
+        let dt = seeker_step_delta(center, parked);
+        if matches!(self.handoff, SeekerHandoff::Steering) && self.rebound.is_none() {
+            let dx = (i64::from(parked[0]) - i64::from(center[0])) as f32;
+            let dy = (i64::from(parked[1]) - i64::from(center[1])) as f32;
+            // A short probe homes while the exact center is still outside
+            // 50 px, so test the settled whole pixels, not the axis carry.
+            if dx * dx + dy * dy < HOMING_RADIUS * HOMING_RADIUS {
+                // Commit to one approach toward the parked standing hull's
+                // center. The measured walk, dash edge and contrary steering
+                // all follow the same motion up to first contact.
+                let mut direction = [dx, dy - PARKED_HEIGHT as f32 * 0.5];
+                let length = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
+                direction = direction.map(|d| d * (1.0 / length));
+                self.handoff = SeekerHandoff::Homing {
+                    direction,
+                    speed: HOMING_START_SPEED,
+                };
+            }
+        }
+        let homing = matches!(self.handoff, SeekerHandoff::Homing { .. });
         let mut direction = [
             match input.direction {
                 Direction::Left => -1.0,
@@ -170,7 +221,10 @@ impl TempleVoid {
             SeekerDash::Contact => false,
         };
         let rebounding = self.rebound.is_some();
-        if let Some(rebound) = &mut self.rebound {
+        if let SeekerHandoff::Homing { direction, speed } = &mut self.handoff {
+            *speed = (*speed - HOMING_BRAKE * dt).max(0.0);
+            self.speed = direction.map(|d| d * *speed);
+        } else if let Some(rebound) = &mut self.rebound {
             let age = rebound.age;
             rebound.age += 1;
             if age < CRACK_PAUSE_TICKS {
@@ -235,7 +289,8 @@ impl TempleVoid {
             hit_crack = crack_at(hull, &self.cracks);
             hit_crack.is_some()
         })?;
-        let powered = !rebounding && self.dash == SeekerDash::Free && self.speed[0].abs() > 160.0;
+        let powered =
+            !homing && !rebounding && self.dash == SeekerDash::Free && self.speed[0].abs() > 160.0;
         if dx.blocked && powered {
             self.dash = SeekerDash::Contact;
         }
@@ -258,6 +313,11 @@ impl TempleVoid {
             if hit {
                 *speed = 0.0;
             }
+        }
+        if homing && seeker_overlaps_parked([self.x.position(), self.y.position()], parked) {
+            // Stop the preview at the measured contact, which is not an
+            // ordinary death. The later camera, fade and exit are separate.
+            self.handoff = SeekerHandoff::Contact;
         }
         Some([dx.blocked, dy.blocked])
     }
@@ -1341,6 +1401,90 @@ impl RoomRun {
 mod tests {
     use super::*;
     use crate::{map::Map, movement::PixelAxis, vertical::NormalVertical};
+
+    #[test]
+    fn seeker_homing_ignores_steering_until_strict_contact() {
+        let parked = [60, 60];
+        assert!(!seeker_overlaps_parked([69, 57], parked));
+        assert!(seeker_overlaps_parked([68, 57], parked));
+        assert!(!seeker_overlaps_parked([60, 44], parked));
+        assert!(seeker_overlaps_parked([60, 45], parked));
+        assert!(!seeker_overlaps_parked([60, 65], parked));
+
+        let room = Node {
+            name: "level",
+            attributes: vec![("width", Value::Int(160)), ("height", Value::Int(96))],
+            children: vec![],
+        };
+        let bounds = Bounds {
+            left: 0,
+            top: 0,
+            right: 160,
+            bottom: 96,
+        };
+        let collision = RoomCollision::from_room(&room).unwrap();
+        let create = || TempleVoid {
+            age: VOID_STEERING_TICK,
+            x: PixelAxis::from_snapshot(109, 0.4).unwrap(),
+            y: PixelAxis::from_snapshot(68, 0.08).unwrap(),
+            speed: [-95.0, 0.0],
+            dash: SeekerDash::Free,
+            cracks: vec![],
+            rebound: None,
+            handoff: SeekerHandoff::Steering,
+        };
+        let mut walk = create();
+        let mut contrary = create();
+        let step = |v: &mut TempleVoid, direction, motion, dash| {
+            v.advance(
+                RoomInput {
+                    direction,
+                    jump_held: false,
+                },
+                GripInput {
+                    held: false,
+                    motion,
+                },
+                dash,
+                parked,
+                bounds,
+                &collision,
+            )
+            .unwrap()
+        };
+        for time in 0..15 {
+            assert_eq!(
+                step(&mut walk, Direction::Left, ClimbMotion::Hold, false),
+                [false; 2]
+            );
+            assert_eq!(
+                step(&mut contrary, Direction::Right, ClimbMotion::Down, true),
+                [false; 2]
+            );
+            assert_eq!([walk.x, walk.y], [contrary.x, contrary.y]);
+            assert_eq!(walk.speed, contrary.speed);
+            if time < 14 {
+                assert!(matches!(walk.handoff, SeekerHandoff::Homing { .. }));
+                assert!(!seeker_overlaps_parked(
+                    [walk.x.position(), walk.y.position()],
+                    parked
+                ));
+            }
+        }
+        assert!(matches!(walk.handoff, SeekerHandoff::Contact));
+        assert!(matches!(contrary.handoff, SeekerHandoff::Contact));
+        let at_contact = [walk.x, walk.y];
+        step(&mut walk, Direction::Right, ClimbMotion::Hold, true);
+        assert!(matches!(walk.handoff, SeekerHandoff::AwaitingTransition));
+        assert_eq!([walk.x, walk.y], at_contact);
+        assert_eq!(walk.speed, [0.0; 2]);
+
+        let mut outside = create();
+        outside.x = PixelAxis::new(110);
+        outside.speed = [0.0; 2];
+        step(&mut outside, Direction::Neutral, ClimbMotion::Hold, false);
+        assert!(matches!(outside.handoff, SeekerHandoff::Steering));
+    }
 
     #[test]
     fn depths_ceiling_switches_keep_four_independent_persistent_bits() {
