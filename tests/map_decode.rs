@@ -181,3 +181,56 @@ fn room_replay_command_reports_motion_and_validates_whole_script() {
         .unwrap()
         .contains("invalid input at tick 4"));
 }
+
+/// One level node whose only attribute is a run-length string (tag 7) with
+/// the given little-endian byte count and raw payload.
+fn run_length_map(count: i16, payload: &[u8]) -> (Vec<u8>, usize) {
+    let mut v = prefix();
+    for name in 0..2 {
+        short(&mut v, name);
+        v.push(0);
+        short(&mut v, 1);
+    }
+    short(&mut v, 2);
+    v.push(1);
+    short(&mut v, 3);
+    v.push(7);
+    v.extend(count.to_le_bytes());
+    let after_count = v.len();
+    v.extend(payload);
+    short(&mut v, 0);
+    (v, after_count)
+}
+
+#[test]
+fn rejects_odd_and_negative_run_length_byte_counts() {
+    let payload = [2, b'a', 1, b'b', 3, b'c'];
+    for count in [1, 3, 5, -1, -2, -6, i16::MIN] {
+        let (bytes, after_count) = run_length_map(count, &payload);
+        let error = map::decode(&bytes).unwrap_err();
+        assert_eq!(
+            error.reason, "invalid run-length string byte count",
+            "count {count}"
+        );
+        assert_eq!(error.offset, after_count, "count {count}");
+    }
+    let (bytes, _) = run_length_map(6, &payload);
+    let m = map::decode(&bytes).unwrap();
+    assert_eq!(
+        m.root.children[0].children[0].attributes[0].1,
+        Value::Text("aabccc".into())
+    );
+}
+
+#[test]
+fn decodes_non_ascii_run_length_characters() {
+    let payload = [3, 0xe9, 1, b'-', 2, 0xff, 1, 0xa0];
+    let (bytes, _) = run_length_map(payload.len() as i16, &payload);
+    let m = map::decode(&bytes).unwrap();
+    let level = &m.root.children[0].children[0];
+    assert_eq!(level.attributes[0].0, "property");
+    assert_eq!(
+        level.attributes[0].1,
+        Value::Text("\u{e9}\u{e9}\u{e9}-\u{ff}\u{ff}\u{a0}".into())
+    );
+}
