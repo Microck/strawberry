@@ -450,9 +450,15 @@ impl RoomCollision {
         self.one_way_spans().count()
     }
 
-    pub(crate) fn load_clouds(&mut self, room: &Node<'_>) -> Result<Vec<Cloud>, TerrainError> {
+    pub(crate) fn load_clouds(
+        &mut self,
+        room: &Node<'_>,
+        manual_lift_origin: Option<[i32; 2]>,
+    ) -> Result<Vec<Cloud>, TerrainError> {
         const BAD: TerrainError = TerrainError("invalid cloud geometry");
         let mut clouds = Vec::new();
+        let mut lift_slot = None;
+        let mut ambiguous_lift_origin = false;
         for node in room
             .children
             .iter()
@@ -469,6 +475,9 @@ impl RoomCollision {
                 .attributes
                 .iter()
                 .any(|(key, value)| *key == "fragile" && matches!(value, Value::Bool(true)));
+            if manual_lift_origin == Some([center, top]) {
+                ambiguous_lift_origin |= lift_slot.replace(clouds.len()).is_some();
+            }
             clouds.push(Cloud::new(self.platforms.len(), top, fragile));
             self.platforms.push(Platform {
                 left: center.checked_sub(16).ok_or(BAD)?,
@@ -476,6 +485,9 @@ impl RoomCollision {
                 top,
                 collidable: true,
             });
+        }
+        if let Some(slot) = lift_slot.filter(|_| !ambiguous_lift_origin) {
+            clouds[slot].enable_manual_lift();
         }
         Ok(clouds)
     }

@@ -10,7 +10,7 @@ use crate::{
     booster::GreenBooster,
     bridge::BridgeEvent,
     climb::{AttachedClimb, ClimbContact, ClimbMotion},
-    cloud::Cloud,
+    cloud::{self, Cloud},
     crumble::CrumbleBlock,
     dash::OrdinaryDash,
     dream_path::DreamPath,
@@ -599,7 +599,7 @@ pub struct RoomRun {
     ended: bool,
 }
 
-fn carry_solid_rider(
+pub(crate) fn carry_solid_rider(
     axis: &mut PixelAxis,
     mut local: i32,
     delta: i32,
@@ -823,7 +823,9 @@ impl RoomRun {
         } else {
             None
         };
-        let clouds = collision.load_clouds(room)?;
+        let cloud_lift_origin =
+            cloud::farewell_lift_origin(map.name, name, [bounds.left, bounds.top]);
+        let clouds = collision.load_clouds(room, cloud_lift_origin)?;
         let travel_platforms = collision.load_travel_platforms(room)?;
         let wind = Wind::from_room(room)?;
         let entry_hitbox = actor
@@ -4072,6 +4074,9 @@ impl RoomRun {
                 let mut moving_solid_crush =
                     !handing_off && !dash_frozen && self.advance_ridge_gates()?;
                 if !handing_off && !dash_frozen {
+                    for cloud in &mut self.clouds {
+                        cloud.age_manual_lift();
+                    }
                     // This shelf samples the prior rider posture before the
                     // player's update, including on the tick they leave.
                     self.advance_resort_shelves()?;
@@ -4141,7 +4146,15 @@ impl RoomRun {
                         self.advance_clutter_buttons()
                             .ok_or(TerrainError("invalid resort button support"))?;
                     }
-                    self.advance_clouds(before_clouds, row.motion.jumped)?;
+                    cloud::advance_room_clouds(
+                        &mut self.collision,
+                        &mut self.clouds,
+                        before_clouds,
+                        &mut self.actor,
+                        [self.bounds.left, self.bounds.top],
+                        row.motion.jumped,
+                        self.grip.crouched,
+                    )?;
                     if self.wind.active() {
                         let x = self
                             .actor
@@ -4639,58 +4652,6 @@ impl RoomRun {
                     self.collision.blocks_posture(probe, x, next, crouched)
                 })
                 .ok_or(BAD)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn advance_clouds(
-        &mut self,
-        before: NormalLocomotion,
-        jumped: bool,
-    ) -> Result<(), TerrainError> {
-        const BAD: TerrainError = TerrainError("cloud coordinate overflow");
-        if self.clouds.is_empty() {
-            return Ok(());
-        }
-        let [ox, oy] = [self.bounds.left, self.bounds.top];
-        let x_before = before.horizontal.position().checked_sub(ox).ok_or(BAD)?;
-        let y_before = before.vertical.axis.position().checked_sub(oy).ok_or(BAD)?;
-        let x = self
-            .actor
-            .horizontal
-            .position()
-            .checked_sub(ox)
-            .ok_or(BAD)?;
-        let crouched = self.grip.crouched;
-        let vertical = &mut self.actor.vertical;
-        for cloud in &mut self.clouds {
-            let y = vertical.axis.position().checked_sub(oy).ok_or(BAD)?;
-            let riding = !jumped
-                && y == y_before
-                && before.vertical.speed >= 0.0
-                && vertical.speed >= 0.0
-                && self
-                    .collision
-                    .one_way_supports(cloud.slot, x_before, y_before)
-                && self.collision.one_way_supports(cloud.slot, x, y);
-            let frame = cloud.step(riding, REFERENCE_DT).ok_or(BAD)?;
-            let delta = self
-                .collision
-                .move_one_way(cloud.slot, frame.top, frame.solid);
-            if riding && frame.solid && delta != 0 {
-                let probe = if delta < 0 {
-                    CollisionProbe::Up
-                } else {
-                    CollisionProbe::Down
-                };
-                carry_solid_rider(&mut vertical.axis, y, delta, |next| {
-                    self.collision.blocks_posture(probe, x, next, crouched)
-                })
-                .ok_or(BAD)?;
-            }
-            if frame.launch {
-                vertical.speed = -200.0;
             }
         }
         Ok(())
@@ -5936,7 +5897,13 @@ impl RoomRun {
                                 && y == -172
                                 && (3614..=3618).contains(&x),
                             slide_cap,
-                            jump_lift: self.zip_lift.boost(),
+                            jump_lift: cloud::supported_jump_lift(
+                                self.zip_lift.boost(),
+                                local(x, y),
+                                grounded,
+                                &self.clouds,
+                                &self.collision,
+                            ),
                         },
                         dt,
                         |probe, x, y| {
