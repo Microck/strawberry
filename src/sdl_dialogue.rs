@@ -411,16 +411,13 @@ impl<'a> DialogueAssets<'a> {
             .steps
             .into_iter()
             .take(if kind == DialogueKind::EpilogueCabin {
-                CABIN_LAST_PAGE + 3 // preview pages plus two asset cue markers
+                CABIN_LAST_PAGE + 1 + CABIN_CUE_AFTER.len()
             } else {
                 usize::MAX
             })
         {
             if let (DialogueKind::EpilogueCabin, PortraitStep::Cue { id, silent }) = (kind, &step) {
-                if *silent
-                    || [2, 8].get(usize::from(moves)) != steps.len().checked_sub(1).as_ref()
-                    || *id != moves
-                {
+                if !cabin_marker_matches(moves, steps.len(), *id, *silent) {
                     return Err("unsupported Epilogue cabin cue order".into());
                 }
                 moves += 1;
@@ -591,7 +588,7 @@ impl<'a> DialogueAssets<'a> {
             | DialogueKind::TempleBadeline
             | DialogueKind::TempleBadelineSecond
             | DialogueKind::TempleBadelineThird => (0, None),
-            DialogueKind::EpilogueCabin => (2, None),
+            DialogueKind::EpilogueCabin => (CABIN_CUE_AFTER.len() as u16, None),
             DialogueKind::HugeMess(0) => (3, None),
             DialogueKind::ResortSuite => (7, None),
             DialogueKind::TempleBadelineFourth => (1, None),
@@ -1005,7 +1002,35 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
 }
 
 const CABIN_OSHIRO_PAGE: usize = 9;
-const CABIN_LAST_PAGE: usize = 15;
+const CABIN_PAGE16: usize = 16;
+const CABIN_LAST_PAGE: usize = CABIN_PAGE16;
+const CABIN_CUE_AFTER: [usize; 3] = [2, 8, 15];
+const CABIN_PAGE16_WAIT_AGE: u16 = 270;
+
+fn cabin_marker_matches(expected: u16, pages: usize, id: u16, silent: bool) -> bool {
+    !silent
+        && id == expected
+        && CABIN_CUE_AFTER
+            .get(usize::from(expected))
+            .is_some_and(|&page| pages == page + 1)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CabinPage16Display {
+    HoldPrevious,
+    Blank,
+    Reveal,
+}
+
+fn cabin_page16_display(age: u16) -> CabinPage16Display {
+    // Measured native timing only. This preview does not dispatch the
+    // second scene cue or animate its NPCs.
+    match age {
+        0..=87 => CabinPage16Display::HoldPrevious,
+        88..=112 => CabinPage16Display::Blank,
+        _ => CabinPage16Display::Reveal,
+    }
+}
 const CABIN_OSHIRO_AGE: u16 = 134;
 // First eligible reveal-skip sample in the measured cabin prefix. Some
 // boundaries include a waiting portrait/cue hold; do not make a generic rule.
@@ -1038,6 +1063,7 @@ fn cabin_reveal_gate(page: usize, age: u16, confirm: bool) -> CabinRevealGate {
         (0, 63..) | (9, 119..) | (12, 62..) | (13, 99..) | (14, 113..) | (15, 52..) => {
             CabinRevealGate::Ready
         }
+        (CABIN_PAGE16, CABIN_PAGE16_WAIT_AGE..) => CabinRevealGate::Ready,
         // The first update after the reported natural wait still ignored confirm.
         (11, 137..) => CabinRevealGate::Arming,
         _ => CabinRevealGate::Revealing,
@@ -1207,9 +1233,18 @@ impl<'a> DialogueScene<'a> {
                         _ => Phase::Ready { gate: 0.0 },
                     }
                 } else {
-                    if self.ease >= 1.0 {
-                        self.visible =
-                            Some((self.index, clock.advance(REFERENCE_DT).parts_processed));
+                    let display = if self.index == CABIN_PAGE16 {
+                        cabin_page16_display(age)
+                    } else {
+                        CabinPage16Display::Reveal
+                    };
+                    match display {
+                        CabinPage16Display::Blank => self.visible = Some((self.index, 0)),
+                        CabinPage16Display::Reveal if self.ease >= 1.0 => {
+                            self.visible =
+                                Some((self.index, clock.advance(REFERENCE_DT).parts_processed));
+                        }
+                        _ => {}
                     }
                     Phase::CabinReveal {
                         clock,
@@ -1323,7 +1358,9 @@ impl<'a> DialogueScene<'a> {
                         return Ok(Phase::CabinCue(1));
                     }
                     let clock = RevealClock::new(&page.parts).map_err(|e| e.to_string())?;
-                    self.visible = Some((self.index, 0));
+                    if self.index != CABIN_PAGE16 {
+                        self.visible = Some((self.index, 0));
+                    }
                     return Ok(Phase::CabinReveal { clock, age: 1 });
                 }
                 Some(Step::Page(page)) if temple_badeline_waits(self.kind).is_some() => {
@@ -1490,6 +1527,33 @@ impl<'a> DialogueScene<'a> {
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn epilogue_cabin_page16_hold_and_natural_wait_are_distinct() {
+        use CabinPage16Display::*;
+        assert_eq!(cabin_page16_display(0), HoldPrevious);
+        assert_eq!(cabin_page16_display(87), HoldPrevious);
+        assert_eq!(cabin_page16_display(88), Blank);
+        assert_eq!(cabin_page16_display(112), Blank);
+        assert_eq!(cabin_page16_display(113), Reveal);
+        assert!((0..270)
+            .all(|age| cabin_reveal_gate(CABIN_PAGE16, age, true) == CabinRevealGate::Revealing));
+        assert_eq!(
+            cabin_reveal_gate(CABIN_PAGE16, 270, false),
+            CabinRevealGate::Ready
+        );
+    }
+
+    #[test]
+    fn epilogue_cabin_accepts_only_the_three_ordered_markers() {
+        for (marker, pages) in [(0, 3), (1, 9), (2, 16)] {
+            assert!(cabin_marker_matches(marker, pages, marker, false));
+            assert!(!cabin_marker_matches(marker, pages + 1, marker, false));
+            assert!(!cabin_marker_matches(marker, pages, marker + 1, false));
+            assert!(!cabin_marker_matches(marker, pages, marker, true));
+        }
+        assert!(!cabin_marker_matches(3, 23, 3, false));
+    }
 
     #[test]
     fn epilogue_cabin_skip_uses_the_preupdate_gate() {
