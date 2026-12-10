@@ -334,7 +334,7 @@ struct PreviewOptions<'a> {
     ridge_story: Option<&'a Path>,
     mirror_intro: Option<&'a Path>,
     old_site_wake: bool,
-    epilogue_intro: bool,
+    epilogue_intro: Option<&'a Path>,
     dormant_dreams: bool,
     dream_dash: bool,
     follow: bool,
@@ -425,7 +425,7 @@ fn play_room(
             ridge_story: None,
             mirror_intro: None,
             old_site_wake: false,
-            epilogue_intro: false,
+            epilogue_intro: None,
             dormant_dreams,
             dream_dash,
             follow,
@@ -552,7 +552,7 @@ fn play_chapter(
             city_story: matches!(chapter, PreviewChapter::ForsakenCity).then_some(content),
             old_site_story: matches!(chapter, PreviewChapter::OldSite).then_some(content),
             old_site_wake: matches!(chapter, PreviewChapter::OldSite),
-            epilogue_intro: matches!(chapter, PreviewChapter::Epilogue),
+            epilogue_intro: matches!(chapter, PreviewChapter::Epilogue).then_some(content),
             resort_intro: matches!(chapter, PreviewChapter::CelestialResort).then_some(content),
             ridge_story: matches!(chapter, PreviewChapter::GoldenRidge).then_some(content),
             mirror_intro: matches!(chapter, PreviewChapter::MirrorTemple).then_some(content),
@@ -639,7 +639,10 @@ fn play_viewport(
                 .or(options.ridge_story.map(sdl_frontend::SceneContent::Ridge))
                 .or(options
                     .mirror_intro
-                    .map(sdl_frontend::SceneContent::MirrorTemple)),
+                    .map(sdl_frontend::SceneContent::MirrorTemple))
+                .or(options
+                    .epilogue_intro
+                    .map(sdl_frontend::SceneContent::Epilogue)),
         },
         |name| {
             let level = map
@@ -660,7 +663,7 @@ fn play_viewport(
         || {
             let mut viewport = RoomRun::load(map, room, actor).map_err(|e| e.to_string())?;
             viewport.enable_buffered_jump();
-            if options.epilogue_intro {
+            if options.epilogue_intro.is_some() {
                 viewport
                     .enable_epilogue_intro(map)
                     .map_err(|e| e.to_string())?;

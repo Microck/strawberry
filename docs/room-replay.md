@@ -328,5 +328,12 @@ motion in the tested routes.
 
 The [first inside walk](https://github.com/Microck/strawberry/issues/566)
 matches the held start, walk, stationary pose, and first textbox cue.
-The outside neutral never enters the cabin. The preview stays locked at
-the cue; it does not render the textbox, accept dialogue, or play the ending.
+The outside neutral never enters the cabin.
+
+The [first cabin page](https://github.com/Microck/strawberry/issues/574)
+renders from local game content. Neutral reaches the first input wait;
+an early confirm can finish the reveal only after the measured gate.
+The next ordinary confirmation reaches the second page boundary without
+releasing the player. The remainder of the dialogue, the later walk, and
+the ending are not implemented. The original follow-on motion comparison
+is a separate reference, not a Rust acceptance result.
