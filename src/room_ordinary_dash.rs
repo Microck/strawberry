@@ -9,7 +9,7 @@ use crate::{
     movement::{Direction, PixelAxis},
 };
 
-use super::{DashButtons, GripInput, RoomInput, RoomRun, RoomTick, REFERENCE_DT};
+use super::{DashButtons, GripInput, RoomInput, RoomRun, RoomTick, SideExit, REFERENCE_DT};
 
 impl RoomRun {
     pub(super) fn step_normal_room_motion(
@@ -90,6 +90,69 @@ impl RoomRun {
             }
             _ => false,
         }
+    }
+
+    pub(super) fn deferred_seam_side(&self) -> SideExit {
+        // Only the standalone lvl_0 → lvl_start witness defers a west crossing.
+        if self.old_site_awake_departure && self.name == "lvl_0" {
+            SideExit::Left
+        } else {
+            SideExit::Right
+        }
+    }
+
+    pub(super) fn old_site_deferred_crossing(&self, map: &str, side: Option<SideExit>) -> bool {
+        side.is_some_and(|side| {
+            self.old_site_deferred_pair(
+                map,
+                side,
+                self.side_neighbor(side).map(|(name, _)| name.as_str()),
+            )
+        })
+    }
+
+    pub(super) fn old_site_deferred_pair(
+        &self,
+        map: &str,
+        side: SideExit,
+        destination: Option<&str>,
+    ) -> bool {
+        if map != "2-OldSite" || !self.timed_side_handoffs || self.ordinary_dash.is_none() {
+            return false;
+        }
+        if self.old_site_story {
+            return side == SideExit::Right && self.old_site_awake_pair(destination);
+        }
+        let vx = self.actor.horizontal_speed;
+        let measured_approach = match (self.name.as_str(), side, destination) {
+            ("lvl_start", SideExit::Right, Some("lvl_0")) => vx == 90.0,
+            ("lvl_0", SideExit::Left, Some("lvl_start")) => (-90.0..=-80.0).contains(&vx),
+            _ => false,
+        };
+        if !measured_approach
+            || self.grip.crouched
+            || self.actor.vertical.axis.position() != 152
+            || self.actor.vertical.speed != 0.0
+            || self.ordinary_dash.is_none_or(|dash| {
+                dash.active.is_some() || dash.dream_flight.is_some() || dash.dream_hitstop != 0
+            })
+        {
+            return false;
+        }
+        let x = self
+            .actor
+            .horizontal
+            .position()
+            .checked_sub(self.bounds.left);
+        let y = self
+            .actor
+            .vertical
+            .axis
+            .position()
+            .checked_sub(self.bounds.top)
+            .and_then(|y| y.checked_add(1));
+        matches!((x, y), (Some(x), Some(y)) if
+            self.collision.blocks_posture(CollisionProbe::Ground, x, y, false))
     }
 
     pub(super) fn temple_awake_pair(&self, destination: Option<&str>) -> bool {
@@ -832,6 +895,100 @@ mod old_site_awake_handoff_tests {
                 40
             );
         }
+    }
+
+    fn origin_seam_map() -> Map<'static> {
+        let mut map = seam_map("lvl_start", "lvl_0");
+        for room in &mut map.root.children[0].children {
+            room.attributes
+                .iter_mut()
+                .find(|(k, _)| *k == "y")
+                .unwrap()
+                .1 = Value::Int(128);
+        }
+        map
+    }
+
+    #[test]
+    fn old_site_origin_left_and_right_retain_source_then_enter_at_lock_39() {
+        let map = origin_seam_map();
+        let step = |run: &mut RoomRun, direction| {
+            run.step_with_dash_buttons_lifecycle(
+                &map,
+                RoomInput {
+                    direction,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                Default::default(),
+            )
+            .unwrap()
+            .0
+        };
+        for (from, to, x, speed, direction, side) in [
+            (
+                "lvl_start",
+                "lvl_0",
+                91,
+                90.0,
+                Direction::Right,
+                SideExit::Right,
+            ),
+            (
+                "lvl_0",
+                "lvl_start",
+                100,
+                -90.0,
+                Direction::Left,
+                SideExit::Left,
+            ),
+        ] {
+            let mut actor = lower_seam_actor(152);
+            actor.horizontal = PixelAxis::new(x);
+            actor.horizontal_speed = speed;
+            let mut source = RoomRun::load(&map, from, actor).unwrap();
+            source.enable_ordinary_dash();
+            source.enable_timed_side_handoffs();
+            assert_eq!(step(&mut source, direction).side_exit, None);
+            assert!(source.old_site_awake_departure && !source.ended);
+            assert_eq!(source.name, from);
+            assert!(source.enter_side_room(&map, side).is_err());
+            source.actor.vertical.axis = PixelAxis::from_snapshot(152, 0.125).unwrap();
+            let edge = source.actor;
+            assert_eq!(step(&mut source, Direction::Neutral).side_exit, Some(side));
+            assert_eq!(source.actor, edge);
+            let target = source.enter_side_room(&map, side).unwrap();
+            assert_eq!(target.name, to);
+            assert_eq!(target.horizontal_handoff.unwrap().remaining, 39);
+            assert_eq!(target.actor.vertical.axis, edge.vertical.axis);
+            assert_eq!(target.actor.horizontal_speed, edge.horizontal_speed);
+        }
+    }
+
+    #[test]
+    fn old_site_origin_scope_excludes_story_airborne_faster_and_wrong_direction() {
+        let map = origin_seam_map();
+        let mut source = RoomRun::load(&map, "lvl_start", lower_seam_actor(152)).unwrap();
+        source.enable_ordinary_dash();
+        let matches =
+            |run: &RoomRun| run.old_site_deferred_pair("2-OldSite", SideExit::Right, Some("lvl_0"));
+        assert!(!matches(&source));
+        source.enable_timed_side_handoffs();
+        assert!(matches(&source));
+        assert!(!source.old_site_deferred_pair("unrelated", SideExit::Right, Some("lvl_0")));
+        assert!(!source.old_site_deferred_pair("2-OldSite", SideExit::Left, Some("lvl_0")));
+        assert!(!source.old_site_deferred_pair("2-OldSite", SideExit::Right, Some("lvl_1")));
+        source.actor.horizontal_speed = 120.0;
+        assert!(!matches(&source));
+        source.actor.horizontal_speed = 90.0;
+        source.actor.vertical.speed = 30.0;
+        assert!(!matches(&source));
+        source.actor.vertical.speed = 0.0;
+        source.grip.crouched = true;
+        assert!(!matches(&source));
+        source.grip.crouched = false;
+        source.enable_old_site_story(&map).unwrap();
+        assert!(!matches(&source));
     }
 
     fn lower_seam_map(top: i32, support: bool) -> Map<'static> {
