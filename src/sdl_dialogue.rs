@@ -52,10 +52,21 @@ const SECOND_BADELINE_CLOSE: u8 = 25;
 // These are input updates, one after each observed post-update canSkip cue.
 const SECOND_BADELINE_SKIP: [u8; 11] = [26, 51, 3, 3, 3, 3, 51, 51, 3, 3, 3];
 
+const THIRD_BADELINE_READY: [u8; 8] = [73, 103, 120, 101, 73, 206, 112, 72];
+// Pages 2, 5 and 6 inherit a transient canSkip value from the prior
+// speaker. They do not accept reveal input until the new portrait opens.
+const THIRD_BADELINE_SKIP: [u8; 8] = [26, 3, 51, 3, 3, 51, 51, 1];
+const THIRD_BADELINE_CLOSE: u8 = 25;
+
+fn third_badeline_can_skip(page: usize, remaining: u8) -> bool {
+    THIRD_BADELINE_READY[page] - remaining + 1 >= THIRD_BADELINE_SKIP[page]
+}
+
 fn temple_badeline_waits(kind: DialogueKind) -> Option<&'static [u8]> {
     match kind {
         DialogueKind::TempleBadeline => Some(&TEMPLE_BADELINE_READY),
         DialogueKind::TempleBadelineSecond => Some(&SECOND_BADELINE_READY),
+        DialogueKind::TempleBadelineThird => Some(&THIRD_BADELINE_READY),
         _ => None,
     }
 }
@@ -79,6 +90,7 @@ fn finish_temple_badeline(room: &mut RoomRun, kind: DialogueKind) -> bool {
     match kind {
         DialogueKind::TempleBadeline => room.finish_temple_badeline_intro_dialogue(),
         DialogueKind::TempleBadelineSecond => room.finish_temple_badeline_second_dialogue(),
+        DialogueKind::TempleBadelineThird => room.finish_temple_badeline_third_dialogue(),
         _ => false,
     }
 }
@@ -208,6 +220,7 @@ pub(super) enum DialogueKind {
     MirrorTheo,
     TempleBadeline,
     TempleBadelineSecond,
+    TempleBadelineThird,
     EpilogueCabin,
 }
 
@@ -341,6 +354,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::MirrorTheo => "CH5_THEO_MIRROR",
             DialogueKind::TempleBadeline => "CH5_SHADOW_MADDY_0",
             DialogueKind::TempleBadelineSecond => "CH5_SHADOW_MADDY_1",
+            DialogueKind::TempleBadelineThird => "CH5_SHADOW_MADDY_2",
             DialogueKind::EpilogueCabin => "EP_CABIN",
         };
         let plan = if kind == DialogueKind::ResortSuite {
@@ -473,6 +487,7 @@ impl<'a> DialogueAssets<'a> {
                         | DialogueKind::MirrorTheo
                         | DialogueKind::TempleBadeline
                         | DialogueKind::TempleBadelineSecond
+                        | DialogueKind::TempleBadelineThird
                         | DialogueKind::EpilogueCabin => {
                             return Err("unexpected dialogue cue".into())
                         }
@@ -540,6 +555,7 @@ impl<'a> DialogueAssets<'a> {
             | DialogueKind::MirrorTheo
             | DialogueKind::TempleBadeline
             | DialogueKind::TempleBadelineSecond
+            | DialogueKind::TempleBadelineThird
             | DialogueKind::EpilogueCabin => (0, None),
             DialogueKind::HugeMess(0) => (3, None),
             DialogueKind::ResortSuite => (7, None),
@@ -1027,6 +1043,7 @@ impl<'a> DialogueScene<'a> {
             DialogueKind::MirrorTheo => room.mirror_theo_dialogue(),
             DialogueKind::TempleBadeline => room.temple_badeline_intro_dialogue(),
             DialogueKind::TempleBadelineSecond => room.temple_badeline_second_dialogue(),
+            DialogueKind::TempleBadelineThird => room.temple_badeline_third_dialogue(),
             DialogueKind::EpilogueCabin => room.epilogue_cabin_textbox_ready(),
         };
         if !active {
@@ -1055,9 +1072,18 @@ impl<'a> DialogueScene<'a> {
             } => {
                 self.ease = (self.ease + EASE_STEP).min(1.0);
                 let second = self.kind == DialogueKind::TempleBadelineSecond;
-                let skipped =
-                    second && confirm && second_badeline_can_skip(self.index, until_ready);
-                let revealed = if second {
+                let third = self.kind == DialogueKind::TempleBadelineThird;
+                let skipped = confirm
+                    && match self.kind {
+                        DialogueKind::TempleBadelineSecond => {
+                            second_badeline_can_skip(self.index, until_ready)
+                        }
+                        DialogueKind::TempleBadelineThird => {
+                            third_badeline_can_skip(self.index, until_ready)
+                        }
+                        _ => false,
+                    };
+                let revealed = if second || third {
                     skipped || until_ready == 1
                 } else {
                     temple_badeline_reveal_done(self.index, until_ready, confirm)
@@ -1213,6 +1239,9 @@ impl<'a> DialogueScene<'a> {
                 None if self.kind == DialogueKind::TempleBadeline => {
                     return Ok(Phase::TempleClose(TEMPLE_BADELINE_CLOSE));
                 }
+                None if self.kind == DialogueKind::TempleBadelineThird => {
+                    return Ok(Phase::TempleClose(THIRD_BADELINE_CLOSE));
+                }
                 None if self.kind == DialogueKind::TempleBadelineSecond => {
                     return Ok(Phase::TempleClose(SECOND_BADELINE_CLOSE));
                 }
@@ -1321,7 +1350,9 @@ impl<'a> DialogueScene<'a> {
                         DialogueKind::MirrorEntrance => room.mirror_entrance_finish(),
                         DialogueKind::MirrorPhone => room.mirror_phone_finish(),
                         DialogueKind::MirrorTheo => room.finish_mirror_theo_dialogue(),
-                        DialogueKind::TempleBadeline | DialogueKind::TempleBadelineSecond => {
+                        DialogueKind::TempleBadeline
+                        | DialogueKind::TempleBadelineSecond
+                        | DialogueKind::TempleBadelineThird => {
                             finish_temple_badeline(room, self.kind)
                         }
                         DialogueKind::EpilogueCabin => false,
@@ -1352,6 +1383,20 @@ mod tests {
         assert_eq!(cabin_reveal_gate(43, true), Blocked);
         assert_eq!(cabin_reveal_gate(62, false), Revealing);
         assert_eq!(cabin_reveal_gate(63, false), Ready);
+    }
+
+    #[test]
+    fn third_badeline_skip_observes_previous_input_gate_on_each_page() {
+        for (page, (&wait, &skip)) in THIRD_BADELINE_READY
+            .iter()
+            .zip(&THIRD_BADELINE_SKIP)
+            .enumerate()
+        {
+            if skip > 1 {
+                assert!(!third_badeline_can_skip(page, wait - skip + 2));
+            }
+            assert!(third_badeline_can_skip(page, wait - skip + 1));
+        }
     }
 
     #[test]

@@ -81,14 +81,13 @@ enum BadelineCue {
     Textbox,
     AfterTextbox(u8),
     Seen,
-    Held,
 }
 
 impl BadelineCue {
     fn locked(self) -> bool {
         matches!(
             self,
-            Self::BeforeTextbox(_) | Self::Textbox | Self::AfterTextbox(_) | Self::Held
+            Self::BeforeTextbox(_) | Self::Textbox | Self::AfterTextbox(_)
         )
     }
 
@@ -219,7 +218,7 @@ impl TempleBadelineIntro {
         if second.cue == BadelineCue::Seen {
             self.third
                 .as_mut()
-                .is_some_and(|third| third.cue.queue(previous, third.anchor, BadelineCue::Held))
+                .is_some_and(|third| third.observe(previous))
         } else {
             second.observe(previous)
         }
@@ -426,7 +425,27 @@ impl RoomRun {
         self.temple_badeline_intro
             .as_ref()
             .and_then(|scene| scene.third.as_ref())
-            .is_some_and(|third| third.cue == BadelineCue::Held)
+            .is_some_and(|third| third.cue.locked())
+    }
+
+    pub fn temple_badeline_third_dialogue(&self) -> bool {
+        self.temple_badeline_intro
+            .as_ref()
+            .and_then(|scene| scene.third.as_ref())
+            .is_some_and(|third| third.cue == BadelineCue::Textbox)
+    }
+
+    pub fn finish_temple_badeline_third_dialogue(&mut self) -> bool {
+        let Some(third) = self
+            .temple_badeline_intro
+            .as_mut()
+            .and_then(|scene| scene.third.as_mut())
+            .filter(|third| third.cue == BadelineCue::Textbox)
+        else {
+            return false;
+        };
+        third.cue = BadelineCue::AfterTextbox(BadelineStop::AFTER_TEXTBOX);
+        true
     }
 
     pub(super) fn temple_badeline_controls_locked(&self) -> bool {
@@ -500,8 +519,13 @@ impl RoomRun {
         if scene.locked() {
             scene.advance();
             self.temple_badeline_intro_done = scene.cue == BadelineCue::Seen;
-        } else if let Some(second) = scene.second.as_mut().filter(|second| second.cue.locked()) {
-            second.cue = second.cue.advance();
+        } else if let Some(stop) = scene
+            .second
+            .iter_mut()
+            .chain(scene.third.iter_mut())
+            .find(|stop| stop.cue.locked())
+        {
+            stop.cue = stop.cue.advance();
         }
         self.actor = actor;
         self.previous_jump_held = input.jump_held;
@@ -788,9 +812,20 @@ mod temple_badeline_tests {
         assert!(!scene.observe_later([230, 0]));
         assert!(scene.third.as_ref().unwrap().cue == BadelineCue::Queued);
         assert!(scene.observe_later([231, 0]));
-        assert!(scene.third.as_ref().unwrap().cue == BadelineCue::Held);
+        let third = scene.third.as_mut().unwrap();
+        assert!(third.cue == BadelineCue::BeforeTextbox(TempleBadelineIntro::TEXTBOX_LEAD));
+        for _ in 0..TempleBadelineIntro::TEXTBOX_LEAD {
+            third.cue = third.cue.advance();
+        }
+        assert!(third.cue == BadelineCue::Textbox && third.cue.advance() == BadelineCue::Textbox);
+        third.cue = BadelineCue::AfterTextbox(BadelineStop::AFTER_TEXTBOX);
+        for _ in 1..BadelineStop::AFTER_TEXTBOX {
+            third.cue = third.cue.advance();
+            assert!(third.cue.locked());
+        }
+        third.cue = third.cue.advance();
+        assert!(third.cue == BadelineCue::Seen && !third.cue.locked());
         assert!(!scene.observe_later([300, 0]));
-        assert!(BadelineCue::Held.advance() == BadelineCue::Held);
         scene.third = None;
         assert!(!scene.observe_later([300, 0]));
     }
