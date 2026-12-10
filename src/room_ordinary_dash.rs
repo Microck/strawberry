@@ -19,6 +19,19 @@ impl RoomRun {
         )
     }
 
+    pub(super) fn temple_awake_pair(&self, destination: Option<&str>) -> bool {
+        match (self.name.as_str(), destination) {
+            ("lvl_c-00", Some("lvl_c-01")) => true,
+            // The descending standing hull crosses above the destination shelf.
+            ("lvl_c-01", Some("lvl_c-01b")) => {
+                !self.grip.crouched
+                    && self.actor.vertical.axis.position() == 2480
+                    && self.actor.vertical.speed > 0.0
+            }
+            _ => false,
+        }
+    }
+
     // These authored faces use the existing ordinary retention clock only
     // when the standing horizontal sweep actually clips the foreground.
     pub(super) fn east_lip_retention(
