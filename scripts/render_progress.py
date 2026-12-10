@@ -58,6 +58,9 @@ PALETTE = {
     "unassessed": ("#3b4454", "#262e3b", "Not assessed"),
 }
 
+# Keep generation within the tracked-file and automatic publishing guards.
+MAX_SVG_BYTES = 250_000
+
 
 def collect(root):
     functions = {}
@@ -152,10 +155,10 @@ def render(rows):
   <rect x=".5" y=".5" width="859" height="721" rx="15" fill="#121824" stroke="#29354a"/>
   <text x="26" y="23" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Units</text>
   <text x="834" y="23" text-anchor="end" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Sized by Rust source lines</text>
-  <g clip-path="url(#mosaic)">''')
+  <g clip-path="url(#mosaic)" stroke="#101822" stroke-opacity=".70" stroke-width=".75">''')
     for (lines, label, status), x, y, w, h in pack(rows, 26, 34, 808, 638):
         tip = escape(f"{label} · {lines} source lines · {PALETTE[status][2]}")
-        out.append(f'    <rect x="{x:.3f}" y="{y:.3f}" width="{w:.3f}" height="{h:.3f}" fill="url(#{status})" stroke="#101822" stroke-opacity=".70" stroke-width=".75"><title>{tip}</title></rect>')
+        out.append(f'    <rect x="{x:.3f}" y="{y:.3f}" width="{w:.3f}" height="{h:.3f}" fill="url(#{status})"><title>{tip}</title></rect>')
     out.append('''  </g>
   <rect x="26" y="34" width="808" height="638" rx="8" fill="none" stroke="#29354a"/>
   <g fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">''')
@@ -172,12 +175,14 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     output = args.output or args.root / "docs/port-progress.svg"
-    art = render(collect(args.root.resolve()))
+    art = render(collect(args.root.resolve())).encode("utf-8")
+    if len(art) > MAX_SVG_BYTES:
+        raise SystemExit(f"Port treemap is {len(art)} bytes; publish limit is {MAX_SVG_BYTES} bytes.")
     if args.check:
-        if output.read_text() != art:
+        if output.read_bytes() != art:
             raise SystemExit("Port treemap is stale; regenerate it.")
     else:
-        output.write_text(art)
+        output.write_bytes(art)
 
 
 if __name__ == "__main__":
