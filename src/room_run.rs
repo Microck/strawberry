@@ -5945,12 +5945,7 @@ impl RoomRun {
                                 && probe == CollisionProbe::Horizontal
                                 && local(x, y).is_some_and(|(x, y)| {
                                     collision.dormant_dream_blocks_posture(x, y, grip.crouched)
-                                        || self.temple_east_lip_retention(
-                                            direction,
-                                            grip.crouched,
-                                            x,
-                                            y,
-                                        )
+                                        || self.east_lip_retention(direction, grip.crouched, x, y)
                                 })
                             {
                                 hit_retention_wall.set(true);
