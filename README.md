@@ -23,8 +23,8 @@ not implemented. Run either chapter on its own with
 `play-ridge-preview <content-dir>` or
 `play-mirror-temple-preview <content-dir>`.
 The standalone `play-epilogue-preview <content-dir>` plays the outside
-opening walk and returns control. Rust crosses the first bridge gap at
-floor height. The full span, cabin, and ending remain unverified.
+opening walk and returns control. A staged replay matches the original
+across the bridge to the far shore. The cabin and ending remain unverified.
 The Ridge preview can play its main and heavy-wind themes and background
 ambience with `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing
 `Content`). Room-specific layers, the mix, and ending audio remain unverified.
