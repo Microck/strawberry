@@ -545,6 +545,7 @@ pub struct RoomRun {
     temple_b16_floor_switches: [Option<room_temple_gate::TempleFloorButton>; 2],
     temple_b16_curtain: Option<room_temple_gate::TempleMirrorCurtain>,
     temple_void: Option<room_temple_gate::TempleVoid>,
+    temple_void_wake_locked: bool,
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
     temple_ceiling_pressed: [bool; 4],
     temple_switch_pressed: bool,
@@ -955,6 +956,7 @@ impl RoomRun {
             temple_b16_floor_switches,
             temple_b16_curtain,
             temple_void: None,
+            temple_void_wake_locked: false,
             temple_ceiling,
             temple_ceiling_pressed: [false; 4],
             temple_switch_pressed: false,
@@ -3783,6 +3785,21 @@ impl RoomRun {
             ));
         }
         let event = match self.recovery {
+            Recovery::Active if self.temple_void_wake_locked => {
+                return Ok((
+                    RoomTick {
+                        motion: LocomotionTick {
+                            before_move_grounded: true,
+                            jumped: false,
+                            blocked_x: false,
+                            blocked_y: false,
+                        },
+                        left_bounds: false,
+                        side_exit: None,
+                    },
+                    LifecycleEvent::Active,
+                ));
+            }
             Recovery::Active if self.boost_auto_pause => {
                 self.boost_auto_pause = false;
                 LifecycleEvent::Active

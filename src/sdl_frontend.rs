@@ -2512,6 +2512,20 @@ pub fn play(
                             c"Strawberry debug | lvl_void".as_ptr(),
                         )
                     };
+                } else if let Some(next_room) = room
+                    .mirror_void_return_room(map)
+                    .map_err(|e| e.to_string())?
+                {
+                    room = next_room;
+                    terrain = picture(&room)?;
+                    animation = Animation::default();
+                    ended = false;
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | lvl_c-00".as_ptr(),
+                        )
+                    };
                 } else if let Some(side) = row.side_exit {
                     if let Some(next_room) = follow(&room, side)? {
                         room = next_room;
