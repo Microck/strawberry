@@ -83,28 +83,47 @@ enum BadelineCue {
     Seen,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SecondCue {
-    Watching,
-    Queued,
-    Locked,
+impl BadelineCue {
+    fn locked(self) -> bool {
+        matches!(
+            self,
+            Self::BeforeTextbox(_) | Self::Textbox | Self::AfterTextbox(_)
+        )
+    }
+
+    fn advance(self) -> Self {
+        match self {
+            Self::BeforeTextbox(1) => Self::Textbox,
+            Self::BeforeTextbox(ticks) => Self::BeforeTextbox(ticks - 1),
+            Self::AfterTextbox(1) => Self::Seen,
+            Self::AfterTextbox(ticks) => Self::AfterTextbox(ticks - 1),
+            cue => cue,
+        }
+    }
+
+    fn observe(&mut self, previous: [i32; 2], anchor: [i32; 2]) -> bool {
+        if *self == Self::Queued {
+            *self = Self::BeforeTextbox(TempleBadelineIntro::TEXTBOX_LEAD);
+            return true;
+        }
+        if *self == Self::Watching && shadow_reached(previous, anchor) {
+            *self = Self::Queued;
+        }
+        false
+    }
 }
 
 struct SecondBadelineStop {
     anchor: [i32; 2],
-    cue: SecondCue,
+    cue: BadelineCue,
 }
 
 impl SecondBadelineStop {
+    // The second textbox closes at +25. Ordinary control returns at +59.
+    const AFTER_TEXTBOX: u8 = 34;
+
     fn observe(&mut self, previous: [i32; 2]) -> bool {
-        if self.cue == SecondCue::Queued {
-            self.cue = SecondCue::Locked;
-            return true;
-        }
-        if self.cue == SecondCue::Watching && shadow_reached(previous, self.anchor) {
-            self.cue = SecondCue::Queued;
-        }
-        false
+        self.cue.observe(previous, self.anchor)
     }
 }
 
@@ -170,7 +189,7 @@ impl TempleBadelineIntro {
             .map(|node| {
                 Ok(SecondBadelineStop {
                     anchor: at(node)?,
-                    cue: SecondCue::Watching,
+                    cue: BadelineCue::Watching,
                 })
             })
             .transpose()?;
@@ -182,31 +201,15 @@ impl TempleBadelineIntro {
     }
 
     fn observe(&mut self, previous: [i32; 2]) -> bool {
-        if self.cue == BadelineCue::Queued {
-            self.cue = BadelineCue::BeforeTextbox(Self::TEXTBOX_LEAD);
-            return true;
-        }
-        if self.cue == BadelineCue::Watching && shadow_reached(previous, self.anchor) {
-            self.cue = BadelineCue::Queued;
-        }
-        false
+        self.cue.observe(previous, self.anchor)
     }
 
     fn locked(&self) -> bool {
-        matches!(
-            self.cue,
-            BadelineCue::BeforeTextbox(_) | BadelineCue::Textbox | BadelineCue::AfterTextbox(_)
-        )
+        self.cue.locked()
     }
 
     fn advance(&mut self) {
-        self.cue = match self.cue {
-            BadelineCue::BeforeTextbox(1) => BadelineCue::Textbox,
-            BadelineCue::BeforeTextbox(ticks) => BadelineCue::BeforeTextbox(ticks - 1),
-            BadelineCue::AfterTextbox(1) => BadelineCue::Seen,
-            BadelineCue::AfterTextbox(ticks) => BadelineCue::AfterTextbox(ticks - 1),
-            cue => cue,
-        };
+        self.cue = self.cue.advance();
     }
 }
 
@@ -395,7 +398,27 @@ impl RoomRun {
         self.temple_badeline_intro
             .as_ref()
             .and_then(|scene| scene.second.as_ref())
-            .is_some_and(|second| second.cue == SecondCue::Locked)
+            .is_some_and(|second| second.cue.locked())
+    }
+
+    pub fn temple_badeline_second_dialogue(&self) -> bool {
+        self.temple_badeline_intro
+            .as_ref()
+            .and_then(|scene| scene.second.as_ref())
+            .is_some_and(|second| second.cue == BadelineCue::Textbox)
+    }
+
+    pub fn finish_temple_badeline_second_dialogue(&mut self) -> bool {
+        let Some(second) = self
+            .temple_badeline_intro
+            .as_mut()
+            .and_then(|scene| scene.second.as_mut())
+            .filter(|second| second.cue == BadelineCue::Textbox)
+        else {
+            return false;
+        };
+        second.cue = BadelineCue::AfterTextbox(SecondBadelineStop::AFTER_TEXTBOX);
+        true
     }
 
     pub(super) fn observe_temple_badeline_intro(&mut self, previous: NormalLocomotion) {
@@ -446,9 +469,9 @@ impl RoomRun {
         if scene.locked() {
             scene.advance();
             self.temple_badeline_intro_done = scene.cue == BadelineCue::Seen;
+        } else if let Some(second) = scene.second.as_mut() {
+            second.cue = second.cue.advance();
         }
-        // The second encounter is still a preview boundary. Apply the same
-        // locked settling, but do not replay the first dialogue or release.
         self.actor = actor;
         self.previous_jump_held = input.jump_held;
         Some(RoomTick {
@@ -683,11 +706,28 @@ mod temple_badeline_tests {
         let mut second = first.second.unwrap();
         assert_eq!(second.anchor, [-116, 848]);
         assert!(!second.observe([-184, 866]));
-        assert!(second.cue == SecondCue::Watching);
+        assert!(second.cue == BadelineCue::Watching);
         assert!(!second.observe([-184, 864]));
-        assert!(second.cue == SecondCue::Queued);
+        assert!(second.cue == BadelineCue::Queued);
         assert!(second.observe([-183, 864]));
-        assert!(second.cue == SecondCue::Locked);
+        assert!(second.cue == BadelineCue::BeforeTextbox(TempleBadelineIntro::TEXTBOX_LEAD));
+        assert!(!second.observe([-116, 848]));
+        for _ in 1..TempleBadelineIntro::TEXTBOX_LEAD {
+            second.cue = second.cue.advance();
+            assert!(second.cue.locked() && second.cue != BadelineCue::Textbox);
+        }
+        second.cue = second.cue.advance();
+        for _ in 0..400 {
+            assert!(second.cue == BadelineCue::Textbox && second.cue.locked());
+            second.cue = second.cue.advance();
+        }
+        second.cue = BadelineCue::AfterTextbox(SecondBadelineStop::AFTER_TEXTBOX);
+        for _ in 1..SecondBadelineStop::AFTER_TEXTBOX {
+            second.cue = second.cue.advance();
+            assert!(second.cue.locked());
+        }
+        second.cue = second.cue.advance();
+        assert!(second.cue == BadelineCue::Seen && !second.cue.locked());
         assert!(!second.observe([-116, 848]));
     }
 
