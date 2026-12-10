@@ -31,6 +31,23 @@ const TEXT_PAD: f32 = (BOX_HEIGHT - (TEXT_LINE_HEIGHT * TEXT_LINES) as f32) / 2.
 const LINE_LIMIT: i32 = (BOX_WIDTH - TEXT_PAD * 2.0 - PORTRAIT_SIZE - 2.0 * PORTRAIT_PAD) as i32;
 const EASE_STEP: f32 = REFERENCE_DT / 0.4;
 
+// Natural waits measured with each page left to reveal before the next
+// confirm. An early confirm completes the current reveal, never that page.
+const TEMPLE_BADELINE_READY: [u8; 5] = [88, 31, 106, 49, 108];
+// This conversation's first speaker change opens the next text after its
+// portrait handoff. Confirms during that lead do not carry into the page.
+const TEMPLE_BADELINE_SPEAKER_CHANGE: usize = 2;
+const TEMPLE_BADELINE_SPEAKER_LEAD: u8 = 51;
+
+fn temple_badeline_reveal_done(page: usize, remaining: u8, confirm: bool) -> bool {
+    remaining == 1
+        || (confirm
+            && (page != TEMPLE_BADELINE_SPEAKER_CHANGE
+                || TEMPLE_BADELINE_READY[TEMPLE_BADELINE_SPEAKER_CHANGE] - remaining + 1
+                    >= TEMPLE_BADELINE_SPEAKER_LEAD))
+}
+const TEMPLE_BADELINE_CLOSE: u8 = 26;
+
 struct Glyph {
     part: usize,
     source: Rect,
@@ -154,6 +171,7 @@ pub(super) enum DialogueKind {
     MirrorEntrance,
     MirrorPhone,
     MirrorTheo,
+    TempleBadeline,
 }
 
 fn english_dialogue(content: &Path) -> Result<Vec<u8>, String> {
@@ -284,6 +302,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::MirrorEntrance => "CH5_ENTRANCE",
             DialogueKind::MirrorPhone => "CH5_PHONE",
             DialogueKind::MirrorTheo => "CH5_THEO_MIRROR",
+            DialogueKind::TempleBadeline => "CH5_SHADOW_MADDY_0",
         };
         let plan = if kind == DialogueKind::ResortSuite {
             plan_portrait_dialogue_with_silent_cues(&text, key)
@@ -404,7 +423,10 @@ impl<'a> DialogueAssets<'a> {
                         }
                         DialogueKind::AwakePhone
                         | DialogueKind::ResortHallway(_)
-                        | DialogueKind::MirrorTheo => return Err("unexpected dialogue cue".into()),
+                        | DialogueKind::MirrorTheo
+                        | DialogueKind::TempleBadeline => {
+                            return Err("unexpected dialogue cue".into())
+                        }
                         DialogueKind::ResortSuite => {
                             if [
                                 (3, false),
@@ -466,11 +488,15 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::ResortFarewell => (1, Some("AREACOMPLETE_NORMAL")),
             DialogueKind::AwakePhone
             | DialogueKind::ResortHallway(_)
-            | DialogueKind::MirrorTheo => (0, None),
+            | DialogueKind::MirrorTheo
+            | DialogueKind::TempleBadeline => (0, None),
             DialogueKind::HugeMess(0) => (3, None),
             DialogueKind::ResortSuite => (7, None),
             DialogueKind::HugeMess(_) => (0, None),
         };
+        if kind == DialogueKind::TempleBadeline && steps.len() != TEMPLE_BADELINE_READY.len() {
+            return Err("unsupported Temple Badeline dialogue page count".into());
+        }
         if moves != expected_cues {
             return Err("missing authored dialogue cues".into());
         }
@@ -850,7 +876,14 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
 enum Phase<'a> {
     Next,
     Reveal(RevealClock<'a>),
-    Ready { gate: f32 },
+    TempleReveal {
+        clock: RevealClock<'a>,
+        until_ready: u8,
+    },
+    TempleClose(u8),
+    Ready {
+        gate: f32,
+    },
     Closing,
     Walking,
     CueWait(u16),
@@ -896,6 +929,7 @@ impl<'a> DialogueScene<'a> {
             DialogueKind::MirrorEntrance => room.mirror_entrance_facing().is_some(),
             DialogueKind::MirrorPhone => room.mirror_phone_facing().is_some(),
             DialogueKind::MirrorTheo => room.mirror_theo_dialogue(),
+            DialogueKind::TempleBadeline => room.temple_badeline_intro_dialogue(),
         };
         if !active {
             return Ok(());
@@ -916,6 +950,38 @@ impl<'a> DialogueScene<'a> {
                         Phase::Reveal(clock)
                     }
                 }
+            }
+            Phase::TempleReveal {
+                mut clock,
+                until_ready,
+            } => {
+                self.ease = (self.ease + EASE_STEP).min(1.0);
+                if temple_badeline_reveal_done(self.index, until_ready, confirm) {
+                    let Some(Step::Page(page)) = self.steps.get(self.index) else {
+                        return Err("missing Temple Badeline dialogue page".into());
+                    };
+                    self.visible = Some((self.index, page.parts.len()));
+                    Phase::Ready { gate: 0.0 }
+                } else {
+                    let frame = clock.advance(REFERENCE_DT);
+                    self.visible = Some((self.index, frame.parts_processed));
+                    Phase::TempleReveal {
+                        clock,
+                        until_ready: until_ready - 1,
+                    }
+                }
+            }
+            Phase::TempleClose(1) => {
+                self.ease = 0.0;
+                self.visible = None;
+                if !room.finish_temple_badeline_intro_dialogue() {
+                    return Err("could not finish the Temple Badeline dialogue".into());
+                }
+                Phase::Finished
+            }
+            Phase::TempleClose(ticks) => {
+                self.ease = (self.ease - EASE_STEP).max(0.0);
+                Phase::TempleClose(ticks - 1)
             }
             Phase::Ready { gate } if gate > 0.0 => Phase::Ready {
                 gate: gate - REFERENCE_DT,
@@ -965,6 +1031,14 @@ impl<'a> DialogueScene<'a> {
     fn next_step(&mut self, room: &mut RoomRun) -> Result<Phase<'a>, String> {
         loop {
             match self.steps.get(self.index) {
+                Some(Step::Page(page)) if self.kind == DialogueKind::TempleBadeline => {
+                    let until_ready = *TEMPLE_BADELINE_READY
+                        .get(self.index)
+                        .ok_or("missing Temple Badeline input gate")?;
+                    let clock = RevealClock::new(&page.parts).map_err(|e| e.to_string())?;
+                    self.visible = Some((self.index, 0));
+                    return Ok(Phase::TempleReveal { clock, until_ready });
+                }
                 Some(Step::Page(page)) => {
                     if self.ease > 0.0
                         && self.visible.is_some_and(|(previous, _)| {
@@ -978,6 +1052,9 @@ impl<'a> DialogueScene<'a> {
                     return RevealClock::new(&page.parts)
                         .map(Phase::Reveal)
                         .map_err(|e| e.to_string());
+                }
+                None if self.kind == DialogueKind::TempleBadeline => {
+                    return Ok(Phase::TempleClose(TEMPLE_BADELINE_CLOSE));
                 }
                 Some(Step::Cue { silent: false, .. }) | None if self.ease > 0.0 => {
                     return Ok(Phase::Closing);
@@ -1084,6 +1161,9 @@ impl<'a> DialogueScene<'a> {
                         DialogueKind::MirrorEntrance => room.mirror_entrance_finish(),
                         DialogueKind::MirrorPhone => room.mirror_phone_finish(),
                         DialogueKind::MirrorTheo => room.finish_mirror_theo_dialogue(),
+                        DialogueKind::TempleBadeline => {
+                            room.finish_temple_badeline_intro_dialogue()
+                        }
                         DialogueKind::DreamPhone | DialogueKind::AwakePhone => {
                             room.finish_old_site_phone()
                         }
@@ -1102,6 +1182,20 @@ impl<'a> DialogueScene<'a> {
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn temple_badeline_does_not_buffer_confirm_during_the_speaker_change() {
+        let natural = TEMPLE_BADELINE_READY[2];
+        assert!(!temple_badeline_reveal_done(2, natural - 49, true));
+        assert!(temple_badeline_reveal_done(2, natural - 50, true));
+        assert!(!temple_badeline_reveal_done(2, natural - 50, false));
+        assert!(temple_badeline_reveal_done(2, 1, false));
+        assert!(temple_badeline_reveal_done(
+            1,
+            TEMPLE_BADELINE_READY[1] - 19,
+            true
+        ));
+    }
 
     #[test]
     fn portrait_tags_reject_paths_and_unknown_layouts() {
