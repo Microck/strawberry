@@ -34,8 +34,10 @@ impl RoomRun {
         let world_x = self.bounds.left.checked_add(local_x);
         let world_y = self.bounds.top.checked_add(local_y);
         let temple = self.temple_badeline_intro.is_some()
-            && world_x == Some(-163)
-            && world_y.is_some_and(|y| (2505..=2528).contains(&y));
+            && matches!(
+                (world_x, world_y),
+                (Some(-163), Some(2505..=2528)) | (Some(-147), Some(2481..=2504))
+            );
         let old_site = self.old_site_story
             && self.name == "lvl_end_1"
             && matches!(world_x, Some(485 | 549))
