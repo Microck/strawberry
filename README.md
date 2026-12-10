@@ -11,9 +11,9 @@ starts the grounded mirror scene from the curtain. Both the blank-save and
 standalone replays enter `void`, break three cracked blocks, and turn into
 the west passage. Replays match the original's free horizontal repeat-dash,
 first cracked-block recharge, and seeker slowdown and homing to first
-contact with Madeline. Both Rust routes now return to `c-00` and restore
-ordinary movement after the wake. The lower route and Mirror Temple clear
-remain unfinished.
+contact with Madeline. Both Rust routes wake in `c-00`, make the scripted
+shaft descent, and regain control on the lower floor. The route beyond
+the shaft and Mirror Temple clear remain unfinished.
 Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks

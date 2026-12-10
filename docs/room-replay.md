@@ -275,3 +275,17 @@ first red-booster rooms; exact phone cue timing is not covered.
 The original entrance route also selects the same events in a-00b and
 a-00d. Local playback keeps them across the approach instead of waiting
 until the upper phone room. The original mix and cue timing remain separate.
+
+### Mirror Temple shaft descent
+
+The [scoped replay comparison](https://github.com/Microck/strawberry/pull/555)
+checks the scripted descent after the `c-00` wake. Four paired Linux runs
+compare position and velocity from wake through the lower-floor hold, including
+opposed directions during the fall, an earlier walk-off, and an idle control
+that never triggers the fall. The three falling runs land and release
+control after the same 60-update ground hold as the original. Separate
+rendered blank-save and standalone Rust routes reach that release. The
+five-clear blank save does not change.
+
+This is movement and control timing for those routes, not camera, audio,
+later-room, or chapter-clear verification.
