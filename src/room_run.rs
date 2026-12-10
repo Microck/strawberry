@@ -4292,8 +4292,7 @@ impl RoomRun {
                             self.bounds.top.saturating_add(160),
                         ]
                     } else {
-                        nearest_spawn(level, self.bounds, self.entry)
-                            .ok_or(TerrainError("missing hazard respawn point"))?
+                        self.hazard_retry(map, level, crystal_death)?
                     };
                     Some((SPIKE_RELOAD_TICKS, spawn))
                 } else {

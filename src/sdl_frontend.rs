@@ -2088,7 +2088,11 @@ pub fn play(
                         } else if room.is_rooftop_respawn() {
                             c"Strawberry debug | Oshiro caught up"
                         } else if room.is_temple_crystal_respawn() {
-                            c"Strawberry debug | Hit Temple crystal"
+                            if map.name == "7-Summit" {
+                                c"Strawberry debug | Hit Summit crystal"
+                            } else {
+                                c"Strawberry debug | Hit Temple crystal"
+                            }
                         } else if room.is_dust_respawn() {
                             c"Strawberry debug | Hit resort dust"
                         } else if room.is_fall_respawn() {
