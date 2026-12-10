@@ -446,6 +446,7 @@ enum PreviewChapter {
     GoldenRidge,
     MirrorTemple,
     Epilogue,
+    SummitCheckpoint,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -467,6 +468,7 @@ impl PreviewChapter {
             Self::CelestialResort => "play-resort-preview",
             Self::GoldenRidge => "play-ridge-preview",
             Self::MirrorTemple => "play-mirror-temple-preview",
+            Self::SummitCheckpoint => "play-summit-checkpoint-preview",
             Self::Epilogue => "play-epilogue-preview",
         }
     }
@@ -479,6 +481,7 @@ impl PreviewChapter {
             Self::CelestialResort => ("Maps/3-CelestialResort.bin", "lvl_s0"),
             Self::GoldenRidge => ("Maps/4-GoldenRidge.bin", "lvl_a-00"),
             Self::MirrorTemple => ("Maps/5-MirrorTemple.bin", "lvl_a-00b"),
+            Self::SummitCheckpoint => ("Maps/7-Summit.bin", "lvl_a-00"),
             Self::Epilogue => ("Maps/8-Epilogue.bin", "lvl_outside"),
         }
     }
@@ -526,11 +529,16 @@ fn play_chapter(
         "chapter map",
     )?;
     let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
+    let summit_checkpoint = matches!(chapter, PreviewChapter::SummitCheckpoint);
+    if summit_checkpoint && map.name != "7-Summit" {
+        return Err("expected the Summit A-side map".into());
+    }
     let [x, y] = match chapter {
         PreviewChapter::OldSite
         | PreviewChapter::CelestialResort
         | PreviewChapter::GoldenRidge
-        | PreviewChapter::MirrorTemple => RoomRun::spawn_at(&map, room, 0),
+        | PreviewChapter::MirrorTemple
+        | PreviewChapter::SummitCheckpoint => RoomRun::spawn_at(&map, room, 0),
         _ => RoomRun::single_spawn(&map, room),
     }
     .map_err(|e| e.to_string())?;
@@ -540,12 +548,14 @@ fn play_chapter(
         vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
     };
     let prologue = matches!(chapter, PreviewChapter::Prologue);
+    let graphics = content.join("Graphics");
     play_viewport(
         &map,
         room,
         actor,
         None,
-        Some(&content.join("Graphics")),
+        // The isolated checkpoint is a geometry-only debug preview.
+        (!summit_checkpoint).then_some(graphics.as_path()),
         PreviewOptions {
             grab_mode,
             story: prologue.then_some(content),
@@ -558,7 +568,7 @@ fn play_chapter(
             mirror_intro: matches!(chapter, PreviewChapter::MirrorTemple).then_some(content),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
             dream_dash: false,
-            follow: true,
+            follow: !summit_checkpoint,
             ordinary_dash: !prologue,
             campaign,
         },
@@ -773,7 +783,7 @@ fn run() -> Result<ExitCode, String> {
                 println!("usage: strawberry-parity {CAMPAIGN_USAGE} {GRAB_MODE_USAGE}");
                 for chapter in PreviewChapter::ALL
                     .into_iter()
-                    .chain([PreviewChapter::Epilogue])
+                    .chain([PreviewChapter::Epilogue, PreviewChapter::SummitCheckpoint])
                 {
                     println!(
                         "usage: strawberry-parity {} <content-dir> {GRAB_MODE_USAGE}",
@@ -823,6 +833,10 @@ fn run() -> Result<ExitCode, String> {
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-epilogue-preview") => {
             return play_chapter_preview(args, PreviewChapter::Epilogue)
+        }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-summit-checkpoint-preview") => {
+            return play_chapter_preview(args, PreviewChapter::SummitCheckpoint)
         }
         Some("map-info") => {
             let (Some(path), None) = (args.next(), args.next()) else {
