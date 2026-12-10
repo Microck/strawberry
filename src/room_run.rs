@@ -4114,11 +4114,10 @@ impl RoomRun {
                     && self.ordinary_dash.is_some()
                     && right_neighbor() == Some("lvl_c-01");
                 let old_site_seam = map.name == "2-OldSite"
-                    && self.name == "lvl_end_0"
                     && self.old_site_story
                     && self.timed_side_handoffs
                     && self.ordinary_dash.is_some()
-                    && right_neighbor() == Some("lvl_end_1");
+                    && self.old_site_awake_pair(right_neighbor());
                 if temple_seam || old_site_seam {
                     // The edge-crossing update still belongs to the source room.
                     // Preserve that ordinary pose and begin the room change next.
@@ -6196,7 +6195,7 @@ impl RoomRun {
         let old_site_awake_entry = self.old_site_awake_departure
             && map.name == "2-OldSite"
             && side == SideExit::Right
-            && name == "lvl_end_1";
+            && self.old_site_awake_pair(Some(name));
         if (self.timed_side_handoffs || temple_c01_entry)
             && self.ordinary_dash.is_some()
             && self.actor.vertical.axis.position() == y
@@ -6207,6 +6206,9 @@ impl RoomRun {
                 remaining: 40,
             });
             next.actor = self.actor;
+            if old_site_awake_entry && name == "lvl_end_2" {
+                next.actor.vertical.axis = PixelAxis::new(y);
+            }
             next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
                 dream_flight: None,
                 dream_hitstop: 0,
