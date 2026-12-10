@@ -1,13 +1,136 @@
 //! Chapter-local timing for the first Core A-side Crystal Heart gate.
 //!
-//! The caller owns presentation timing, verified inventory and slab collision.
+//! The caller owns presentation timing, verified inventory and collision.
 //! This controller starts at the first *eligible* gate update, not room entry.
+
+use crate::map::{Map, Node, Value};
 
 const REQUIRED: u8 = 4;
 const DT: f32 = 0.016_666_7;
 const RANGE: f32 = 80.0;
 const TRAVEL: f32 = 24.0;
 const FIRST_MOTION_AFTER_OPEN: u16 = 38;
+
+/// The two measured solid bodies, in world pixels as `[left, top, right, bottom]`.
+/// The lower solid stays present during and after opening and still supports feet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CoreGateSlabs {
+    pub upper: [i32; 4],
+    pub lower: [i32; 4],
+}
+
+/// Binds the chapter-local gate clock and its two measured solid bodies to an
+/// actual decoded Core A-side entrance room. It does not modify room physics.
+#[derive(Debug)]
+pub struct CoreGateRoom {
+    gate: CoreHeartGate,
+    closed: CoreGateSlabs,
+}
+
+impl CoreGateRoom {
+    /// Accept only the measured door in Core A's `lvl_02`. `count` is the
+    /// independently verified active inventory, not the map's requirement.
+    pub fn from_map(
+        map: &Map<'_>,
+        room_name: &str,
+        count: Option<VerifiedHeartCount>,
+    ) -> Option<Self> {
+        if map.name != "9-Core" || room_name != "lvl_02" {
+            return None;
+        }
+        let levels = gate_child(&map.root, "levels")?;
+        let room = only(levels.children.iter().filter(|room| {
+            room.name == "level"
+                && matches!(gate_field(room, "name"), Some(Value::Text(name)) if name == room_name)
+        }))?;
+        let entities = gate_child(room, "entities")?;
+        let door = gate_child(entities, "heartGemDoor")?;
+        let deck = gate_child(door, "node")?;
+        let x = gate_integer(door, "x")?;
+        let y = gate_integer(door, "y")?;
+        let right = x.checked_add(40)?;
+        let bottom = y.checked_add(64)?;
+        let room_height = gate_integer(room, "height")?;
+        if gate_integer(door, "requires")? != i32::from(REQUIRED)
+            || gate_integer(door, "width")? != 40
+            || gate_integer(door, "height")? != 64
+            || room_height != 184
+            || x < 0
+            || y < 0
+            || x % 8 != 0
+            || y % 8 != 0
+            || gate_integer(deck, "x")? != x
+            || gate_integer(deck, "y")? != y.checked_add(24)?
+            || right > gate_integer(room, "width")?
+            || bottom != room_height
+        {
+            return None;
+        }
+        let room_x = gate_integer(room, "x")?;
+        let room_y = gate_integer(room, "y")?;
+        let left = room_x.checked_add(x)?;
+        let right = room_x.checked_add(right)?;
+        let center_x = left.checked_add(20)?;
+        // Keep integer origin and center exactly representable in the clock.
+        if left.unsigned_abs() > (1 << 24) || right.unsigned_abs() > (1 << 24) {
+            return None;
+        }
+        let split = room_y.checked_add(y)?;
+        let top_cap = room_y.checked_sub(32)?;
+        let bottom_cap = room_y.checked_add(room_height)?.checked_add(28)?;
+        // Preflight even the furthest bounds; `slabs` never clips a solid.
+        top_cap.checked_sub(24)?;
+        bottom_cap.checked_add(24)?;
+        Some(Self {
+            gate: CoreHeartGate::new(left as f32, center_x as f32, count)?,
+            closed: CoreGateSlabs {
+                upper: [left, top_cap, right, split],
+                lower: [left, split, right, bottom_cap],
+            },
+        })
+    }
+
+    /// Advance the original controller only after the presentation is eligible.
+    pub fn step(&mut self, player_x: Option<f32>) -> bool {
+        self.gate.step(player_x)
+    }
+
+    pub fn sample(&self) -> GateSample {
+        self.gate.sample()
+    }
+
+    pub fn slabs(&self) -> CoreGateSlabs {
+        let mut slabs = self.closed;
+        let sample = self.gate.sample();
+        for i in [1, 3] {
+            slabs.upper[i] += sample.upper_shift_y;
+            slabs.lower[i] += sample.lower_shift_y;
+        }
+        slabs
+    }
+}
+
+fn only<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn gate_child<'n, 'a>(parent: &'n Node<'a>, name: &str) -> Option<&'n Node<'a>> {
+    only(parent.children.iter().filter(|node| node.name == name))
+}
+
+fn gate_field<'n, 'a>(node: &'n Node<'a>, name: &str) -> Option<&'n Value<'a>> {
+    only(node.attributes.iter().filter(|(key, _)| *key == name)).map(|(_, value)| value)
+}
+
+fn gate_integer(node: &Node<'_>, name: &str) -> Option<i32> {
+    match gate_field(node, name)? {
+        Value::Byte(n) => Some(i32::from(*n)),
+        Value::Short(n) => Some(i32::from(*n)),
+        Value::Int(n) => Some(*n),
+        _ => None,
+    }
+}
 
 /// Snapshot of registered collectible hearts from the active slot.
 /// Validation checks the range only: the provider must establish authority.
@@ -135,7 +258,144 @@ impl CoreHeartGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::{borrow::Cow, cell::Cell};
+
+    fn node(
+        name: &'static str,
+        attributes: Vec<(&'static str, Value<'static>)>,
+        children: Vec<Node<'static>>,
+    ) -> Node<'static> {
+        Node {
+            name,
+            attributes,
+            children,
+        }
+    }
+
+    fn map_fixture() -> Map<'static> {
+        let deck = node(
+            "node",
+            vec![("x", Value::Byte(40)), ("y", Value::Short(144))],
+            vec![],
+        );
+        let door = node(
+            "heartGemDoor",
+            vec![
+                ("x", Value::Byte(40)),
+                ("y", Value::Short(120)),
+                ("width", Value::Byte(40)),
+                ("height", Value::Short(64)),
+                ("requires", Value::Byte(4)),
+            ],
+            vec![deck],
+        );
+        let room = node(
+            "level",
+            vec![
+                ("name", Value::Text(Cow::Borrowed("lvl_02"))),
+                ("x", Value::Int(560)),
+                ("y", Value::Int(-80)),
+                ("width", Value::Short(128)),
+                ("height", Value::Short(184)),
+            ],
+            vec![node("entities", vec![], vec![door])],
+        );
+        Map {
+            name: "9-Core",
+            root: node("Map", vec![], vec![node("levels", vec![], vec![room])]),
+        }
+    }
+
+    #[test]
+    fn map_binds_one_scoped_gate_to_two_supporting_solids_during_travel() {
+        let map = map_fixture();
+        let load = |count| CoreGateRoom::from_map(&map, "lvl_02", count).unwrap();
+        let closed = CoreGateSlabs {
+            upper: [600, -112, 640, 40],
+            lower: [600, 40, 640, 132],
+        };
+        for count in [None, Some(3)] {
+            let mut gate = load(VerifiedHeartCount::from_active_inventory(|| count));
+            for _ in 0..400 {
+                assert!(!gate.step(Some(570.0)));
+                assert_eq!(gate.slabs(), closed);
+            }
+        }
+        let mut gate = load(VerifiedHeartCount::from_active_inventory(|| Some(4)));
+        assert_eq!(gate.slabs(), closed);
+        assert!((1..=200).any(|_| gate.step(Some(570.0))));
+        assert_eq!(gate.slabs(), closed);
+        let overlaps =
+            |[l, t, r, b]: [i32; 4], top, bottom| l < 616 && 608 < r && t < bottom && top < b;
+        for age in 1..=97 {
+            assert!(!gate.step(None));
+            let now = gate.slabs();
+            let shift = gate.sample().lower_shift_y;
+            assert_eq!(now.upper, [600, -112 - shift, 640, 40 - shift]);
+            assert_eq!(now.lower, [600, 40 + shift, 640, 132 + shift]);
+            assert_eq!(overlaps(now.lower, 53, 64), age != 97);
+        }
+        // Feet touch the lower solid at its authored target; one more pixel down collides.
+        let open = gate.slabs();
+        assert!(!overlaps(open.upper, 53, 64) && !overlaps(open.lower, 53, 64));
+        assert!(overlaps(open.lower, 54, 65));
+        assert_eq!(
+            load(VerifiedHeartCount::from_active_inventory(|| Some(3))).slabs(),
+            closed
+        );
+    }
+
+    #[test]
+    fn map_gate_rejects_wrong_side_duplicates_bad_node_and_invalid_bounds() {
+        let mut map = map_fixture();
+        assert!(CoreGateRoom::from_map(&map, "lvl_a-00", None).is_none());
+        map.name = "9H-Core";
+        assert!(CoreGateRoom::from_map(&map, "lvl_02", None).is_none());
+
+        for (attr, value) in [
+            ("width", Value::Byte(39)),
+            ("height", Value::Byte(63)),
+            ("requires", Value::Byte(3)),
+            ("x", Value::Int(i32::MAX)),
+            ("y", Value::Int(-8)),
+            ("x", Value::Float(40.0)),
+        ] {
+            let mut map = map_fixture();
+            let door = &mut map.root.children[0].children[0].children[0].children[0];
+            door.attributes
+                .iter_mut()
+                .find(|(k, _)| *k == attr)
+                .unwrap()
+                .1 = value;
+            assert!(
+                CoreGateRoom::from_map(&map, "lvl_02", None).is_none(),
+                "{attr}"
+            );
+        }
+        let mut map = map_fixture();
+        map.root.children[0].children[0].children[0]
+            .children
+            .push(node("heartGemDoor", vec![], vec![]));
+        assert!(CoreGateRoom::from_map(&map, "lvl_02", None).is_none());
+
+        let mut map = map_fixture();
+        let door = &mut map.root.children[0].children[0].children[0].children[0];
+        door.attributes.push(("requires", Value::Byte(4)));
+        assert!(CoreGateRoom::from_map(&map, "lvl_02", None).is_none());
+
+        let mut map = map_fixture();
+        let door = &mut map.root.children[0].children[0].children[0].children[0];
+        door.children[0].attributes[1].1 = Value::Byte(145);
+        assert!(CoreGateRoom::from_map(&map, "lvl_02", None).is_none());
+        let door = &mut map.root.children[0].children[0].children[0].children[0];
+        door.children[0].attributes[1].1 = Value::Byte(144);
+        door.children.push(node("node", vec![], vec![]));
+        assert!(CoreGateRoom::from_map(&map, "lvl_02", None).is_none());
+
+        let mut map = map_fixture();
+        map.root.children[0].children[0].attributes[2].1 = Value::Int(i32::MIN + 16);
+        assert!(CoreGateRoom::from_map(&map, "lvl_02", None).is_none());
+    }
 
     fn gate(count: Option<i32>) -> CoreHeartGate {
         CoreHeartGate::new(
