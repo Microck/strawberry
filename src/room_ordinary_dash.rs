@@ -12,6 +12,13 @@ use crate::{
 use super::{DashButtons, GripInput, RoomInput, RoomRun, RoomTick, REFERENCE_DT};
 
 impl RoomRun {
+    pub(super) fn old_site_awake_pair(&self, destination: Option<&str>) -> bool {
+        matches!(
+            (self.name.as_str(), destination),
+            ("lvl_end_0", Some("lvl_end_1")) | ("lvl_end_1", Some("lvl_end_2"))
+        )
+    }
+
     // These authored faces use the existing ordinary retention clock only
     // when the standing horizontal sweep actually clips the foreground.
     pub(super) fn east_lip_retention(
@@ -616,8 +623,7 @@ impl RoomRun {
 mod old_site_awake_handoff_tests {
     use super::super::*;
 
-    #[test]
-    fn old_site_awake_seam_preserves_source_then_enters_at_lock_39() {
+    fn seam_map<'a>(from: &'static str, to: &'static str) -> Map<'a> {
         let room = |name, x| Node {
             name: "level",
             attributes: vec![
@@ -636,7 +642,7 @@ mod old_site_awake_handoff_tests {
                 children: vec![],
             }],
         };
-        let mut map = Map {
+        Map {
             name: "2-OldSite",
             root: Node {
                 name: "Map",
@@ -644,10 +650,15 @@ mod old_site_awake_handoff_tests {
                 children: vec![Node {
                     name: "levels",
                     attributes: vec![],
-                    children: vec![room("lvl_end_0".into(), 0), room("lvl_end_1".into(), 96)],
+                    children: vec![room(from.into(), 0), room(to.into(), 96)],
                 }],
             },
-        };
+        }
+    }
+
+    #[test]
+    fn old_site_awake_seam_preserves_source_then_enters_at_lock_39() {
+        let mut map = seam_map("lvl_end_0", "lvl_end_1");
         let actor = NormalLocomotion {
             horizontal: PixelAxis::new(91),
             horizontal_speed: 90.0,
@@ -719,5 +730,87 @@ mod old_site_awake_handoff_tests {
                 40
             );
         }
+    }
+
+    #[test]
+    fn old_site_airborne_seam_drops_y_remainder_only_on_real_arrival() {
+        let map = seam_map("lvl_end_1", "lvl_end_2");
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(91),
+            horizontal_speed: 90.0,
+            vertical: NormalVertical::new(PixelAxis::from_snapshot(17, 0.125).unwrap(), 60.0),
+        };
+        let build = |story| {
+            let mut source = RoomRun::load(&map, "lvl_end_1", actor).unwrap();
+            source.enable_ordinary_dash();
+            source.enable_timed_side_handoffs();
+            if story {
+                source.enable_old_site_story(&map).unwrap();
+            }
+            source
+        };
+        let step = |run: &mut RoomRun, direction, jump_held| {
+            run.step_with_dash_buttons_lifecycle(
+                &map,
+                RoomInput {
+                    direction,
+                    jump_held,
+                },
+                GripInput::default(),
+                Default::default(),
+            )
+            .unwrap()
+            .0
+        };
+
+        let mut source = build(true);
+        assert!(step(&mut source, Direction::Right, false)
+            .side_exit
+            .is_none());
+        assert_eq!(source.name, "lvl_end_1");
+        assert!(source.old_site_awake_departure && !source.ended);
+        assert!(source.enter_side_room(&map, SideExit::Right).is_err());
+        let edge = source.actor;
+        assert_ne!(edge.vertical.axis.remainder(), 0.0);
+        assert!(edge.vertical.speed > 60.0);
+        assert_eq!(
+            step(&mut source, Direction::Left, true).side_exit,
+            Some(SideExit::Right)
+        );
+        assert_eq!(source.actor, edge);
+
+        let mut destination = source.enter_side_room(&map, SideExit::Right).unwrap();
+        assert_eq!(destination.name, "lvl_end_2");
+        assert_eq!(destination.horizontal_handoff.unwrap().remaining, 39);
+        assert_eq!(
+            destination.actor.horizontal.position(),
+            edge.horizontal.position() + 1
+        );
+        assert_eq!(
+            destination.actor.vertical.axis,
+            PixelAxis::new(edge.vertical.axis.position())
+        );
+        assert_eq!(destination.actor.vertical.speed, edge.vertical.speed);
+        assert_eq!(destination.actor.horizontal_speed, edge.horizontal_speed);
+        for remaining in (0..39).rev() {
+            let row = step(&mut destination, Direction::Left, true);
+            assert!(!row.motion.jumped && row.side_exit.is_none());
+            assert_eq!(
+                destination.horizontal_handoff.map_or(0, |h| h.remaining),
+                remaining
+            );
+        }
+        let y = destination.actor.vertical.axis.position();
+        step(&mut destination, Direction::Right, false);
+        assert!(destination.actor.vertical.axis.position() > y);
+
+        let mut map_only = build(false);
+        assert_eq!(
+            step(&mut map_only, Direction::Right, false).side_exit,
+            Some(SideExit::Right)
+        );
+        let ordinary = map_only.enter_side_room(&map, SideExit::Right).unwrap();
+        assert_eq!(ordinary.horizontal_handoff.unwrap().remaining, 40);
+        assert_eq!(ordinary.actor, map_only.actor);
     }
 }
