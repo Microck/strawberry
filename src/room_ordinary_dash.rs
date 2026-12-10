@@ -5,44 +5,13 @@ use std::cell::Cell;
 use crate::{
     climb::ClimbMotion,
     dash::{DashAim, DashTick, OrdinaryDash, VerticalAim},
-    locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
+    locomotion::{CollisionProbe, LocomotionTick},
     movement::{Direction, PixelAxis},
-    vertical::JumpInput,
 };
 
-use super::{DashButtons, GripInput, GripState, RoomInput, RoomRun, RoomTick, REFERENCE_DT};
+use super::{DashButtons, GripInput, RoomInput, RoomRun, RoomTick, REFERENCE_DT};
 
 impl RoomRun {
-    // Keep ordinary correction scoped to observed authored ceiling apertures.
-    pub(super) fn measured_upward_corner(
-        &self,
-        direction: Direction,
-        grip: GripState,
-        actor: NormalLocomotion,
-        jump: JumpInput,
-    ) -> bool {
-        let x = actor.horizontal.position();
-        let y = actor.vertical.axis.position();
-        if self.name == "lvl_b-01b"
-            && grip.returning_swap_rise
-            && y == -172
-            && (3614..=3618).contains(&x)
-        {
-            return true;
-        }
-        // City room 2: the ordinary held rise reaches the east end of
-        // this ceiling lip. The normal integrator still requires an
-        // actual blocked upward sweep and a free standing position.
-        self.city_rise_corner
-            && !grip.crouched
-            && jump.held
-            && !jump.pressed
-            && direction != Direction::Left
-            && actor.horizontal_speed > 0.0
-            && actor.vertical.speed < 0.0
-            && (x, y) == (513, -77)
-    }
-
     // This verified foreground face uses the ordinary retention clock when
     // horizontal movement actually contacts it, including on approach.
     pub(super) fn temple_east_lip_retention(
@@ -637,76 +606,6 @@ impl RoomRun {
             left_bounds,
             side_exit,
         })
-    }
-}
-
-#[cfg(test)]
-mod city_rise_corner_tests {
-    use super::super::*;
-
-    #[test]
-    fn held_city_rise_clears_only_the_scoped_rightward_aperture() {
-        for (chapter, tiles, speed, expected_x, clears) in [
-            ("1-ForsakenCity", "000100000000", 104.0, 516, true),
-            ("1-ForsakenCity", "000110000000", 104.0, 514, false),
-            ("1-ForsakenCity", "000010000000", -104.0, 511, false),
-            ("Other", "000100000000", 104.0, 514, false),
-        ] {
-            let map = Map {
-                name: chapter,
-                root: Node {
-                    name: "Map",
-                    attributes: vec![],
-                    children: vec![Node {
-                        name: "levels",
-                        attributes: vec![],
-                        children: vec![Node {
-                            name: "level",
-                            attributes: vec![
-                                ("name", Value::Text("lvl_2".into())),
-                                ("x", Value::Int(480)),
-                                ("y", Value::Int(-128)),
-                                ("width", Value::Int(96)),
-                                ("height", Value::Int(96)),
-                            ],
-                            children: vec![Node {
-                                name: "solids",
-                                attributes: vec![(
-                                    "innerText",
-                                    Value::Text(format!("0\n0\n0\n0\n{tiles}").into()),
-                                )],
-                                children: vec![],
-                            }],
-                        }],
-                    }],
-                },
-            };
-            let mut actor = NormalLocomotion {
-                horizontal: PixelAxis::from_snapshot(513, -0.175).unwrap(),
-                horizontal_speed: speed,
-                vertical: NormalVertical::new(PixelAxis::from_snapshot(-77, 0.333).unwrap(), 0.0),
-            };
-            actor.vertical.start_held_rise(-105.0);
-            let mut room = RoomRun::load(&map, "lvl_2", actor).unwrap();
-            room.previous_jump_held = true;
-            let tick = room
-                .step_with_grip(
-                    RoomInput {
-                        jump_held: true,
-                        direction: Direction::Neutral,
-                    },
-                    GripInput::default(),
-                )
-                .unwrap();
-            assert!(!tick.motion.jumped && !tick.motion.before_move_grounded);
-            assert_eq!(tick.motion.blocked_y, !clears);
-            assert_eq!(room.actor.horizontal.position(), expected_x);
-            assert_eq!(
-                room.actor.vertical.axis.position(),
-                if clears { -78 } else { -77 }
-            );
-            assert_eq!(room.actor.vertical.speed, if clears { -105.0 } else { 0.0 });
-        }
     }
 }
 
