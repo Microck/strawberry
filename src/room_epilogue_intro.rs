@@ -5,6 +5,86 @@
 //! must not replay it. Terrain, camera, animation and chapter flow belong to
 //! the caller.
 
+use super::Bounds;
+use crate::{
+    map::{Node, Value},
+    room_collision::{coord, SolidRect},
+    terrain::TerrainError,
+};
+
+/// First outside cabin cue only. The inside transfer and dialogue are not part
+/// of this preview state.
+#[derive(Clone, Copy)]
+pub(super) struct CabinDoor {
+    trigger: SolidRect,
+    locked: bool,
+}
+
+impl CabinDoor {
+    pub(super) fn load(room: &Node<'_>, bounds: Bounds) -> Result<Option<Self>, TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid Epilogue cabin door trigger");
+        let mut triggers = room
+            .children
+            .iter()
+            .filter(|node| node.name == "triggers")
+            .flat_map(|node| &node.children)
+            .filter(|node| {
+                node.name == "eventTrigger"
+                    && node.attributes.iter().any(|(key, value)| {
+                        *key == "event"
+                            && matches!(value, Value::Text(event) if event == "ch8_door")
+                    })
+            });
+        let Some(node) = triggers.next() else {
+            return Ok(None);
+        };
+        if triggers.next().is_some() {
+            return Err(BAD);
+        }
+        let left = coord(node, "x")
+            .and_then(|x| bounds.left.checked_add(x))
+            .ok_or(BAD)?;
+        let top = coord(node, "y")
+            .and_then(|y| bounds.top.checked_add(y))
+            .ok_or(BAD)?;
+        let right = coord(node, "width")
+            .filter(|&w| w > 0)
+            .and_then(|w| left.checked_add(w))
+            .ok_or(BAD)?;
+        let bottom = coord(node, "height")
+            .filter(|&h| h > 0)
+            .and_then(|h| top.checked_add(h))
+            .ok_or(BAD)?;
+        Ok(Some(Self {
+            trigger: SolidRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            locked: false,
+        }))
+    }
+
+    pub(super) fn overlaps(self, x: i32, feet: i32, height: i32) -> bool {
+        !self.locked
+            && self.trigger.overlaps(
+                x.saturating_sub(4),
+                feet.saturating_sub(height),
+                x.saturating_add(4),
+                feet,
+            )
+    }
+
+    pub(super) fn locked(self) -> bool {
+        self.locked
+    }
+
+    pub(super) fn lock(&mut self) {
+        self.locked = true;
+    }
+}
+
 const APPROACH_OFFSET: i32 = 40;
 const HOLD_UPDATES: u8 = 19;
 const WALK_UPDATES: u8 = 36;
@@ -79,6 +159,46 @@ impl EpilogueIntro {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cabin_event_uses_authored_bounds_and_strict_hull_contact_once() {
+        let marker = |event: &'static str| Node {
+            name: "eventTrigger",
+            attributes: vec![
+                ("event", Value::Text(event.into())),
+                ("x", Value::Byte(20)),
+                ("y", Value::Byte(32)),
+                ("width", Value::Byte(16)),
+                ("height", Value::Byte(24)),
+            ],
+            children: vec![],
+        };
+        let mut room = Node {
+            name: "level",
+            attributes: vec![],
+            children: vec![Node {
+                name: "triggers",
+                attributes: vec![],
+                children: vec![marker("other")],
+            }],
+        };
+        let bounds = Bounds {
+            left: -64,
+            top: -32,
+            right: 0,
+            bottom: 32,
+        };
+        assert!(CabinDoor::load(&room, bounds).unwrap().is_none());
+        room.children[0].children.push(marker("ch8_door"));
+        let mut door = CabinDoor::load(&room, bounds).unwrap().unwrap();
+        assert!(!door.overlaps(-24, 24, 11)); // Just touches the east face.
+        assert!(!door.overlaps(-26, 0, 11)); // Feet just touch the top.
+        assert!(door.overlaps(-25, 24, 11));
+        door.lock();
+        assert!(door.locked() && !door.overlaps(-25, 24, 11));
+        room.children[0].children.push(marker("ch8_door"));
+        assert!(CabinDoor::load(&room, bounds).is_err());
+    }
 
     fn world_x(row: EpilogueIntroFrame) -> f32 {
         row.x as f32 + row.carry_x

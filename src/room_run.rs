@@ -590,6 +590,7 @@ pub struct RoomRun {
     city_ending: Option<CityEnding>,
     old_site_wake: Option<u8>,
     epilogue_intro: Option<room_epilogue_intro::EpilogueIntro>,
+    epilogue_cabin: Option<room_epilogue_intro::CabinDoor>,
     neighbors: Vec<(String, Bounds)>,
     ended: bool,
 }
@@ -1004,6 +1005,11 @@ impl RoomRun {
             city_ending: None,
             old_site_wake: None,
             epilogue_intro: None,
+            epilogue_cabin: if (map.name, name) == ("8-Epilogue", "lvl_outside") {
+                room_epilogue_intro::CabinDoor::load(room, bounds)?
+            } else {
+                None
+            },
             neighbors,
             ended: false,
         })
@@ -2933,6 +2939,11 @@ impl RoomRun {
         Ok(())
     }
 
+    pub fn epilogue_cabin_locked(&self) -> bool {
+        self.epilogue_cabin
+            .is_some_and(room_epilogue_intro::CabinDoor::locked)
+    }
+
     fn set_epilogue_intro_position(
         &mut self,
         frame: room_epilogue_intro::EpilogueIntroFrame,
@@ -3846,6 +3857,24 @@ impl RoomRun {
                 ));
             }
             Recovery::Active => {
+                if self.epilogue_cabin_locked() {
+                    self.previous_jump_held = input.jump_held;
+                    self.actor.horizontal_speed = 0.0;
+                    self.actor.vertical.speed = 0.0;
+                    return Ok((
+                        RoomTick {
+                            motion: LocomotionTick {
+                                before_move_grounded: true,
+                                jumped: false,
+                                blocked_x: false,
+                                blocked_y: false,
+                            },
+                            left_bounds: false,
+                            side_exit: None,
+                        },
+                        LifecycleEvent::Active,
+                    ));
+                }
                 if self.mirror_b16_scene_locked() {
                     let row = self
                         .step_b16_scene_lead(input)
@@ -3976,6 +4005,15 @@ impl RoomRun {
                     // This room timer advances even during the short dash pause.
                     self.advance_b16_curtain();
                 }
+                // The first cue uses the settled hull from the preceding update.
+                // Keep this update's normal approach intact before taking control.
+                let cabin_cue = self.epilogue_cabin.is_some_and(|door| {
+                    door.overlaps(
+                        self.actor.horizontal.position(),
+                        self.actor.vertical.axis.position(),
+                        self.collider_height(),
+                    )
+                });
                 let before_clouds = self.actor;
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
@@ -4190,6 +4228,15 @@ impl RoomRun {
                             scene.start();
                             self.grip.current = None;
                             self.grip.crouched = false;
+                        }
+                    }
+                    if let Some(door) = self.epilogue_cabin.as_mut().filter(|_| cabin_cue) {
+                        door.lock();
+                        self.grip.current = None;
+                        self.jump_buffer = self.jump_buffer.map(|_| 0.0);
+                        if let Some(dash) = self.ordinary_dash.as_mut() {
+                            dash.active = None;
+                            dash.button_buffer = 0.0;
                         }
                     }
                     self.sample_city_ending();

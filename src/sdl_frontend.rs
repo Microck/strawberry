@@ -1814,6 +1814,7 @@ pub fn play(
                 }
             } else if !ended {
                 let waking_before = room.old_site_wake_frame().is_some();
+                let cabin_before = room.epilogue_cabin_locked();
                 let mirror_before = room.dream_mirror_cinematic();
                 let badeline_before = room.badeline_intro_active();
                 let lobby_before = room.resort_lobby_phase();
@@ -1915,6 +1916,14 @@ pub fn play(
                         LifecycleEvent::Active,
                     )
                 };
+                if !cabin_before && room.epilogue_cabin_locked() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Epilogue cabin controls locked".as_ptr(),
+                        )
+                    };
+                }
                 if row.motion.jumped && row.motion.before_move_grounded && room.has_ordinary_dash()
                 {
                     if let Some(audio) = &audio {
