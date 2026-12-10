@@ -1432,6 +1432,7 @@ pub enum SceneContent<'a> {
     Resort(&'a Path),
     Ridge(&'a Path),
     MirrorTemple(&'a Path),
+    Epilogue(&'a Path),
 }
 
 fn scene_track(
@@ -1452,6 +1453,7 @@ fn scene_track(
         }
         SceneContent::Resort(_) => Some(Track::ResortIntro),
         SceneContent::Ridge(_) => ridge_track,
+        SceneContent::Epilogue(_) => None,
         SceneContent::MirrorTemple(_) => local_audio::temple_tracks(&room.name).0,
         SceneContent::Prologue(_) => Some(Track::Prologue),
         SceneContent::Campfire(_) => Some(Track::City),
@@ -1544,9 +1546,8 @@ pub fn play(
         Some(SceneContent::OldSite(dir)) => (Some(dir), DialogueKind::Badeline),
         Some(SceneContent::MirrorTemple(dir)) => (Some(dir), DialogueKind::MirrorEntrance),
         Some(SceneContent::Prologue(dir)) => (Some(dir), DialogueKind::Prologue),
-        Some(SceneContent::Resort(_) | SceneContent::Ridge(_)) | None => {
-            (None, DialogueKind::Prologue)
-        }
+        Some(SceneContent::Resort(_) | SceneContent::Ridge(_) | SceneContent::Epilogue(_))
+        | None => (None, DialogueKind::Prologue),
     };
     let dialogue = story_path
         .map(|dir| DialogueAssets::load(&renderer, dir, dialogue_kind))
@@ -1559,6 +1560,12 @@ pub fn play(
     let mut temple_phone_prompt = false;
     let temple_theo_assets = OnceCell::new();
     let mut temple_theo_dialogue: Option<DialogueScene<'_>> = None;
+    let cabin_content = match story_content.as_ref() {
+        Some(SceneContent::Epilogue(content)) => Some(*content),
+        _ => None,
+    };
+    let cabin_assets = OnceCell::new();
+    let mut cabin_dialogue = None;
     let temple_badeline_assets = OnceCell::new();
     let mut temple_badeline_dialogue: Option<DialogueScene<'_>> = None;
     let lobby_assets = OnceCell::new();
@@ -1707,6 +1714,7 @@ pub fn play(
                             temple_phone_dialogue = None;
                             temple_theo_dialogue = None;
                             temple_badeline_dialogue = None;
+                            cabin_dialogue = None;
                             temple_phone_prompt = false;
                             lobby_dialogue = None;
                             hallway_dialogue = None;
@@ -1946,6 +1954,29 @@ pub fn play(
                             c"Strawberry debug | Epilogue cabin first textbox cue".as_ptr(),
                         )
                     };
+                }
+                if let Some(content) = cabin_content.filter(|_| room.epilogue_cabin_textbox_ready())
+                {
+                    let kind = DialogueKind::EpilogueCabin;
+                    if cabin_assets.get().is_none() {
+                        let _ = cabin_assets.set(DialogueAssets::load(&renderer, content, kind)?);
+                    }
+                    let assets = cabin_assets
+                        .get()
+                        .ok_or("missing Epilogue cabin dialogue")?;
+                    let dialogue =
+                        cabin_dialogue.get_or_insert_with(|| DialogueScene::new(assets, kind));
+                    let before = dialogue.cabin_boundary();
+                    dialogue.advance(&mut room, confirm)?;
+                    let after = dialogue.cabin_boundary();
+                    if before != after {
+                        let title = match after {
+                            Some(0) => c"Strawberry debug | Epilogue cabin first textbox ready",
+                            Some(1) => c"Strawberry debug | Epilogue cabin second page boundary",
+                            _ => c"Strawberry debug | Epilogue cabin first textbox cue",
+                        };
+                        unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
+                    }
                 }
                 if row.motion.jumped && row.motion.before_move_grounded && room.has_ordinary_dash()
                 {
@@ -2837,6 +2868,11 @@ pub fn play(
                     (temple_badeline_assets.get(), &temple_badeline_dialogue)
                 {
                     assets.draw(dialogue)?;
+                }
+                if room.epilogue_cabin_textbox_ready() {
+                    if let (Some(assets), Some(dialogue)) = (cabin_assets.get(), &cabin_dialogue) {
+                        assets.draw(dialogue)?;
+                    }
                 }
                 for (assets, dialogue) in phone_assets.iter().zip(&phone_dialogues) {
                     if let (Some(assets), Some(dialogue)) = (assets.get(), dialogue) {

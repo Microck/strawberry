@@ -172,6 +172,7 @@ pub(super) enum DialogueKind {
     MirrorPhone,
     MirrorTheo,
     TempleBadeline,
+    EpilogueCabin,
 }
 
 fn english_dialogue(content: &Path) -> Result<Vec<u8>, String> {
@@ -303,6 +304,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::MirrorPhone => "CH5_PHONE",
             DialogueKind::MirrorTheo => "CH5_THEO_MIRROR",
             DialogueKind::TempleBadeline => "CH5_SHADOW_MADDY_0",
+            DialogueKind::EpilogueCabin => "EP_CABIN",
         };
         let plan = if kind == DialogueKind::ResortSuite {
             plan_portrait_dialogue_with_silent_cues(&text, key)
@@ -340,7 +342,15 @@ impl<'a> DialogueAssets<'a> {
         let mut steps = Vec::new();
         let mut portraits = BTreeMap::new();
         let mut skins = BTreeMap::new();
-        for step in plan.steps {
+        for step in plan
+            .steps
+            .into_iter()
+            .take(if kind == DialogueKind::EpilogueCabin {
+                2
+            } else {
+                usize::MAX
+            })
+        {
             steps.push(match step {
                 PortraitStep::Page { portrait, tokens } => {
                     let (speaker, side, expression, flip) = portrait_tag(portrait)?;
@@ -424,7 +434,8 @@ impl<'a> DialogueAssets<'a> {
                         DialogueKind::AwakePhone
                         | DialogueKind::ResortHallway(_)
                         | DialogueKind::MirrorTheo
-                        | DialogueKind::TempleBadeline => {
+                        | DialogueKind::TempleBadeline
+                        | DialogueKind::EpilogueCabin => {
                             return Err("unexpected dialogue cue".into())
                         }
                         DialogueKind::ResortSuite => {
@@ -489,13 +500,33 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::AwakePhone
             | DialogueKind::ResortHallway(_)
             | DialogueKind::MirrorTheo
-            | DialogueKind::TempleBadeline => (0, None),
+            | DialogueKind::TempleBadeline
+            | DialogueKind::EpilogueCabin => (0, None),
             DialogueKind::HugeMess(0) => (3, None),
             DialogueKind::ResortSuite => (7, None),
             DialogueKind::HugeMess(_) => (0, None),
         };
         if kind == DialogueKind::TempleBadeline && steps.len() != TEMPLE_BADELINE_READY.len() {
             return Err("unsupported Temple Badeline dialogue page count".into());
+        }
+        if kind == DialogueKind::EpilogueCabin
+            && !matches!(
+                steps.as_slice(),
+                [
+                    Step::Page(Page {
+                        speaker: Speaker::Granny,
+                        side: Side::Right,
+                        ..
+                    }),
+                    Step::Page(Page {
+                        speaker: Speaker::Theo,
+                        side: Side::Right,
+                        ..
+                    })
+                ]
+            )
+        {
+            return Err("unsupported Epilogue cabin opening pages".into());
         }
         if moves != expected_cues {
             return Err("missing authored dialogue cues".into());
@@ -873,6 +904,25 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
     Ok(glyphs)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CabinRevealGate {
+    Revealing,
+    Blocked,
+    Ready,
+}
+
+// At age 25 the original sets canSkip after reading input. A skip
+// opens the wait in a blocked state for one update, unlike natural reveal.
+fn cabin_reveal_gate(age: u8, confirm: bool) -> CabinRevealGate {
+    if age > 25 && confirm {
+        CabinRevealGate::Blocked
+    } else if age >= 63 {
+        CabinRevealGate::Ready
+    } else {
+        CabinRevealGate::Revealing
+    }
+}
+
 enum Phase<'a> {
     Next,
     Reveal(RevealClock<'a>),
@@ -881,6 +931,13 @@ enum Phase<'a> {
         until_ready: u8,
     },
     TempleClose(u8),
+    CabinReveal {
+        clock: RevealClock<'a>,
+        age: u8,
+    },
+    CabinConfirmBlocked,
+    CabinPageOne,
+
     Ready {
         gate: f32,
     },
@@ -930,6 +987,7 @@ impl<'a> DialogueScene<'a> {
             DialogueKind::MirrorPhone => room.mirror_phone_facing().is_some(),
             DialogueKind::MirrorTheo => room.mirror_theo_dialogue(),
             DialogueKind::TempleBadeline => room.temple_badeline_intro_dialogue(),
+            DialogueKind::EpilogueCabin => room.epilogue_cabin_textbox_ready(),
         };
         if !active {
             return Ok(());
@@ -971,6 +1029,30 @@ impl<'a> DialogueScene<'a> {
                     }
                 }
             }
+            Phase::CabinReveal { mut clock, age } => {
+                self.ease = (self.ease + EASE_STEP).min(1.0);
+                let gate = cabin_reveal_gate(age, confirm);
+                if gate != CabinRevealGate::Revealing {
+                    let Some(Step::Page(page)) = self.steps.first() else {
+                        return Err("missing Epilogue cabin first page".into());
+                    };
+                    self.visible = Some((0, page.parts.len()));
+                    if gate == CabinRevealGate::Blocked {
+                        Phase::CabinConfirmBlocked
+                    } else {
+                        Phase::Ready { gate: 0.0 }
+                    }
+                } else {
+                    if self.ease >= 1.0 {
+                        self.visible = Some((0, clock.advance(REFERENCE_DT).parts_processed));
+                    }
+                    Phase::CabinReveal {
+                        clock,
+                        age: age + 1,
+                    }
+                }
+            }
+            Phase::CabinConfirmBlocked => Phase::Ready { gate: 0.0 },
             Phase::TempleClose(1) => {
                 self.ease = 0.0;
                 self.visible = None;
@@ -1028,9 +1110,27 @@ impl<'a> DialogueScene<'a> {
         Ok(())
     }
 
+    pub(super) fn cabin_boundary(&self) -> Option<u8> {
+        match self.phase {
+            Phase::Ready { .. } if self.kind == DialogueKind::EpilogueCabin => Some(0),
+            Phase::CabinPageOne => Some(1),
+            _ => None,
+        }
+    }
+
     fn next_step(&mut self, room: &mut RoomRun) -> Result<Phase<'a>, String> {
         loop {
             match self.steps.get(self.index) {
+                Some(Step::Page(page)) if self.kind == DialogueKind::EpilogueCabin => {
+                    self.visible = Some((self.index, 0));
+                    return if self.index == 0 {
+                        let clock = RevealClock::new(&page.parts).map_err(|e| e.to_string())?;
+                        Ok(Phase::CabinReveal { clock, age: 1 })
+                    } else {
+                        // Only the second page boundary is in scope. No later input or cue.
+                        Ok(Phase::CabinPageOne)
+                    };
+                }
                 Some(Step::Page(page)) if self.kind == DialogueKind::TempleBadeline => {
                     let until_ready = *TEMPLE_BADELINE_READY
                         .get(self.index)
@@ -1164,6 +1264,7 @@ impl<'a> DialogueScene<'a> {
                         DialogueKind::TempleBadeline => {
                             room.finish_temple_badeline_intro_dialogue()
                         }
+                        DialogueKind::EpilogueCabin => false,
                         DialogueKind::DreamPhone | DialogueKind::AwakePhone => {
                             room.finish_old_site_phone()
                         }
@@ -1182,6 +1283,16 @@ impl<'a> DialogueScene<'a> {
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn epilogue_cabin_skip_uses_the_preupdate_gate() {
+        use CabinRevealGate::*;
+        assert_eq!(cabin_reveal_gate(25, true), Revealing);
+        assert_eq!(cabin_reveal_gate(26, true), Blocked);
+        assert_eq!(cabin_reveal_gate(43, true), Blocked);
+        assert_eq!(cabin_reveal_gate(62, false), Revealing);
+        assert_eq!(cabin_reveal_gate(63, false), Ready);
+    }
 
     #[test]
     fn temple_badeline_does_not_buffer_confirm_during_the_speaker_change() {
