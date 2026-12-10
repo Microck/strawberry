@@ -119,11 +119,17 @@ impl RoomRun {
                 (world_x, world_y),
                 (Some(-163), Some(2505..=2528)) | (Some(-147), Some(2481..=2504))
             );
+        // The standing hull on the east approach clips this foreground
+        // face until its feet drop below the overhang.
+        let temple_far_shelf = self.temple_ceiling.is_some()
+            && self.name == "lvl_c-01b"
+            && matches!((world_x, world_y), (Some(157), Some(2454..=2458)));
         let old_site = self.old_site_story
             && self.name == "lvl_end_1"
             && matches!(world_x, Some(485 | 549))
             && world_y.is_some_and(|y| (1873..=1880).contains(&y));
-        (temple || old_site) && self.collision.tile_blocks_posture(local_x, local_y, false)
+        (temple || temple_far_shelf || old_site)
+            && self.collision.tile_blocks_posture(local_x, local_y, false)
     }
 
     pub(super) fn step_dash_button(
