@@ -12,25 +12,28 @@ use crate::{
 use super::{DashButtons, GripInput, RoomInput, RoomRun, RoomTick, REFERENCE_DT};
 
 impl RoomRun {
-    // This verified foreground face uses the ordinary retention clock when
-    // horizontal movement actually contacts it, including on approach.
-    pub(super) fn temple_east_lip_retention(
+    // These authored faces use the existing ordinary retention clock only
+    // when the standing horizontal sweep actually clips the foreground.
+    pub(super) fn east_lip_retention(
         &self,
         direction: Direction,
         crouched: bool,
         local_x: i32,
         local_y: i32,
     ) -> bool {
-        self.temple_badeline_intro.is_some()
-            && direction == Direction::Right
-            && !crouched
-            && self.bounds.left.checked_add(local_x) == Some(-163)
-            && self
-                .bounds
-                .top
-                .checked_add(local_y)
-                .is_some_and(|y| (2505..=2528).contains(&y))
-            && self.collision.tile_blocks_posture(local_x, local_y, false)
+        if crouched || direction != Direction::Right {
+            return false;
+        }
+        let world_x = self.bounds.left.checked_add(local_x);
+        let world_y = self.bounds.top.checked_add(local_y);
+        let temple = self.temple_badeline_intro.is_some()
+            && world_x == Some(-163)
+            && world_y.is_some_and(|y| (2505..=2528).contains(&y));
+        let old_site = self.old_site_story
+            && self.name == "lvl_end_1"
+            && matches!(world_x, Some(485 | 549))
+            && world_y.is_some_and(|y| (1873..=1880).contains(&y));
+        (temple || old_site) && self.collision.tile_blocks_posture(local_x, local_y, false)
     }
 
     pub(super) fn step_dash_button(
