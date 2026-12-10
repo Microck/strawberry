@@ -88,7 +88,19 @@ impl NormalLocomotion {
         jump: JumpInput,
         posture: NormalPosture,
         dt: f32,
+        blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+    ) -> Option<(LocomotionTick, f32)> {
+        self.step_with_horizontal_contact(direction, jump, posture, dt, blocked, |_, _| {})
+    }
+
+    pub(crate) fn step_with_horizontal_contact(
+        &mut self,
+        direction: Direction,
+        jump: JumpInput,
+        posture: NormalPosture,
+        dt: f32,
         mut blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+        on_horizontal_contact: impl FnOnce(&mut Self, i32),
     ) -> Option<(LocomotionTick, f32)> {
         if dt <= 0.0
             || !dt.is_finite()
@@ -164,10 +176,11 @@ impl NormalLocomotion {
             }
         }
         let attempted_x = next.horizontal_speed;
-        let (blocked_x, blocked_y) = next.integrate_with_upward_corner(
+        let (blocked_x, blocked_y) = next.integrate_with_horizontal_contact(
             dt,
             posture.upward_corner || next.vertical.holding_super_wall_rise(),
             &mut blocked,
+            on_horizontal_contact,
         )?;
         *self = next;
         Some((
@@ -193,10 +206,21 @@ impl NormalLocomotion {
         &mut self,
         dt: f32,
         upward_corner: bool,
+        blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+    ) -> Option<(bool, bool)> {
+        self.integrate_with_horizontal_contact(dt, upward_corner, blocked, |_, _| {})
+    }
+
+    fn integrate_with_horizontal_contact(
+        &mut self,
+        dt: f32,
+        upward_corner: bool,
         mut blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+        on_horizontal_contact: impl FnOnce(&mut Self, i32),
     ) -> Option<(bool, bool)> {
         let mut next = *self;
         let y = next.vertical.axis.position();
+        let travel_x = next.horizontal_speed;
         let blocked_x = next
             .horizontal
             .advance_until_blocked(next.horizontal_speed * dt, |x| {
@@ -205,6 +229,9 @@ impl NormalLocomotion {
             .blocked;
         if blocked_x {
             next.horizontal_speed = 0.0;
+            // A room-specific collision reply may start a rebound. Its
+            // vertical speed must be used on this same update.
+            on_horizontal_contact(&mut next, if travel_x > 0.0 { 1 } else { -1 });
         }
         let x = next.horizontal.position();
         let vertical_probe = if next.vertical.speed < 0.0 {
@@ -242,6 +269,53 @@ impl NormalLocomotion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn horizontal_reply_updates_vertical_displacement_on_the_same_tick() {
+        let mut actor = NormalLocomotion {
+            horizontal: PixelAxis::new(0),
+            horizontal_speed: 90.0,
+            vertical: NormalVertical::new(PixelAxis::new(0), 0.0),
+        };
+        let mut control = actor;
+        let input = JumpInput {
+            held: false,
+            pressed: false,
+        };
+        let wall = |probe, x, _| probe == CollisionProbe::Horizontal && x > 0;
+        let (hit, _) = actor
+            .step_with_horizontal_contact(
+                Direction::Right,
+                input,
+                NormalPosture::default(),
+                0.0166667,
+                wall,
+                |actor, side| {
+                    assert_eq!(side, 1);
+                    assert_eq!(actor.horizontal.position(), 0);
+                    assert_eq!(actor.vertical.axis.position(), 0);
+                    actor.horizontal_speed = -120.0;
+                    actor.vertical.start_rebound();
+                },
+            )
+            .unwrap();
+        assert!(hit.blocked_x && !hit.blocked_y);
+        assert_eq!(actor.horizontal_speed, -120.0);
+        assert_eq!(actor.vertical.speed, -120.0);
+        assert_eq!(actor.vertical.axis.position(), -2);
+        let (normal, _) = control
+            .step_with_posture_sampled(
+                Direction::Right,
+                input,
+                NormalPosture::default(),
+                0.0166667,
+                wall,
+            )
+            .unwrap();
+        assert!(normal.blocked_x && !normal.blocked_y);
+        assert_eq!(control.horizontal_speed, 0.0);
+        assert_eq!(control.vertical.axis.position(), 0);
+    }
 
     #[test]
     fn ordinary_rise_only_corrects_this_corner_when_requested() {

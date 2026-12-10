@@ -5,13 +5,54 @@ use std::cell::Cell;
 use crate::{
     climb::ClimbMotion,
     dash::{DashAim, DashTick, OrdinaryDash, VerticalAim},
-    locomotion::{CollisionProbe, LocomotionTick},
+    locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion, NormalPosture},
     movement::{Direction, PixelAxis},
 };
 
 use super::{DashButtons, GripInput, RoomInput, RoomRun, RoomTick, REFERENCE_DT};
 
 impl RoomRun {
+    pub(super) fn step_normal_room_motion(
+        &self,
+        actor: &mut NormalLocomotion,
+        direction: Direction,
+        jump: crate::vertical::JumpInput,
+        posture: NormalPosture,
+        dt: f32,
+        blocked: impl FnMut(CollisionProbe, i32, i32) -> bool,
+    ) -> Option<(LocomotionTick, f32)> {
+        let mut rebounded = false;
+        let result = actor.step_with_horizontal_contact(
+            direction,
+            jump,
+            posture,
+            dt,
+            blocked,
+            |actor, side| {
+                if side != 1 || posture.crouched {
+                    return;
+                }
+                let x = actor
+                    .horizontal
+                    .position()
+                    .checked_sub(self.bounds.left)
+                    .and_then(|x| x.checked_add(1));
+                let y = actor.vertical.axis.position().checked_sub(self.bounds.top);
+                if x.zip(y)
+                    .is_some_and(|(x, y)| self.collision.can_reflect_from_crush(x, y))
+                {
+                    actor.horizontal_speed = -120.0;
+                    actor.vertical.start_rebound();
+                    rebounded = true;
+                }
+            },
+        )?;
+        if rebounded {
+            self.collision.commit_reflection_rebound();
+        }
+        Some(result)
+    }
+
     pub(super) fn old_site_awake_pair(&self, destination: Option<&str>) -> bool {
         match (self.name.as_str(), destination) {
             ("lvl_end_0", Some("lvl_end_1")) | ("lvl_end_1", Some("lvl_end_2")) => true,
@@ -158,6 +199,7 @@ impl RoomRun {
         };
         let dash_frozen = control.active.is_some_and(|dash| dash.freezes_world_next());
         if !dash_frozen {
+            self.collision.age_reflection_attack();
             if control.active.is_some() {
                 self.grip
                     .advance_wall_boost(&mut actor, input.direction, REFERENCE_DT);
@@ -390,6 +432,10 @@ impl RoomRun {
                     hit
                 },
             )?;
+            if resolving && dash.resolved_aim() != [0.0, 0.0] {
+                self.collision
+                    .arm_reflection_attack(dash.resolved_aim() == [1.0, 0.0]);
+            }
             if resolving && dash.resolved_aim()[1] > 0.0 && !self.resort_buttons.is_empty() {
                 control.resort_down_attack = 0.3 - REFERENCE_DT;
             }

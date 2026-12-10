@@ -1,5 +1,7 @@
 //! Room-local authored solids and stationary one-way platforms.
 
+use std::cell::Cell;
+
 use crate::{
     bridge::{BridgeEvent, PlankClock},
     cloud::Cloud,
@@ -113,6 +115,14 @@ pub(crate) struct DreamRect {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct ReflectionCrushContact {
+    rect: SolidRect,
+    right_attack: Cell<u8>,
+    struck: Cell<bool>,
+    rebound: Cell<bool>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct RoomCollision {
     pub terrain: RoomTerrain,
     platforms: Vec<Platform>,
@@ -132,6 +142,7 @@ pub struct RoomCollision {
     pub(crate) falling_solids: Vec<Option<SolidRect>>,
     pub(crate) crumbles: Option<Vec<CrumbleBlock>>,
     pub(crate) dash_blocks: Option<Vec<DashBlock>>,
+    reflection_crush: Option<ReflectionCrushContact>,
     pub(crate) dormant_dreams: Option<Vec<DreamRect>>,
 }
 
@@ -309,8 +320,105 @@ impl RoomCollision {
             clutter_solids: Vec::new(),
             crumbles: None,
             dash_blocks: None,
+            reflection_crush: None,
             dormant_dreams: None,
         })
+    }
+
+    pub(crate) fn register_reflection_crush(
+        &mut self,
+        map: &str,
+        name: &str,
+        room: &Node<'_>,
+    ) -> Result<(), TerrainError> {
+        if (map, name) != ("6-Reflection", "lvl_00") {
+            return Ok(());
+        }
+        const BAD: TerrainError = TerrainError("invalid staged Reflection crush face");
+        let mut blocks = room
+            .children
+            .iter()
+            .filter(|section| section.name == "entities")
+            .flat_map(|section| &section.children)
+            .filter(|entity| entity.name == "crushBlock" && coord(entity, "id") == Some(32));
+        let Some(block) = blocks.next() else {
+            return Ok(());
+        };
+        if blocks.next().is_some()
+            || !block.attributes.iter().any(|(key, value)| {
+                *key == "axes" && matches!(value, Value::Text(axes) if axes == "Both")
+            })
+            || block
+                .attributes
+                .iter()
+                .any(|(key, value)| *key == "chillout" && !matches!(value, Value::Bool(false)))
+        {
+            return Err(BAD);
+        }
+        let left = coord(block, "x").ok_or(BAD)?;
+        let top = coord(block, "y").ok_or(BAD)?;
+        if coord(block, "width") != Some(32) || coord(block, "height") != Some(32) {
+            return Err(BAD);
+        }
+        self.reflection_crush = Some(ReflectionCrushContact {
+            rect: SolidRect {
+                left,
+                top,
+                right: left.checked_add(32).ok_or(BAD)?,
+                bottom: top.checked_add(32).ok_or(BAD)?,
+            },
+            right_attack: Cell::new(0),
+            struck: Cell::new(false),
+            rebound: Cell::new(false),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn arm_reflection_attack(&self, right: bool) {
+        if let Some(block) = &self.reflection_crush {
+            // Fixed-step staging: the distinct 0.3s attack survives
+            // ordinary dash motion. Count only live, non-frozen updates.
+            block.right_attack.set(if right { 18 } else { 0 });
+        }
+    }
+
+    pub(crate) fn age_reflection_attack(&self) {
+        if let Some(block) = &self.reflection_crush {
+            block
+                .right_attack
+                .set(block.right_attack.get().saturating_sub(1));
+        }
+    }
+
+    pub(crate) fn can_reflect_from_crush(&self, x: i32, y: i32) -> bool {
+        let Some(block) = &self.reflection_crush else {
+            return false;
+        };
+        let (Some(left), Some(top), Some(right)) =
+            (x.checked_sub(4), y.checked_sub(11), x.checked_add(4))
+        else {
+            return false;
+        };
+        block.right_attack.get() > 0
+            && !block.struck.get()
+            && right.checked_sub(1) == Some(block.rect.left)
+            && block.rect.overlaps(left, top, right, y)
+            && !self.other_solid_at(left, top, right, y)
+            && self.dash_block_at(left, top, right, y).is_none()
+    }
+
+    pub(crate) fn commit_reflection_rebound(&self) {
+        if let Some(block) = &self.reflection_crush {
+            block.right_attack.set(0);
+            block.struck.set(true);
+            block.rebound.set(true);
+        }
+    }
+
+    pub(crate) fn take_reflection_rebound(&self) -> bool {
+        self.reflection_crush
+            .as_ref()
+            .is_some_and(|block| block.rebound.replace(false))
     }
 
     pub(crate) fn bridge_simulation(&self) -> Result<BridgeSimulation, TerrainError> {
@@ -541,6 +649,10 @@ impl RoomCollision {
             });
         }
         self.other_solid_at(left, top, right, y)
+            || self
+                .reflection_crush
+                .as_ref()
+                .is_some_and(|block| block.rect.overlaps(left, top, right, y))
             || self.dash_block_at(left, top, right, y).is_some()
             || (matches!(probe, CollisionProbe::Ground | CollisionProbe::Down)
                 && self.platforms.iter().any(|p| {
@@ -690,5 +802,92 @@ impl RoomCollision {
         }
         block.intact = false;
         Some(*block)
+    }
+}
+
+#[cfg(test)]
+mod reflection_contact_tests {
+    use super::*;
+
+    fn stage(left: u8, blocker: bool) -> Node<'static> {
+        let tiles = if blocker {
+            "0000000000\n0010000000\n0010000000\n0010000000\n0000000000\n0000000000\n0000000000\n0000000000"
+        } else {
+            "0000000000\n0000000000\n0000000000\n0000000000\n0000000000\n0000000000\n0000000000\n0000000000"
+        };
+        Node {
+            name: "level",
+            attributes: vec![("width", Value::Byte(80)), ("height", Value::Byte(64))],
+            children: vec![
+                Node {
+                    name: "solids",
+                    attributes: vec![("innerText", Value::Text(tiles.into()))],
+                    children: vec![],
+                },
+                Node {
+                    name: "entities",
+                    attributes: vec![],
+                    children: vec![Node {
+                        name: "crushBlock",
+                        attributes: vec![
+                            ("id", Value::Byte(32)),
+                            ("x", Value::Byte(left)),
+                            ("y", Value::Byte(8)),
+                            ("width", Value::Byte(32)),
+                            ("height", Value::Byte(32)),
+                            ("axes", Value::Text("Both".into())),
+                            ("chillout", Value::Bool(false)),
+                        ],
+                        children: vec![],
+                    }],
+                },
+            ],
+        }
+    }
+
+    fn register(map: &str, name: &str, blocker: bool) -> RoomCollision {
+        let room = stage(20, blocker);
+        let mut scene = RoomCollision::from_room(&room).unwrap();
+        scene.register_reflection_crush(map, name, &room).unwrap();
+        scene
+    }
+
+    #[test]
+    fn reflection_requires_the_first_pixel_of_a_unique_nonexpired_dash_hit() {
+        let c = register("6-Reflection", "lvl_00", false);
+        assert!(!c.blocks_standing(CollisionProbe::Horizontal, 16, 20));
+        assert!(c.blocks_standing(CollisionProbe::Horizontal, 17, 20));
+        assert!(!c.can_reflect_from_crush(17, 20));
+        c.arm_reflection_attack(false);
+        assert!(!c.can_reflect_from_crush(17, 20));
+        c.arm_reflection_attack(true);
+        assert!(!c.can_reflect_from_crush(16, 20)); // horizontal tangent
+        assert!(!c.can_reflect_from_crush(17, 8)); // vertical tangent
+        assert!(!c.can_reflect_from_crush(18, 20)); // not first rejected pixel
+        for _ in 0..17 {
+            c.age_reflection_attack();
+        }
+        assert!(c.can_reflect_from_crush(17, 20));
+        c.age_reflection_attack();
+        assert!(!c.can_reflect_from_crush(17, 20));
+
+        c.arm_reflection_attack(true);
+        assert!(c.can_reflect_from_crush(17, 20));
+        c.commit_reflection_rebound();
+        assert!(c.take_reflection_rebound());
+        assert!(!c.take_reflection_rebound());
+        c.arm_reflection_attack(true);
+        assert!(!c.can_reflect_from_crush(17, 20));
+
+        let coincident = register("6-Reflection", "lvl_00", true);
+        coincident.arm_reflection_attack(true);
+        assert!(coincident.blocks_standing(CollisionProbe::Horizontal, 17, 20));
+        assert!(!coincident.can_reflect_from_crush(17, 20));
+        for (map, room) in [("6H-Reflection", "lvl_00"), ("6-Reflection", "lvl_01")] {
+            let outside = register(map, room, false);
+            outside.arm_reflection_attack(true);
+            assert!(!outside.blocks_standing(CollisionProbe::Horizontal, 17, 20));
+            assert!(!outside.can_reflect_from_crush(17, 20));
+        }
     }
 }
