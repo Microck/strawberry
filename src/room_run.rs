@@ -482,6 +482,7 @@ struct SpawnRedirect {
 
 pub struct RoomRun {
     pub name: String,
+    city_rise_corner: bool,
     temple_depths_b01: bool,
     temple_depths_b07: bool,
     temple_depths_b09: bool,
@@ -868,6 +869,7 @@ impl RoomRun {
             .transpose()?;
         Ok(Self {
             name: name.to_owned(),
+            city_rise_corner: (map.name, name) == ("1-ForsakenCity", "lvl_2"),
             temple_depths_b01: map.name == "5-MirrorTemple" && name == "lvl_b-01",
             temple_depths_b07: map.name == "5-MirrorTemple" && name == "lvl_b-07",
             temple_depths_b09: map.name == "5-MirrorTemple" && name == "lvl_b-09",
@@ -5929,12 +5931,8 @@ impl RoomRun {
                             fast_fall: down,
                             crouched: grip.crouched,
                             dash_floor_snap,
-                            // Only the narrow ceiling edge measured after a
-                            // held rise off this room's returning swap.
-                            upward_corner: self.name == "lvl_b-01b"
-                                && grip.returning_swap_rise
-                                && y == -172
-                                && (3614..=3618).contains(&x),
+                            upward_corner: self
+                                .measured_upward_corner(direction, grip, actor, jump),
                             slide_cap,
                             jump_lift: self.zip_lift.boost(),
                         },
