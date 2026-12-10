@@ -411,7 +411,7 @@ impl<'a> DialogueAssets<'a> {
             .steps
             .into_iter()
             .take(if kind == DialogueKind::EpilogueCabin {
-                CABIN_OSHIRO_PAGE + 3 // ten pages plus two asset cue markers
+                CABIN_LAST_PAGE + 3 // pages 0–12 plus two asset cue markers
             } else {
                 usize::MAX
             })
@@ -625,7 +625,7 @@ impl<'a> DialogueAssets<'a> {
         {
             return Err("unsupported Epilogue cabin opening pages".into());
         }
-        if kind == DialogueKind::EpilogueCabin && steps.len() != CABIN_OSHIRO_PAGE + 1 {
+        if kind == DialogueKind::EpilogueCabin && steps.len() != CABIN_LAST_PAGE + 1 {
             return Err("unsupported Epilogue cabin preview length".into());
         }
         if moves != expected_cues {
@@ -1005,6 +1005,7 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
 }
 
 const CABIN_OSHIRO_PAGE: usize = 9;
+const CABIN_LAST_PAGE: usize = 12;
 const CABIN_OSHIRO_AGE: u16 = 134;
 // First eligible reveal-skip sample in the measured cabin prefix. Some
 // boundaries include a waiting portrait/cue hold; do not make a generic rule.
@@ -1014,18 +1015,30 @@ const CABIN_SKIP_AT: [u16; CABIN_OSHIRO_PAGE] = [26, 51, 1, 94, 1, 51, 51, 3, 51
 enum CabinRevealGate {
     Revealing,
     Blocked,
+    Arming,
     Ready,
 }
 
 // At age 25 the original sets canSkip after reading input. A skip
 // opens the wait in a blocked state for one update, unlike natural reveal.
 fn cabin_reveal_gate(page: usize, age: u16, confirm: bool) -> CabinRevealGate {
-    if confirm && age >= CABIN_SKIP_AT[page] {
-        CabinRevealGate::Blocked
-    } else if page == 0 && age >= 63 {
-        CabinRevealGate::Ready
-    } else {
-        CabinRevealGate::Revealing
+    // The verified no-confirm page-10 branch naturally waits without
+    // entering the skip-induced blocked state.
+    if page == 10 && age >= 104 {
+        return CabinRevealGate::Ready;
+    }
+    let skip = CABIN_SKIP_AT.get(page).copied().or_else(|| {
+        // The measured page-10 confirm skips after the portrait hold.
+        (page == 10).then_some(51)
+    });
+    if confirm && skip.is_some_and(|first| age >= first) {
+        return CabinRevealGate::Blocked;
+    }
+    match (page, age) {
+        (0, 63..) | (9, 119..) | (12, 62..) => CabinRevealGate::Ready,
+        // The first update after the reported natural wait still ignored confirm.
+        (11, 137..) => CabinRevealGate::Arming,
+        _ => CabinRevealGate::Revealing,
     }
 }
 
@@ -1044,6 +1057,7 @@ enum Phase<'a> {
     ConfirmBlocked,
     CabinCue(u16),
     CabinRepositioned,
+    CabinWaitArming,
 
     Ready {
         gate: f32,
@@ -1185,10 +1199,10 @@ impl<'a> DialogueScene<'a> {
                         return Err("missing Epilogue cabin page".into());
                     };
                     self.visible = Some((self.index, page.parts.len()));
-                    if gate == CabinRevealGate::Blocked {
-                        Phase::ConfirmBlocked
-                    } else {
-                        Phase::Ready { gate: 0.0 }
+                    match gate {
+                        CabinRevealGate::Blocked => Phase::ConfirmBlocked,
+                        CabinRevealGate::Arming => Phase::CabinWaitArming,
+                        _ => Phase::Ready { gate: 0.0 },
                     }
                 } else {
                     if self.ease >= 1.0 {
@@ -1203,6 +1217,15 @@ impl<'a> DialogueScene<'a> {
             }
             Phase::CabinCue(CABIN_OSHIRO_AGE) => Phase::CabinRepositioned,
             Phase::CabinCue(age) => Phase::CabinCue(age + 1),
+            Phase::CabinRepositioned => {
+                let Some(Step::Page(page)) = self.steps.get(self.index) else {
+                    return Err("missing Epilogue cabin page after reposition".into());
+                };
+                let mut clock = RevealClock::new(&page.parts).map_err(|e| e.to_string())?;
+                self.visible = Some((self.index, clock.advance(REFERENCE_DT).parts_processed));
+                Phase::CabinReveal { clock, age: 2 }
+            }
+            Phase::CabinWaitArming => Phase::Ready { gate: 0.0 },
             Phase::ConfirmBlocked => Phase::Ready { gate: 0.0 },
             Phase::TempleClose(1) => {
                 self.ease = 0.0;
@@ -1219,7 +1242,11 @@ impl<'a> DialogueScene<'a> {
             Phase::Ready { gate } if gate > 0.0 => Phase::Ready {
                 gate: gate - REFERENCE_DT,
             },
-            Phase::Ready { .. } if confirm => {
+            Phase::Ready { .. }
+                if confirm
+                    && !(self.kind == DialogueKind::EpilogueCabin
+                        && self.index == CABIN_LAST_PAGE) =>
+            {
                 self.index += 1;
                 self.next_step(room)?
             }
@@ -1272,6 +1299,15 @@ impl<'a> DialogueScene<'a> {
                 Some(1)
             }
             Phase::CabinRepositioned => Some(9),
+            Phase::CabinReveal { .. }
+            | Phase::ConfirmBlocked
+            | Phase::CabinWaitArming
+            | Phase::Ready { .. }
+                if self.kind == DialogueKind::EpilogueCabin
+                    && (CABIN_OSHIRO_PAGE..=CABIN_LAST_PAGE).contains(&self.index) =>
+            {
+                Some(self.index as u8)
+            }
             _ => None,
         }
     }
@@ -1461,6 +1497,21 @@ mod tests {
         assert_eq!(cabin_reveal_gate(0, 43, true), Blocked);
         assert_eq!(cabin_reveal_gate(0, 62, false), Revealing);
         assert_eq!(cabin_reveal_gate(0, 63, false), Ready);
+    }
+
+    #[test]
+    fn epilogue_cabin_continuation_keeps_distinct_measured_gates() {
+        use CabinRevealGate::*;
+        assert_eq!(cabin_reveal_gate(9, 118, false), Revealing);
+        assert_eq!(cabin_reveal_gate(9, 119, false), Ready);
+        assert_eq!(cabin_reveal_gate(10, 20, true), Revealing);
+        assert_eq!(cabin_reveal_gate(10, 40, true), Revealing);
+        assert_eq!(cabin_reveal_gate(10, 60, true), Blocked);
+        assert_eq!(cabin_reveal_gate(11, 20, true), Revealing);
+        assert_eq!(cabin_reveal_gate(11, 136, false), Revealing);
+        assert_eq!(cabin_reveal_gate(11, 137, false), Arming);
+        assert_eq!(cabin_reveal_gate(12, 61, false), Revealing);
+        assert_eq!(cabin_reveal_gate(12, 62, false), Ready);
     }
 
     #[test]
