@@ -90,3 +90,39 @@ fn binary_exit_codes_separate_match_drift_and_usage() {
     assert_eq!(run("changed.tsv").status.code(), Some(1));
     assert_eq!(run("absent.tsv").status.code(), Some(2));
 }
+
+#[test]
+fn malformed_trace_exits_two_with_a_diagnostic_and_no_match() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/same.tsv");
+    let dir =
+        std::env::temp_dir().join(format!("strawberry-malformed-trace-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let malformed = dir.join("malformed.tsv");
+    // Hand-written trace with a valid header whose second row is not hex.
+    std::fs::write(
+        &malformed,
+        "strawberry-trace-v1\tsynthetic\t\
+         0000000000000000000000000000000000000000000000000000000000000000\t\
+         fixture-movement\t2\n\
+         0\t0\tfixture-room\t00000000\t00000000\t00000000\t00000000\t0\t-\n\
+         1\t1\tfixture-room\tnot-hex!\t00000000\t3f800000\t00000000\t0\t-\n",
+    )
+    .unwrap();
+    let run = |reference: &PathBuf, candidate: &PathBuf| {
+        Command::new(env!("CARGO_BIN_EXE_strawberry-parity"))
+            .arg("compare")
+            .arg(reference)
+            .arg(candidate)
+            .output()
+            .unwrap()
+    };
+    let outputs = [run(&fixture, &malformed), run(&malformed, &fixture)];
+    std::fs::remove_dir_all(&dir).unwrap();
+    for output in outputs {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+        assert!(!stderr.trim().is_empty());
+        assert!(!stdout.contains("match"), "stdout: {stdout}");
+    }
+}
