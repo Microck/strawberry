@@ -8,11 +8,11 @@ lower `b-09` gate, returns to `b-04` for the Depths key, and spends it at the
 `b-06` lock, rides all five red boosters in `b-19`, and climbs into `b-16`,
 where it rides the first red booster, presses both floor switches, and
 starts the grounded mirror scene from the curtain. Both the blank-save and
-standalone replays follow the scene into `void`, break the first two
-cracked blocks, and reach the intact third block. Separate replays match
-the original's free horizontal repeat-dash and first cracked-block
-recharge timing. The void exit is not implemented, and Mirror Temple is
-not cleared.
+standalone replays enter `void`, break three cracked blocks, and turn into
+the west passage. Separate replays match the original's free horizontal
+repeat-dash and first cracked-block recharge timing. The original slows in
+the west passage; Rust diverges there and does not exit `void`. Mirror
+Temple is not cleared.
 Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks
@@ -22,6 +22,9 @@ and release to fall during the breathing trial; the original tutorial is
 not implemented. Run either chapter on its own with
 `play-ridge-preview <content-dir>` or
 `play-mirror-temple-preview <content-dir>`.
+The standalone `play-epilogue-preview <content-dir>` plays the outside
+opening walk and returns control. The bridge, cabin, and ending remain
+unverified.
 The Ridge preview can play its main and heavy-wind themes and background
 ambience with `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing
 `Content`). Room-specific layers, the mix, and ending audio remain unverified.
