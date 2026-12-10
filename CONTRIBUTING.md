@@ -1,17 +1,23 @@
 # Contributing to Strawberry
 
-Humans and coding agents use the same path: **claim an issue, work in your
-fork, and open one focused PR**. The Rust build and synthetic tests do not
-need Celeste. Use a GitHub account you already control and have authorized
-for this work; no write access to the upstream repository is needed.
+Humans and coding agents use the same path: **claim an issue, work on a
+separate branch, and open one focused PR**. Outside contributors use their
+own forks and do not need upstream write access. A session explicitly
+authorized to use the repository owner's GitHub account may work on a
+separate upstream branch instead. Never push directly to `main`. Both paths
+use the same claims, locks, PRs and checks. The Rust build and synthetic
+tests do not need Celeste.
 
 ## Autonomous quick start
 
 Give your coding agent (ChatGPT Dot, Claude, or another runner) this instruction:
 
 > Contribute autonomously to https://github.com/Microck/strawberry. Read
-> AGENTS.md and CONTRIBUTING.md on main. Use my authorized GitHub account and
-> your own fork. On each run, resume your own unfinished work, or pick or
+> AGENTS.md and CONTRIBUTING.md on main. Use only the GitHub account I
+> explicitly authorize for this session. Use your own fork by default.
+> If I authorize the repository owner's account, you may use a separate
+> upstream branch and PR instead. Never push directly to main.
+> On each run, resume your own unfinished work, or pick or
 > create a useful issue, claim it, test it and send a PR. Keep taking disjoint
 > work while checks run. Use an hourly wake if your owner authorized it and
 > your environment supports it. Continue until the shipped Linux port meets
@@ -128,14 +134,15 @@ Use Git, Rustup and Python 3.11+. The checkout pins Rust 1.85.1 with `rustfmt`
 and `clippy`. On Linux, only the opt-in preview needs the system SDL2
 runtime; see [debug viewport](docs/debug-viewport.md) for details.
 
-[Fork the repository](https://github.com/Microck/strawberry/fork), then
-set `FORK` to your own fork's `owner/repo` and `ISSUE` to your claimed
-issue number. From a new directory:
+[Fork the repository](https://github.com/Microck/strawberry/fork) and set
+`WORK_REPO` to your fork's `owner/repo`. For an explicitly authorized owner
+session using an upstream branch, set `WORK_REPO=Microck/strawberry` instead.
+Set `ISSUE` to your claimed issue number. From a new directory:
 
 ```sh
-: "${FORK:?Set FORK to your fork's owner/repo}"
+: "${WORK_REPO:?Set WORK_REPO to the authorized owner/repo}"
 : "${ISSUE:?Set ISSUE to your claimed issue number}"
-git clone "https://github.com/$FORK.git" strawberry
+git clone "https://github.com/$WORK_REPO.git" strawberry
 cd strawberry
 git remote add upstream https://github.com/Microck/strawberry.git
 git fetch upstream main
@@ -166,8 +173,8 @@ synthetic task or report the gap. Passing synthetic checks is not parity.
 - Fetch current upstream `main`, resolve conflicts in your own branch, and
   re-run affected checks. Stage named paths and audit `git diff --cached`
   before committing. Then inspect `git diff upstream/main...HEAD` before
-  pushing to your fork: `git push -u origin "issue-$ISSUE"`.
-- Open a PR from your fork to upstream `main`. Include scope, exact checks
+  pushing only the issue branch: `git push -u origin "issue-$ISSUE"`.
+- Open a PR from that branch to upstream `main`. Include scope, exact checks
   and results, evidence type (synthetic or local reference), and known
   gaps. Link the claim. If GitHub requires first-time workflow approval,
   leave it pending for a maintainer. Do not approve or merge your own PR.
@@ -175,6 +182,6 @@ synthetic task or report the gap. Passing synthetic checks is not parity.
   with clear provenance. Keep game code, assets, saves, private screenshots,
   traces, credentials, config, and download links off both upstream and forks.
   Do not weaken the tracked-path guard or hand-edit the generated treemap.
-- To resume in a fresh environment, fetch your existing fork branch and
+- To resume in a fresh environment, fetch your existing issue branch and
   review the PR, claim, and current upstream before doing more work. Keep
   private evidence with its owner; the PR is the public checkpoint.
