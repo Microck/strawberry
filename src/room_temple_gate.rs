@@ -18,6 +18,17 @@ const OPEN_TICKS: u8 = 23;
 const VOID_STEERING_TICK: u16 = 510;
 const SEEKER_HALF: i32 = 5;
 
+// The original sets the next update's rate from the settled whole-pixel
+// centers. At the beginning of a seeker step these are still the previous
+// update's positions. Keep the time change local to this preview actor.
+fn seeker_step_delta(seeker: [i32; 2], parked: [i32; 2]) -> f32 {
+    let dx = (i64::from(seeker[0]) - i64::from(parked[0])) as f32;
+    let dy = (i64::from(seeker[1]) - i64::from(parked[1])) as f32;
+    let distance = (dx * dx + dy * dy).sqrt();
+    let rate = 0.5 + 0.5 * ((distance - 60.0) / 160.0).clamp(0.0, 1.0);
+    REFERENCE_DT * rate
+}
+
 const CRACK_PAUSE_TICKS: u8 = 9;
 const CRACK_REBOUND_TICKS: u8 = 18;
 
@@ -120,6 +131,7 @@ impl TempleVoid {
         input: RoomInput,
         grip: GripInput,
         dash_pressed: bool,
+        parked: [i32; 2],
         bounds: Bounds,
         collision: &RoomCollision,
     ) -> Option<[bool; 2]> {
@@ -128,6 +140,7 @@ impl TempleVoid {
             return Some([false; 2]);
         }
 
+        let dt = seeker_step_delta([self.x.position(), self.y.position()], parked);
         let mut direction = [
             match input.direction {
                 Direction::Left => -1.0,
@@ -166,8 +179,7 @@ impl TempleVoid {
             if age == CRACK_PAUSE_TICKS {
                 self.speed = [rebound.direction * 320.0, 0.0];
             }
-            self.speed[0] =
-                self.speed[0].signum() * (self.speed[0].abs() - 800.0 * REFERENCE_DT).max(0.0);
+            self.speed[0] = self.speed[0].signum() * (self.speed[0].abs() - 800.0 * dt).max(0.0);
             if rebound.age == CRACK_PAUSE_TICKS + CRACK_REBOUND_TICKS {
                 self.rebound = None;
                 self.dash = SeekerDash::Free;
@@ -176,14 +188,14 @@ impl TempleVoid {
             self.dash = SeekerDash::Free;
             self.speed = [steer_x * 400.0, 0.0];
         } else if speed_x.abs() > 160.0 {
-            self.speed[0] -= speed_x.signum() * (800.0 * REFERENCE_DT);
+            self.speed[0] -= speed_x.signum() * (800.0 * dt);
         } else if speed_x.abs() > 120.0 {
             // A dash has a short overspeed transition. Held input
             // still adds steering; neutral input adds the ordinary braking.
-            self.speed[0] += steer_x * (600.0 * REFERENCE_DT);
-            self.speed[0] -= speed_x.signum() * (700.0 * REFERENCE_DT);
+            self.speed[0] += steer_x * (600.0 * dt);
+            self.speed[0] -= speed_x.signum() * (700.0 * dt);
             if steer_x == 0.0 {
-                self.speed[0] -= speed_x.signum() * (400.0 * REFERENCE_DT);
+                self.speed[0] -= speed_x.signum() * (400.0 * dt);
             } else if steer_x.signum() != speed_x.signum() {
                 // Reversing during this transition reaches the ordinary
                 // speed cap before steering can reduce it any further.
@@ -191,7 +203,7 @@ impl TempleVoid {
             }
         } else {
             for (speed, d) in self.speed.iter_mut().zip(direction) {
-                *speed += d * (600.0 * REFERENCE_DT);
+                *speed += d * (600.0 * dt);
             }
             let length = self.speed[0].hypot(self.speed[1]);
             if length > 120.0 {
@@ -199,7 +211,7 @@ impl TempleVoid {
             }
             for (speed, d) in self.speed.iter_mut().zip(direction) {
                 if d == 0.0 {
-                    *speed = speed.signum() * (speed.abs() - 400.0 * REFERENCE_DT).max(0.0);
+                    *speed = speed.signum() * (speed.abs() - 400.0 * dt).max(0.0);
                 }
             }
         }
@@ -213,18 +225,16 @@ impl TempleVoid {
         };
         let mut hit_crack = None;
         let y = self.y.position();
-        let dx = self
-            .x
-            .advance_until_blocked(self.speed[0] * REFERENCE_DT, |x| {
-                let Some(hull) = Self::local_hull(bounds, x, y) else {
-                    return true;
-                };
-                if collision.solid_overlaps(hull) {
-                    return true;
-                }
-                hit_crack = crack_at(hull, &self.cracks);
-                hit_crack.is_some()
-            })?;
+        let dx = self.x.advance_until_blocked(self.speed[0] * dt, |x| {
+            let Some(hull) = Self::local_hull(bounds, x, y) else {
+                return true;
+            };
+            if collision.solid_overlaps(hull) {
+                return true;
+            }
+            hit_crack = crack_at(hull, &self.cracks);
+            hit_crack.is_some()
+        })?;
         let powered = !rebounding && self.dash == SeekerDash::Free && self.speed[0].abs() > 160.0;
         if dx.blocked && powered {
             self.dash = SeekerDash::Contact;
@@ -239,13 +249,11 @@ impl TempleVoid {
             return Some([true, false]);
         }
         let x = self.x.position();
-        let dy = self
-            .y
-            .advance_until_blocked(self.speed[1] * REFERENCE_DT, |y| {
-                Self::local_hull(bounds, x, y).is_none_or(|hull| {
-                    collision.solid_overlaps(hull) || crack_at(hull, &self.cracks).is_some()
-                })
-            })?;
+        let dy = self.y.advance_until_blocked(self.speed[1] * dt, |y| {
+            Self::local_hull(bounds, x, y).is_none_or(|hull| {
+                collision.solid_overlaps(hull) || crack_at(hull, &self.cracks).is_some()
+            })
+        })?;
         for (speed, hit) in self.speed.iter_mut().zip([dx.blocked, dy.blocked]) {
             if hit {
                 *speed = 0.0;
@@ -941,11 +949,22 @@ impl RoomRun {
         grip: GripInput,
         dash_pressed: bool,
     ) -> Result<RoomTick, TerrainError> {
+        let parked = [
+            self.actor.horizontal.position(),
+            self.actor.vertical.axis.position(),
+        ];
         let [blocked_x, blocked_y] = self
             .temple_void
             .as_mut()
             .and_then(|state| {
-                state.advance(input, grip, dash_pressed, self.bounds, &self.collision)
+                state.advance(
+                    input,
+                    grip,
+                    dash_pressed,
+                    parked,
+                    self.bounds,
+                    &self.collision,
+                )
             })
             .ok_or(TerrainError("invalid void seeker movement"))?;
         self.previous_jump_held = input.jump_held;
@@ -1447,14 +1466,17 @@ mod tests {
                 })
                 .collect(),
         };
-        let room = |name| Node {
+        let room = |name: &'static str| Node {
             name: "level",
             attributes: vec![
-                ("name", Value::Text(name)),
+                ("name", Value::Text(name.into())),
                 ("x", Value::Int(0)),
                 ("y", Value::Int(0)),
                 ("width", Value::Int(320)),
-                ("height", Value::Int(160)),
+                (
+                    "height",
+                    Value::Int(if name == "lvl_void" { 384 } else { 160 }),
+                ),
             ],
             children: vec![
                 Node {
@@ -1469,7 +1491,12 @@ mod tests {
                     let mut group = entities();
                     group.children.push(Node {
                         name: "player",
-                        attributes: vec![("x", Value::Int(20)), ("y", Value::Int(136))],
+                        // Keep the seeker movement regression outside the
+                        // proximity radius in this synthetic void.
+                        attributes: vec![
+                            ("x", Value::Int(20)),
+                            ("y", Value::Int(if name == "lvl_void" { 376 } else { 136 })),
+                        ],
                         children: vec![],
                     });
                     group.children.push(Node {
@@ -1504,11 +1531,7 @@ mod tests {
                 children: vec![Node {
                     name: "levels",
                     attributes: vec![],
-                    children: vec![
-                        room("lvl_b-16".into()),
-                        room("lvl_b-15".into()),
-                        room("lvl_void".into()),
-                    ],
+                    children: vec![room("lvl_b-16"), room("lvl_b-15"), room("lvl_void")],
                 }],
             },
         };
@@ -1841,6 +1864,25 @@ mod tests {
             assert_eq!(recharge.actor, parked);
         }
 
+        // The carried fractional pixel must not change the rate until a
+        // new whole pixel is reached, when the next update picks it up.
+        let mut near = both.mirror_b16_void_room(&map).unwrap().unwrap();
+        let state = near.temple_void.as_mut().unwrap();
+        state.age = VOID_STEERING_TICK;
+        state.x = PixelAxis::from_snapshot(220, 0.49).unwrap();
+        state.y = PixelAxis::new(376);
+        let mut speed = 0.0;
+        for previous in [220, 221] {
+            let dt = seeker_step_delta([previous, 376], [20, 376]);
+            speed += 600.0 * dt;
+            near.step_temple_void(input(Direction::Right), GripInput::default(), false)
+                .unwrap();
+            let state = near.temple_void.as_ref().unwrap();
+            assert_eq!(state.speed[0], speed);
+            assert_eq!(state.x.position(), 221);
+        }
+        assert_eq!(near.actor, parked);
+
         let mut reload = RoomRun::load(&map, "lvl_b-16", actor(40)).unwrap();
         reload.inherit_temple_gate(&both);
         assert_eq!(
@@ -1851,6 +1893,16 @@ mod tests {
         assert_eq!(tops(&reload), [128, 128]);
         let other = RoomRun::load(&map, "lvl_b-15", actor(40)).unwrap();
         assert_eq!(other.temple_passage_markers().count(), 0);
+    }
+
+    #[test]
+    fn void_step_delta_clamps_both_ends_and_uses_euclidean_distance() {
+        let parked = [12, 88];
+        assert_eq!(seeker_step_delta([232, 88], parked), REFERENCE_DT);
+        assert_eq!(seeker_step_delta([300, 88], parked), REFERENCE_DT);
+        assert_eq!(seeker_step_delta(parked, parked), REFERENCE_DT * 0.5);
+        assert_eq!(seeker_step_delta([72, 88], parked), REFERENCE_DT * 0.5);
+        assert_eq!(seeker_step_delta([96, 200], parked), REFERENCE_DT * 0.75);
     }
 
     #[test]

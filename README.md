@@ -9,10 +9,10 @@ lower `b-09` gate, returns to `b-04` for the Depths key, and spends it at the
 where it rides the first red booster, presses both floor switches, and
 starts the grounded mirror scene from the curtain. Both the blank-save and
 standalone replays enter `void`, break three cracked blocks, and turn into
-the west passage. Separate replays match the original's free horizontal
-repeat-dash and first cracked-block recharge timing. The original slows in
-the west passage; Rust diverges there and does not exit `void`. Mirror
-Temple is not cleared.
+the west passage. Replays match the original's free horizontal repeat-dash,
+first cracked-block recharge, and seeker slowdown near Madeline. Rust
+reaches the lower west approach but does not yet exit `void` or clear
+Mirror Temple.
 Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks
