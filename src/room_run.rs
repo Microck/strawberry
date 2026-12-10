@@ -592,6 +592,7 @@ pub struct RoomRun {
     story_next_move: u8,
     story_completed: bool,
     city_ending: Option<CityEnding>,
+    city_3b_cap: bool,
     old_site_wake: Option<u8>,
     epilogue_intro: Option<room_epilogue_intro::EpilogueIntro>,
     epilogue_cabin: Option<room_epilogue_intro::CabinDoor>,
@@ -1017,6 +1018,7 @@ impl RoomRun {
             story_next_move: 0,
             story_completed: false,
             city_ending: None,
+            city_3b_cap: (map.name, name) == ("1-ForsakenCity", "lvl_3b"),
             old_site_wake: None,
             epilogue_intro: None,
             epilogue_cabin: if (map.name, name) == ("8-Epilogue", "lvl_outside") {
@@ -5910,9 +5912,22 @@ impl RoomRun {
                             let hit = posture_collision(probe, x, y);
                             if hit
                                 && probe == CollisionProbe::Horizontal
-                                && local(x, y).is_some_and(|(x, y)| {
-                                    collision.dormant_dream_blocks_posture(x, y, grip.crouched)
-                                        || self.east_lip_retention(direction, grip.crouched, x, y)
+                                && local(x, y).is_some_and(|(lx, ly)| {
+                                    let dream = collision.dormant_dream_blocks_posture(
+                                        lx,
+                                        ly,
+                                        grip.crouched,
+                                    );
+                                    let city_cap = self.city_3b_cap
+                                        && direction == Direction::Right
+                                        && !grip.crouched
+                                        && x == 981
+                                        && matches!(y, -580 | -568)
+                                        && !dream
+                                        && collision.tile_blocks_posture(lx, ly, false);
+                                    dream
+                                        || city_cap
+                                        || self.east_lip_retention(direction, grip.crouched, lx, ly)
                                 })
                             {
                                 hit_retention_wall.set(true);
