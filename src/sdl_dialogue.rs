@@ -12,6 +12,7 @@ use strawberry_parity::{
         tokenize_section, DialogueToken, PortraitStep, RevealClock, RevealPart,
     },
     font::{BitmapFont, GlyphMetrics},
+    movement::Direction,
     room_run::{RoomRun, REFERENCE_DT},
 };
 
@@ -1003,7 +1004,8 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
 
 const CABIN_OSHIRO_PAGE: usize = 9;
 const CABIN_PAGE16: usize = 16;
-const CABIN_LAST_PAGE: usize = 23;
+const CABIN_PAGE23: usize = 23;
+const CABIN_LAST_PAGE: usize = CABIN_PAGE23;
 // These marker positions delimit localized pages; this preview does not dispatch marker 3.
 const CABIN_CUE_AFTER: [usize; 4] = [2, 8, 15, 22];
 const CABIN_PAGE16_WAIT_AGE: u16 = 270;
@@ -1014,6 +1016,23 @@ fn cabin_marker_matches(expected: u16, pages: usize, id: u16, silent: bool) -> b
         && CABIN_CUE_AFTER
             .get(usize::from(expected))
             .is_some_and(|&page| pages == page + 1)
+}
+
+// Ages count updates after the accepted P22 confirm, not replay frames.
+const CABIN_PAGE23_CLOSE: u16 = 24;
+const CABIN_PAGE23_TURN: u16 = 33;
+const CABIN_PAGE23_OPEN: u16 = 41;
+const CABIN_PAGE23_REVEAL: u16 = 66;
+const CABIN_PAGE23_EASE_STEP: f32 = 0.041_666_746;
+
+fn cabin_page23_ease(age: u16) -> f32 {
+    if age <= CABIN_PAGE23_CLOSE {
+        (1.0 - f32::from(age) * CABIN_PAGE23_EASE_STEP).max(0.0)
+    } else if age <= CABIN_PAGE23_OPEN {
+        0.0
+    } else {
+        (f32::from(age - CABIN_PAGE23_OPEN) * CABIN_PAGE23_EASE_STEP).min(1.0)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1071,7 +1090,7 @@ fn cabin_reveal_gate(page: usize, age: u16, confirm: bool) -> CabinRevealGate {
         (20, 139..) => CabinRevealGate::Ready,
         (21, 58..) => CabinRevealGate::Ready,
         (22, 154..) => CabinRevealGate::Ready,
-        (23, 147..) => CabinRevealGate::Ready,
+        (CABIN_PAGE23, 147..) => CabinRevealGate::Ready,
         // The first update after the reported natural wait still ignored confirm.
         (11, 137..) => CabinRevealGate::Arming,
         _ => CabinRevealGate::Revealing,
@@ -1228,7 +1247,11 @@ impl<'a> DialogueScene<'a> {
                 }
             }
             Phase::CabinReveal { mut clock, age } => {
-                self.ease = (self.ease + EASE_STEP).min(1.0);
+                self.ease = if self.index == CABIN_PAGE23 {
+                    cabin_page23_ease(age)
+                } else {
+                    (self.ease + EASE_STEP).min(1.0)
+                };
                 let gate = cabin_reveal_gate(self.index, age, confirm);
                 if gate != CabinRevealGate::Revealing {
                     let Some(Step::Page(page)) = self.steps.get(self.index) else {
@@ -1248,7 +1271,10 @@ impl<'a> DialogueScene<'a> {
                     };
                     match display {
                         CabinPage16Display::Blank => self.visible = Some((self.index, 0)),
-                        CabinPage16Display::Reveal if self.ease >= 1.0 => {
+                        CabinPage16Display::Reveal
+                            if self.ease >= 1.0
+                                && (self.index != CABIN_PAGE23 || age >= CABIN_PAGE23_REVEAL) =>
+                        {
                             self.visible =
                                 Some((self.index, clock.advance(REFERENCE_DT).parts_processed));
                         }
@@ -1357,6 +1383,25 @@ impl<'a> DialogueScene<'a> {
         }
     }
 
+    pub(super) fn cabin_facing(&self) -> Option<Direction> {
+        let page = usize::from(self.cabin_boundary()?);
+        if page < CABIN_OSHIRO_PAGE {
+            return None;
+        }
+        let turned = page == CABIN_PAGE23
+            && match self.phase {
+                // The stored age is for the next update; draw after the completed turn.
+                Phase::CabinReveal { age, .. } => age > CABIN_PAGE23_TURN,
+                Phase::Ready { .. } => true,
+                _ => false,
+            };
+        Some(if turned {
+            Direction::Right
+        } else {
+            Direction::Left
+        })
+    }
+
     fn next_step(&mut self, room: &mut RoomRun) -> Result<Phase<'a>, String> {
         loop {
             match self.steps.get(self.index) {
@@ -1368,6 +1413,9 @@ impl<'a> DialogueScene<'a> {
                     let clock = RevealClock::new(&page.parts).map_err(|e| e.to_string())?;
                     if self.index != CABIN_PAGE16 {
                         self.visible = Some((self.index, 0));
+                    }
+                    if self.index == CABIN_PAGE23 {
+                        self.ease = cabin_page23_ease(0);
                     }
                     return Ok(Phase::CabinReveal { clock, age: 1 });
                 }
@@ -1550,6 +1598,19 @@ mod tests {
             cabin_reveal_gate(CABIN_PAGE16, 270, false),
             CabinRevealGate::Ready
         );
+    }
+
+    #[test]
+    fn epilogue_page23_ease_applies_the_native_draw_cutoff() {
+        assert_eq!(cabin_page23_ease(0), 1.0);
+        assert_eq!(cabin_page23_ease(1), 0.95833325);
+        assert_eq!(cabin_page23_ease(42), 0.041666746);
+        assert_eq!(cabin_page23_ease(65), 1.0);
+        for age in 0..=147 {
+            let raw = cabin_page23_ease(age);
+            assert_eq!(raw == 0.0, (24..=41).contains(&age), "{age}");
+            assert_eq!(cube_in_out(raw) < 0.05, (19..=46).contains(&age), "{age}");
+        }
     }
 
     #[test]
