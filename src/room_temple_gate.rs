@@ -23,12 +23,13 @@ const PARKED_HEIGHT: i64 = 11;
 const HOMING_RADIUS: f32 = 50.0;
 const HOMING_START_SPEED: f32 = 400.0;
 const HOMING_BRAKE: f32 = 800.0;
+const VOID_RETURN_TICKS: u8 = 151;
 
 enum SeekerHandoff {
     Steering,
     Homing { direction: [f32; 2], speed: f32 },
     Contact,
-    AwaitingTransition,
+    AwaitingTransition(u8),
 }
 
 fn seeker_overlaps_parked(seeker: [i32; 2], parked: [i32; 2]) -> bool {
@@ -162,11 +163,12 @@ impl TempleVoid {
             return Some([false; 2]);
         }
 
-        if matches!(
-            self.handoff,
-            SeekerHandoff::Contact | SeekerHandoff::AwaitingTransition
-        ) {
-            self.handoff = SeekerHandoff::AwaitingTransition;
+        if let Some(elapsed) = match self.handoff {
+            SeekerHandoff::Contact => Some(0),
+            SeekerHandoff::AwaitingTransition(elapsed) => Some(elapsed),
+            _ => None,
+        } {
+            self.handoff = SeekerHandoff::AwaitingTransition((elapsed + 1).min(VOID_RETURN_TICKS));
             self.speed = [0.0; 2];
             return Some([false; 2]);
         }
@@ -315,8 +317,7 @@ impl TempleVoid {
             }
         }
         if homing && seeker_overlaps_parked([self.x.position(), self.y.position()], parked) {
-            // Stop the preview at the measured contact, which is not an
-            // ordinary death. The later camera, fade and exit are separate.
+            // Contact starts the scripted room return, not an ordinary death.
             self.handoff = SeekerHandoff::Contact;
         }
         Some([dx.blocked, dy.blocked])
@@ -1003,6 +1004,35 @@ impl RoomRun {
         Ok(Some(next))
     }
 
+    /// Begin the locked wake in the authored destination after the measured
+    /// return interval. This does not play the wipes or unlock controls.
+    pub fn mirror_void_return_room(&self, map: &Map<'_>) -> Result<Option<Self>, TerrainError> {
+        if !self.temple_void.as_ref().is_some_and(|state| {
+            matches!(
+                state.handoff,
+                SeekerHandoff::AwaitingTransition(VOID_RETURN_TICKS)
+            )
+        }) {
+            return Ok(None);
+        }
+        let name = "lvl_c-00";
+        let [x, y] = Self::spawn_at(map, name, 0)?;
+        let mut next = Self::load(
+            map,
+            name,
+            NormalLocomotion {
+                horizontal: PixelAxis::new(x),
+                horizontal_speed: 0.0,
+                vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+            },
+        )?;
+        next.enable_ordinary_dash();
+        self.inherit_temple_story(&mut next);
+        next.inherit_temple_gate(self);
+        next.temple_void_wake_locked = true;
+        Ok(Some(next))
+    }
+
     pub(super) fn step_temple_void(
         &mut self,
         input: RoomInput,
@@ -1403,6 +1433,101 @@ mod tests {
     use crate::{map::Map, movement::PixelAxis, vertical::NormalVertical};
 
     #[test]
+    fn void_return_uses_authored_wake_spawn_only_after_the_contact_delay() {
+        let level = |name: &'static str, left, top, spawns: &[u8]| Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text(name.into())),
+                ("x", Value::Short(left)),
+                ("y", Value::Short(top)),
+                ("width", Value::Byte(160)),
+                ("height", Value::Byte(96)),
+            ],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: spawns
+                    .iter()
+                    .map(|&x| Node {
+                        name: "player",
+                        attributes: vec![("x", Value::Byte(x)), ("y", Value::Byte(50))],
+                        children: vec![],
+                    })
+                    .collect(),
+            }],
+        };
+        let map = Map {
+            name: "synthetic",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![
+                        level("lvl_void", 0, 0, &[60]),
+                        level("lvl_c-00", -1100, 1700, &[37, 44]),
+                    ],
+                }],
+            },
+        };
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(60),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(50), 0.0),
+        };
+        let mut room = RoomRun::load(&map, "lvl_void", actor).unwrap();
+        room.enable_ordinary_dash();
+        room.temple_void = Some(TempleVoid {
+            age: VOID_STEERING_TICK,
+            x: PixelAxis::new(125),
+            y: PixelAxis::new(60),
+            speed: [0.0; 2],
+            dash: SeekerDash::Unused,
+            cracks: vec![],
+            rebound: None,
+            handoff: SeekerHandoff::Steering,
+        });
+        let neutral = RoomInput {
+            direction: Direction::Neutral,
+            jump_held: false,
+        };
+        let left_jump = RoomInput {
+            direction: Direction::Left,
+            jump_held: true,
+        };
+        for _ in 0..200 {
+            room.step_with_dash_lifecycle(&map, neutral, GripInput::default(), false)
+                .unwrap();
+            assert!(room.mirror_void_return_room(&map).unwrap().is_none());
+        }
+        room.temple_void.as_mut().unwrap().handoff = SeekerHandoff::Contact;
+        for _ in 0..150 {
+            room.step_with_dash_lifecycle(&map, left_jump, GripInput::default(), true)
+                .unwrap();
+            assert!(room.mirror_void_return_room(&map).unwrap().is_none());
+        }
+        assert_eq!(room.actor, actor);
+        room.step_with_dash_lifecycle(&map, left_jump, GripInput::default(), true)
+            .unwrap();
+        let mut wake = room.mirror_void_return_room(&map).unwrap().unwrap();
+        assert_eq!(wake.name, "lvl_c-00");
+        assert_eq!(wake.actor.horizontal.position(), -1063);
+        assert_eq!(wake.actor.vertical.axis.position(), 1750);
+        assert!(wake.has_ordinary_dash());
+        let parked = wake.actor;
+        for _ in 0..320 {
+            let (tick, event) = wake
+                .step_with_dash_lifecycle(&map, left_jump, GripInput::default(), true)
+                .unwrap();
+            assert!(matches!(event, crate::room_run::LifecycleEvent::Active));
+            assert!(!tick.motion.jumped && !tick.left_bounds && tick.side_exit.is_none());
+            assert_eq!(wake.actor, parked);
+            assert!(wake.mirror_void_return_room(&map).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn seeker_homing_ignores_steering_until_strict_contact() {
         let parked = [60, 60];
         assert!(!seeker_overlaps_parked([69, 57], parked));
@@ -1475,7 +1600,7 @@ mod tests {
         assert!(matches!(contrary.handoff, SeekerHandoff::Contact));
         let at_contact = [walk.x, walk.y];
         step(&mut walk, Direction::Right, ClimbMotion::Hold, true);
-        assert!(matches!(walk.handoff, SeekerHandoff::AwaitingTransition));
+        assert!(matches!(walk.handoff, SeekerHandoff::AwaitingTransition(1)));
         assert_eq!([walk.x, walk.y], at_contact);
         assert_eq!(walk.speed, [0.0; 2]);
 
