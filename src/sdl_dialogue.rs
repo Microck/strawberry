@@ -1005,7 +1005,8 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
 const CABIN_OSHIRO_PAGE: usize = 9;
 const CABIN_PAGE16: usize = 16;
 const CABIN_PAGE23: usize = 23;
-const CABIN_LAST_PAGE: usize = CABIN_PAGE23;
+const CABIN_PAGE24: usize = 24;
+const CABIN_LAST_PAGE: usize = CABIN_PAGE24;
 // These marker positions delimit localized pages; this preview does not dispatch marker 3.
 const CABIN_CUE_AFTER: [usize; 4] = [2, 8, 15, 22];
 const CABIN_PAGE16_WAIT_AGE: u16 = 270;
@@ -1019,19 +1020,27 @@ fn cabin_marker_matches(expected: u16, pages: usize, id: u16, silent: bool) -> b
 }
 
 // Ages count updates after the accepted P22 confirm, not replay frames.
-const CABIN_PAGE23_CLOSE: u16 = 24;
+const CABIN_PANEL_CLOSE: u16 = 24;
 const CABIN_PAGE23_TURN: u16 = 33;
 const CABIN_PAGE23_OPEN: u16 = 41;
-const CABIN_PAGE23_REVEAL: u16 = 66;
-const CABIN_PAGE23_EASE_STEP: f32 = 0.041_666_746;
+const CABIN_PAGE24_OPEN: u16 = 25;
+const CABIN_PANEL_EASE_STEP: f32 = 0.041_666_746;
 
-fn cabin_page23_ease(age: u16) -> f32 {
-    if age <= CABIN_PAGE23_CLOSE {
-        (1.0 - f32::from(age) * CABIN_PAGE23_EASE_STEP).max(0.0)
-    } else if age <= CABIN_PAGE23_OPEN {
+fn cabin_panel_open_age(page: usize) -> Option<u16> {
+    match page {
+        CABIN_PAGE23 => Some(CABIN_PAGE23_OPEN),
+        CABIN_PAGE24 => Some(CABIN_PAGE24_OPEN),
+        _ => None,
+    }
+}
+
+fn cabin_panel_ease(age: u16, open_age: u16) -> f32 {
+    if age <= CABIN_PANEL_CLOSE {
+        (1.0 - f32::from(age) * CABIN_PANEL_EASE_STEP).max(0.0)
+    } else if age <= open_age {
         0.0
     } else {
-        (f32::from(age - CABIN_PAGE23_OPEN) * CABIN_PAGE23_EASE_STEP).min(1.0)
+        (f32::from(age - open_age) * CABIN_PANEL_EASE_STEP).min(1.0)
     }
 }
 
@@ -1091,6 +1100,7 @@ fn cabin_reveal_gate(page: usize, age: u16, confirm: bool) -> CabinRevealGate {
         (21, 58..) => CabinRevealGate::Ready,
         (22, 154..) => CabinRevealGate::Ready,
         (CABIN_PAGE23, 147..) => CabinRevealGate::Ready,
+        (CABIN_PAGE24, 76..) => CabinRevealGate::Ready,
         // The first update after the reported natural wait still ignored confirm.
         (11, 137..) => CabinRevealGate::Arming,
         _ => CabinRevealGate::Revealing,
@@ -1247,8 +1257,9 @@ impl<'a> DialogueScene<'a> {
                 }
             }
             Phase::CabinReveal { mut clock, age } => {
-                self.ease = if self.index == CABIN_PAGE23 {
-                    cabin_page23_ease(age)
+                let panel_open_age = cabin_panel_open_age(self.index);
+                self.ease = if let Some(open_age) = panel_open_age {
+                    cabin_panel_ease(age, open_age)
                 } else {
                     (self.ease + EASE_STEP).min(1.0)
                 };
@@ -1273,7 +1284,8 @@ impl<'a> DialogueScene<'a> {
                         CabinPage16Display::Blank => self.visible = Some((self.index, 0)),
                         CabinPage16Display::Reveal
                             if self.ease >= 1.0
-                                && (self.index != CABIN_PAGE23 || age >= CABIN_PAGE23_REVEAL) =>
+                                && panel_open_age
+                                    .is_none_or(|open_age| age > open_age + CABIN_PANEL_CLOSE) =>
                         {
                             self.visible =
                                 Some((self.index, clock.advance(REFERENCE_DT).parts_processed));
@@ -1388,13 +1400,14 @@ impl<'a> DialogueScene<'a> {
         if page < CABIN_OSHIRO_PAGE {
             return None;
         }
-        let turned = page == CABIN_PAGE23
-            && match self.phase {
-                // The stored age is for the next update; draw after the completed turn.
-                Phase::CabinReveal { age, .. } => age > CABIN_PAGE23_TURN,
-                Phase::Ready { .. } => true,
-                _ => false,
-            };
+        let turned = page == CABIN_PAGE24
+            || (page == CABIN_PAGE23
+                && match self.phase {
+                    // The stored age is for the next update; draw after the completed turn.
+                    Phase::CabinReveal { age, .. } => age > CABIN_PAGE23_TURN,
+                    Phase::Ready { .. } => true,
+                    _ => false,
+                });
         Some(if turned {
             Direction::Right
         } else {
@@ -1414,8 +1427,8 @@ impl<'a> DialogueScene<'a> {
                     if self.index != CABIN_PAGE16 {
                         self.visible = Some((self.index, 0));
                     }
-                    if self.index == CABIN_PAGE23 {
-                        self.ease = cabin_page23_ease(0);
+                    if let Some(open_age) = cabin_panel_open_age(self.index) {
+                        self.ease = cabin_panel_ease(0, open_age);
                     }
                     return Ok(Phase::CabinReveal { clock, age: 1 });
                 }
@@ -1601,15 +1614,33 @@ mod tests {
     }
 
     #[test]
-    fn epilogue_page23_ease_applies_the_native_draw_cutoff() {
-        assert_eq!(cabin_page23_ease(0), 1.0);
-        assert_eq!(cabin_page23_ease(1), 0.95833325);
-        assert_eq!(cabin_page23_ease(42), 0.041666746);
-        assert_eq!(cabin_page23_ease(65), 1.0);
-        for age in 0..=147 {
-            let raw = cabin_page23_ease(age);
-            assert_eq!(raw == 0.0, (24..=41).contains(&age), "{age}");
-            assert_eq!(cube_in_out(raw) < 0.05, (19..=46).contains(&age), "{age}");
+    fn epilogue_page23_and_page24_use_their_measured_draw_cutoffs() {
+        for (page, zero_end, hidden_end, ready) in
+            [(CABIN_PAGE23, 41, 46, 147), (CABIN_PAGE24, 25, 30, 76)]
+        {
+            let open = cabin_panel_open_age(page).unwrap();
+            assert_eq!(open, zero_end);
+            assert_eq!(cabin_panel_ease(0, open), 1.0);
+            assert_eq!(cabin_panel_ease(1, open), 0.95833325);
+            assert_eq!(cabin_panel_ease(open + 1, open), 0.041666746);
+            assert_eq!(cabin_panel_ease(open + CABIN_PANEL_CLOSE, open), 1.0);
+            for age in 0..=ready {
+                let raw = cabin_panel_ease(age, open);
+                assert_eq!(raw == 0.0, (24..=zero_end).contains(&age), "{page}/{age}");
+                assert_eq!(
+                    cube_in_out(raw) < 0.05,
+                    (19..=hidden_end).contains(&age),
+                    "{page}/{age}"
+                );
+            }
+            assert_eq!(
+                cabin_reveal_gate(page, ready - 1, false),
+                CabinRevealGate::Revealing
+            );
+            assert_eq!(
+                cabin_reveal_gate(page, ready, false),
+                CabinRevealGate::Ready
+            );
         }
     }
 
