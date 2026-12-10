@@ -587,3 +587,113 @@ impl RoomRun {
         })
     }
 }
+
+#[cfg(test)]
+mod old_site_awake_handoff_tests {
+    use super::super::*;
+
+    #[test]
+    fn old_site_awake_seam_preserves_source_then_enters_at_lock_39() {
+        let room = |name, x| Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text(name)),
+                ("x", Value::Byte(x)),
+                ("y", Value::Byte(0)),
+                ("width", Value::Byte(96)),
+                ("height", Value::Byte(32)),
+            ],
+            children: vec![Node {
+                name: "solids",
+                attributes: vec![(
+                    "innerText",
+                    Value::Text("000000000000\n000000000000\n000000000000\n111111111111".into()),
+                )],
+                children: vec![],
+            }],
+        };
+        let mut map = Map {
+            name: "2-OldSite",
+            root: Node {
+                name: "Map",
+                attributes: vec![],
+                children: vec![Node {
+                    name: "levels",
+                    attributes: vec![],
+                    children: vec![room("lvl_end_0".into(), 0), room("lvl_end_1".into(), 96)],
+                }],
+            },
+        };
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(91),
+            horizontal_speed: 90.0,
+            vertical: NormalVertical::new(PixelAxis::new(24), 0.0),
+        };
+        let step = |run: &mut RoomRun, map: &Map<'_>, direction, jump_held| {
+            run.step_with_dash_buttons_lifecycle(
+                map,
+                RoomInput {
+                    direction,
+                    jump_held,
+                },
+                GripInput::default(),
+                Default::default(),
+            )
+            .unwrap()
+            .0
+        };
+        let mut source = RoomRun::load(&map, "lvl_end_0", actor).unwrap();
+        source.enable_ordinary_dash();
+        source.enable_timed_side_handoffs();
+        source.enable_old_site_story(&map).unwrap();
+        let crossing = step(&mut source, &map, Direction::Right, false);
+        assert!(source.old_site_awake_departure && !source.ended);
+        assert_eq!(crossing.side_exit, None);
+        let edge = source.actor;
+        assert!(source.enter_side_room(&map, SideExit::Right).is_err());
+        let leaving = step(&mut source, &map, Direction::Left, true);
+        assert_eq!(leaving.side_exit, Some(SideExit::Right));
+        assert_eq!(source.actor, edge);
+        let mut target = source.enter_side_room(&map, SideExit::Right).unwrap();
+        assert_eq!(target.horizontal_handoff.unwrap().remaining, 39);
+        assert_eq!(
+            target.actor.horizontal.position(),
+            edge.horizontal.position() + 1
+        );
+        for remaining in (0..39).rev() {
+            let row = step(&mut target, &map, Direction::Left, true);
+            assert!(!row.motion.jumped && row.side_exit.is_none());
+            assert_eq!(
+                target.horizontal_handoff.map_or(0, |h| h.remaining),
+                remaining
+            );
+            assert_eq!(target.actor.horizontal_speed, 90.0);
+        }
+        assert_eq!(target.actor.horizontal.position(), 100);
+        step(&mut target, &map, Direction::Neutral, false);
+        assert!(target.actor.horizontal_speed < 90.0);
+
+        for (map_name, story) in [("2-OldSite", false), ("unrelated", true)] {
+            map.name = map_name;
+            let mut other = RoomRun::load(&map, "lvl_end_0", actor).unwrap();
+            other.enable_ordinary_dash();
+            other.enable_timed_side_handoffs();
+            if story {
+                other.enable_old_site_story(&map).unwrap();
+            }
+            assert_eq!(
+                step(&mut other, &map, Direction::Right, false).side_exit,
+                Some(SideExit::Right)
+            );
+            assert_eq!(
+                other
+                    .enter_side_room(&map, SideExit::Right)
+                    .unwrap()
+                    .horizontal_handoff
+                    .unwrap()
+                    .remaining,
+                40
+            );
+        }
+    }
+}
