@@ -26,7 +26,11 @@ The acceptance target is end-to-end play on the shipped Rust build, without
 falling back to the original runtime. Do not promise mod or cross-platform
 parity until separately tested.
 
-## Work sequence
+## Evidence milestones
+
+These describe increasing evidence, not chapter order. Stage and verify
+independent chapter-local behavior in parallel; the shipped build must still
+pass the linked campaign and save/progression checks end to end.
 
 1. **Foundation:** strict trace reader/diff, genuine negative fixtures,
    private reference preflight and clean CI. This milestone does not contain
