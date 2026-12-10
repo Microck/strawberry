@@ -6542,11 +6542,13 @@ impl RoomRun {
         let bottom = self.bounds.runtime_bottom()?;
         // A lower neighbor may own the downward transition. Do not treat
         // unsupported downward handoffs as a pit.
-        if self.neighbors.iter().any(|(_, b)| {
-            (b.left..b.right).contains(&x)
-                && b.top >= bottom
-                && i64::from(b.top) - i64::from(bottom) <= 16
-        }) {
+        if !self.down_transition_disabled
+            && self.neighbors.iter().any(|(_, b)| {
+                (b.left..b.right).contains(&x)
+                    && b.top >= bottom
+                    && i64::from(b.top) - i64::from(bottom) <= 16
+            })
+        {
             return None;
         }
         Some(FallCheckpoint {
