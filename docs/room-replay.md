@@ -295,8 +295,14 @@ later-room, or chapter-clear verification.
 The [lower-room comparison](https://github.com/Microck/strawberry/pull/563)
 matches the source-side step, the destination's numbered control lock, and
 the first ordinary movement in both Rust starts. The no-hop guard stays
-in c-00 and the blank-save file stays unchanged. This does not verify
-later Temple scenes or the chapter clear.
+in c-00 and the blank-save file stays unchanged.
+
+The [first Badeline stop](https://github.com/Microck/strawberry/issues/570)
+compares the automatic control lock, braking, and stationary pose on two
+walk-up schedules from both Rust starts. The neutral approach never starts
+the scene. The cue uses the room's authored Badeline actor, not a replay
+update or the earlier Theo interaction. Later dialogue, camera, and the
+chapter clear are not part of this comparison.
 
 ### Epilogue first inside arrival
 
