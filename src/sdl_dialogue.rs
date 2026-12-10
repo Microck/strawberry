@@ -1005,7 +1005,7 @@ fn layout(font: &BitmapFont, sprite: Sprite, parts: &[RevealPart]) -> Result<Vec
 }
 
 const CABIN_OSHIRO_PAGE: usize = 9;
-const CABIN_LAST_PAGE: usize = 13;
+const CABIN_LAST_PAGE: usize = 14;
 const CABIN_OSHIRO_AGE: u16 = 134;
 // First eligible reveal-skip sample in the measured cabin prefix. Some
 // boundaries include a waiting portrait/cue hold; do not make a generic rule.
@@ -1035,7 +1035,7 @@ fn cabin_reveal_gate(page: usize, age: u16, confirm: bool) -> CabinRevealGate {
         return CabinRevealGate::Blocked;
     }
     match (page, age) {
-        (0, 63..) | (9, 119..) | (12, 62..) | (13, 99..) => CabinRevealGate::Ready,
+        (0, 63..) | (9, 119..) | (12, 62..) | (13, 99..) | (14, 113..) => CabinRevealGate::Ready,
         // The first update after the reported natural wait still ignored confirm.
         (11, 137..) => CabinRevealGate::Arming,
         _ => CabinRevealGate::Revealing,
