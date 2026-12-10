@@ -534,6 +534,7 @@ pub struct RoomRun {
     mirror_theo_story: bool,
     mirror_theo_done: bool,
     temple_badeline_intro: Option<room_temple_theo::TempleBadelineIntro>,
+    temple_badeline_intro_done: bool,
     ridge_movers: Vec<RidgeMover>,
     swap_blocks: Vec<SwapBlock>,
     boosters: Vec<GreenBooster>,
@@ -921,6 +922,7 @@ impl RoomRun {
             mirror_theo: room_temple_theo::TheoMirror::load(map.name, name, room)?,
             mirror_theo_story: false,
             mirror_theo_done: false,
+            temple_badeline_intro_done: false,
             temple_badeline_intro: room_temple_theo::TempleBadelineIntro::load(
                 map.name, name, room,
             )?,

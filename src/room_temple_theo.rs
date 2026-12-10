@@ -77,7 +77,10 @@ impl TheoMirror {
 enum BadelineCue {
     Watching,
     Queued,
-    Locked,
+    BeforeTextbox(u8),
+    Textbox,
+    AfterTextbox(u8),
+    Seen,
 }
 
 pub(super) struct TempleBadelineIntro {
@@ -86,6 +89,10 @@ pub(super) struct TempleBadelineIntro {
 }
 
 impl TempleBadelineIntro {
+    const TEXTBOX_LEAD: u8 = 50;
+    // Original control stays locked after the textbox closes.
+    const AFTER_TEXTBOX: u8 = 33;
+
     pub(super) fn load(
         chapter: &str,
         name: &str,
@@ -126,7 +133,7 @@ impl TempleBadelineIntro {
 
     fn observe(&mut self, previous: [i32; 2]) -> bool {
         if self.cue == BadelineCue::Queued {
-            self.cue = BadelineCue::Locked;
+            self.cue = BadelineCue::BeforeTextbox(Self::TEXTBOX_LEAD);
             return true;
         }
         if self.cue == BadelineCue::Watching {
@@ -139,6 +146,23 @@ impl TempleBadelineIntro {
             }
         }
         false
+    }
+
+    fn locked(&self) -> bool {
+        matches!(
+            self.cue,
+            BadelineCue::BeforeTextbox(_) | BadelineCue::Textbox | BadelineCue::AfterTextbox(_)
+        )
+    }
+
+    fn advance(&mut self) {
+        self.cue = match self.cue {
+            BadelineCue::BeforeTextbox(1) => BadelineCue::Textbox,
+            BadelineCue::BeforeTextbox(ticks) => BadelineCue::BeforeTextbox(ticks - 1),
+            BadelineCue::AfterTextbox(1) => BadelineCue::Seen,
+            BadelineCue::AfterTextbox(ticks) => BadelineCue::AfterTextbox(ticks - 1),
+            cue => cue,
+        };
     }
 }
 
@@ -189,6 +213,7 @@ impl RoomRun {
     pub(super) fn inherit_mirror_theo(&self, next: &mut Self) {
         next.mirror_theo_story = self.mirror_theo_story;
         next.mirror_theo_done = self.mirror_theo_done;
+        next.temple_badeline_intro_done = self.temple_badeline_intro_done;
     }
 
     pub(super) fn inherit_temple_story(&self, next: &mut Self) {
@@ -301,11 +326,29 @@ impl RoomRun {
     pub fn temple_badeline_intro_locked(&self) -> bool {
         self.temple_badeline_intro
             .as_ref()
-            .is_some_and(|scene| scene.cue == BadelineCue::Locked)
+            .is_some_and(TempleBadelineIntro::locked)
+    }
+
+    pub fn temple_badeline_intro_dialogue(&self) -> bool {
+        self.temple_badeline_intro
+            .as_ref()
+            .is_some_and(|scene| scene.cue == BadelineCue::Textbox)
+    }
+
+    pub fn finish_temple_badeline_intro_dialogue(&mut self) -> bool {
+        let Some(scene) = self
+            .temple_badeline_intro
+            .as_mut()
+            .filter(|scene| scene.cue == BadelineCue::Textbox)
+        else {
+            return false;
+        };
+        scene.cue = BadelineCue::AfterTextbox(TempleBadelineIntro::AFTER_TEXTBOX);
+        true
     }
 
     pub(super) fn observe_temple_badeline_intro(&mut self, previous: NormalLocomotion) {
-        if !self.mirror_theo_story {
+        if !self.mirror_theo_story || self.temple_badeline_intro_done {
             return;
         }
         let previous = [
@@ -341,6 +384,9 @@ impl RoomRun {
             .is_grounded(|y| blocks(CollisionProbe::Ground, actor.horizontal.position(), y))?;
         story::settle(&mut actor, grounded, false, REFERENCE_DT);
         let (blocked_x, blocked_y) = actor.integrate_velocity(REFERENCE_DT, blocks)?;
+        let scene = self.temple_badeline_intro.as_mut()?;
+        scene.advance();
+        self.temple_badeline_intro_done = scene.cue == BadelineCue::Seen;
         self.actor = actor;
         self.previous_jump_held = input.jump_held;
         Some(RoomTick {
@@ -538,7 +584,34 @@ mod temple_badeline_tests {
         assert!(!scene.observe([658, 36])); // 42² + 56² = 70².
         assert!(scene.cue == BadelineCue::Queued);
         assert!(scene.observe([656, 36]));
-        assert!(scene.cue == BadelineCue::Locked);
+        assert!(scene.locked());
+        assert!(scene.cue == BadelineCue::BeforeTextbox(TempleBadelineIntro::TEXTBOX_LEAD));
         assert!(!scene.observe([700, -20]));
+    }
+
+    #[test]
+    fn temple_badeline_waits_for_dialogue_and_clears_the_lock_once() {
+        let mut scene = TempleBadelineIntro {
+            anchor: [0, 0],
+            cue: BadelineCue::BeforeTextbox(TempleBadelineIntro::TEXTBOX_LEAD),
+        };
+        for _ in 1..TempleBadelineIntro::TEXTBOX_LEAD {
+            scene.advance();
+            assert!(scene.locked() && scene.cue != BadelineCue::Textbox);
+        }
+        scene.advance();
+        for _ in 0..400 {
+            assert!(scene.locked() && scene.cue == BadelineCue::Textbox);
+            scene.advance();
+        }
+        scene.cue = BadelineCue::AfterTextbox(TempleBadelineIntro::AFTER_TEXTBOX);
+        for _ in 1..TempleBadelineIntro::AFTER_TEXTBOX {
+            scene.advance();
+            assert!(scene.locked());
+        }
+        scene.advance();
+        assert!(!scene.locked());
+        assert!(!scene.observe([0, 0]));
+        assert!(scene.cue == BadelineCue::Seen);
     }
 }

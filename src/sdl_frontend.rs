@@ -1559,6 +1559,8 @@ pub fn play(
     let mut temple_phone_prompt = false;
     let temple_theo_assets = OnceCell::new();
     let mut temple_theo_dialogue: Option<DialogueScene<'_>> = None;
+    let temple_badeline_assets = OnceCell::new();
+    let mut temple_badeline_dialogue: Option<DialogueScene<'_>> = None;
     let lobby_assets = OnceCell::new();
     let mut lobby_dialogue: Option<DialogueScene<'_>> = None;
     let hallway_assets: [OnceCell<DialogueAssets<'_>>; 2] =
@@ -1704,6 +1706,7 @@ pub fn play(
                             phone_dialogues = [None, None];
                             temple_phone_dialogue = None;
                             temple_theo_dialogue = None;
+                            temple_badeline_dialogue = None;
                             temple_phone_prompt = false;
                             lobby_dialogue = None;
                             hallway_dialogue = None;
@@ -2064,6 +2067,38 @@ pub fn play(
                             window.0.as_ptr(),
                             c"Strawberry debug | Mirror Temple Badeline controls locked".as_ptr(),
                         );
+                    }
+                }
+                if temple_badeline_before && !room.temple_badeline_intro_locked() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Mirror Temple Badeline controls restored".as_ptr(),
+                        )
+                    };
+                }
+                if room.temple_badeline_intro_dialogue() {
+                    let kind = DialogueKind::TempleBadeline;
+                    if temple_badeline_assets.get().is_none() {
+                        let content = story_path.ok_or("missing Temple Badeline content")?;
+                        let _ = temple_badeline_assets
+                            .set(DialogueAssets::load(&renderer, content, kind)?);
+                    }
+                    let assets = temple_badeline_assets
+                        .get()
+                        .ok_or("missing Temple Badeline dialogue")?;
+                    let dialogue = temple_badeline_dialogue.get_or_insert_with(|| {
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Mirror Temple Badeline dialogue".as_ptr(),
+                            )
+                        };
+                        DialogueScene::new(assets, kind)
+                    });
+                    dialogue.advance(&mut room, confirm)?;
+                    if !room.temple_badeline_intro_dialogue() {
+                        temple_badeline_dialogue = None;
                     }
                 }
                 if !theo_before && room.mirror_theo_locked() {
@@ -2785,6 +2820,11 @@ pub fn play(
                 }
                 if let (Some(assets), Some(dialogue)) =
                     (temple_theo_assets.get(), &temple_theo_dialogue)
+                {
+                    assets.draw(dialogue)?;
+                }
+                if let (Some(assets), Some(dialogue)) =
+                    (temple_badeline_assets.get(), &temple_badeline_dialogue)
                 {
                     assets.draw(dialogue)?;
                 }

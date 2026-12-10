@@ -301,8 +301,15 @@ The [first Badeline stop](https://github.com/Microck/strawberry/issues/570)
 compares the automatic control lock, braking, and stationary pose on two
 walk-up schedules from both Rust starts. The neutral approach never starts
 the scene. The cue uses the room's authored Badeline actor, not a replay
-update or the earlier Theo interaction. Later dialogue, camera, and the
-chapter clear are not part of this comparison.
+update or the earlier Theo interaction.
+
+The [first Badeline conversation](https://github.com/Microck/strawberry/issues/572)
+reads its dialogue from the local game content. Comparison covers the five
+page waits, early confirm to finish a reveal, later confirm to advance,
+textbox close, and release. A separate natural-read pace reaches the same
+release sequence; the neutral control stays on the first page. The next
+jump after release matches in both Rust starts. Later encounters, visual
+reveal parity, camera, and the chapter clear remain separate.
 
 ### Epilogue first inside arrival
 
