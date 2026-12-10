@@ -1568,6 +1568,8 @@ pub fn play(
     let mut cabin_dialogue = None;
     let temple_badeline_assets = OnceCell::new();
     let mut temple_badeline_dialogue: Option<DialogueScene<'_>> = None;
+    let fourth_badeline_assets = OnceCell::new();
+    let mut fourth_badeline_dialogue = None;
     let third_badeline_assets = OnceCell::new();
     let mut third_badeline_dialogue = None;
     let second_badeline_assets = OnceCell::new();
@@ -1720,6 +1722,7 @@ pub fn play(
                             temple_badeline_dialogue = None;
                             second_badeline_dialogue = None;
                             third_badeline_dialogue = None;
+                            fourth_badeline_dialogue = None;
                             cabin_dialogue = None;
                             temple_phone_prompt = false;
                             lobby_dialogue = None;
@@ -2194,6 +2197,40 @@ pub fn play(
                     dialogue.advance(&mut room, confirm)?;
                     if !room.temple_badeline_second_dialogue() {
                         second_badeline_dialogue = None;
+                    }
+                }
+                if temple_badeline_fourth_before && !room.temple_badeline_fourth_locked() {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry debug | Mirror Temple fourth Badeline controls restored"
+                                .as_ptr(),
+                        )
+                    };
+                }
+                if let Some(content) = story_path.filter(|_| room.temple_badeline_fourth_dialogue())
+                {
+                    let kind = DialogueKind::TempleBadelineFourth;
+                    if fourth_badeline_assets.get().is_none() {
+                        let _ = fourth_badeline_assets
+                            .set(DialogueAssets::load(&renderer, content, kind)?);
+                    }
+                    let assets = fourth_badeline_assets
+                        .get()
+                        .ok_or("missing fourth Temple Badeline dialogue")?;
+                    let dialogue = fourth_badeline_dialogue.get_or_insert_with(|| {
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Mirror Temple fourth Badeline dialogue"
+                                    .as_ptr(),
+                            )
+                        };
+                        DialogueScene::new(assets, kind)
+                    });
+                    dialogue.advance(&mut room, confirm)?;
+                    if !room.temple_badeline_fourth_dialogue() {
+                        fourth_badeline_dialogue = None;
                     }
                 }
                 if !temple_badeline_before && room.temple_badeline_intro_locked() {
@@ -2973,6 +3010,13 @@ pub fn play(
                 if room.temple_badeline_second_dialogue() {
                     if let (Some(assets), Some(dialogue)) =
                         (second_badeline_assets.get(), &second_badeline_dialogue)
+                    {
+                        assets.draw(dialogue)?;
+                    }
+                }
+                if room.temple_badeline_fourth_dialogue() {
+                    if let (Some(assets), Some(dialogue)) =
+                        (fourth_badeline_assets.get(), &fourth_badeline_dialogue)
                     {
                         assets.draw(dialogue)?;
                     }

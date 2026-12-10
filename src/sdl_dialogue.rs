@@ -62,11 +62,22 @@ fn third_badeline_can_skip(page: usize, remaining: u8) -> bool {
     THIRD_BADELINE_READY[page] - remaining + 1 >= THIRD_BADELINE_SKIP[page]
 }
 
+const FOURTH_BADELINE_READY: [u8; 13] = [108, 110, 103, 67, 42, 133, 93, 58, 73, 128, 80, 211, 60];
+const FOURTH_BADELINE_SKIP: [u8; 13] = [26, 51, 51, 1, 1, 51, 1, 3, 51, 51, 51, 159, 1];
+const FOURTH_BADELINE_CLOSE: u8 = 25;
+const FOURTH_DEPARTURE_PAGE: usize = 11;
+const FOURTH_DEPARTURE_AGE: u8 = 25;
+
+fn fourth_badeline_age(page: usize, remaining: u8) -> u8 {
+    FOURTH_BADELINE_READY[page] - remaining + 1
+}
+
 fn temple_badeline_waits(kind: DialogueKind) -> Option<&'static [u8]> {
     match kind {
         DialogueKind::TempleBadeline => Some(&TEMPLE_BADELINE_READY),
         DialogueKind::TempleBadelineSecond => Some(&SECOND_BADELINE_READY),
         DialogueKind::TempleBadelineThird => Some(&THIRD_BADELINE_READY),
+        DialogueKind::TempleBadelineFourth => Some(&FOURTH_BADELINE_READY),
         _ => None,
     }
 }
@@ -91,6 +102,7 @@ fn finish_temple_badeline(room: &mut RoomRun, kind: DialogueKind) -> bool {
         DialogueKind::TempleBadeline => room.finish_temple_badeline_intro_dialogue(),
         DialogueKind::TempleBadelineSecond => room.finish_temple_badeline_second_dialogue(),
         DialogueKind::TempleBadelineThird => room.finish_temple_badeline_third_dialogue(),
+        DialogueKind::TempleBadelineFourth => room.finish_temple_badeline_fourth_dialogue(),
         _ => false,
     }
 }
@@ -221,6 +233,7 @@ pub(super) enum DialogueKind {
     TempleBadeline,
     TempleBadelineSecond,
     TempleBadelineThird,
+    TempleBadelineFourth,
     EpilogueCabin,
 }
 
@@ -355,6 +368,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::TempleBadeline => "CH5_SHADOW_MADDY_0",
             DialogueKind::TempleBadelineSecond => "CH5_SHADOW_MADDY_1",
             DialogueKind::TempleBadelineThird => "CH5_SHADOW_MADDY_2",
+            DialogueKind::TempleBadelineFourth => "CH5_SHADOW_MADDY_3",
             DialogueKind::EpilogueCabin => "EP_CABIN",
         };
         let plan = if kind == DialogueKind::ResortSuite {
@@ -402,6 +416,17 @@ impl<'a> DialogueAssets<'a> {
                 usize::MAX
             })
         {
+            // The authored command follows page index 10. The measured
+            // dispatch happens after page index 11 begins.
+            if let (DialogueKind::TempleBadelineFourth, PortraitStep::Cue { id, silent }) =
+                (kind, &step)
+            {
+                if *id != 0 || *silent || moves != 0 || steps.len() != FOURTH_DEPARTURE_PAGE {
+                    return Err("unsupported fourth Temple Badeline departure cue".into());
+                }
+                moves += 1;
+                continue;
+            }
             steps.push(match step {
                 PortraitStep::Page { portrait, tokens } => {
                     let (speaker, side, expression, flip) = portrait_tag(portrait)?;
@@ -559,6 +584,7 @@ impl<'a> DialogueAssets<'a> {
             | DialogueKind::EpilogueCabin => (0, None),
             DialogueKind::HugeMess(0) => (3, None),
             DialogueKind::ResortSuite => (7, None),
+            DialogueKind::TempleBadelineFourth => (1, None),
             DialogueKind::HugeMess(_) => (0, None),
         };
         if temple_badeline_waits(kind).is_some_and(|waits| steps.len() != waits.len()) {
@@ -1044,6 +1070,7 @@ impl<'a> DialogueScene<'a> {
             DialogueKind::TempleBadeline => room.temple_badeline_intro_dialogue(),
             DialogueKind::TempleBadelineSecond => room.temple_badeline_second_dialogue(),
             DialogueKind::TempleBadelineThird => room.temple_badeline_third_dialogue(),
+            DialogueKind::TempleBadelineFourth => room.temple_badeline_fourth_dialogue(),
             DialogueKind::EpilogueCabin => room.epilogue_cabin_textbox_ready(),
         };
         if !active {
@@ -1073,6 +1100,14 @@ impl<'a> DialogueScene<'a> {
                 self.ease = (self.ease + EASE_STEP).min(1.0);
                 let second = self.kind == DialogueKind::TempleBadelineSecond;
                 let third = self.kind == DialogueKind::TempleBadelineThird;
+                let fourth = self.kind == DialogueKind::TempleBadelineFourth;
+                if fourth
+                    && self.index == FOURTH_DEPARTURE_PAGE
+                    && fourth_badeline_age(self.index, until_ready) == FOURTH_DEPARTURE_AGE
+                    && !room.dispatch_temple_badeline_fourth_departure()
+                {
+                    return Err("could not dispatch the fourth Temple Badeline departure".into());
+                }
                 let skipped = confirm
                     && match self.kind {
                         DialogueKind::TempleBadelineSecond => {
@@ -1081,9 +1116,13 @@ impl<'a> DialogueScene<'a> {
                         DialogueKind::TempleBadelineThird => {
                             third_badeline_can_skip(self.index, until_ready)
                         }
+                        DialogueKind::TempleBadelineFourth => {
+                            fourth_badeline_age(self.index, until_ready)
+                                >= FOURTH_BADELINE_SKIP[self.index]
+                        }
                         _ => false,
                     };
-                let revealed = if second || third {
+                let revealed = if second || third || fourth {
                     skipped || until_ready == 1
                 } else {
                     temple_badeline_reveal_done(self.index, until_ready, confirm)
@@ -1239,6 +1278,9 @@ impl<'a> DialogueScene<'a> {
                 None if self.kind == DialogueKind::TempleBadeline => {
                     return Ok(Phase::TempleClose(TEMPLE_BADELINE_CLOSE));
                 }
+                None if self.kind == DialogueKind::TempleBadelineFourth => {
+                    return Ok(Phase::TempleClose(FOURTH_BADELINE_CLOSE));
+                }
                 None if self.kind == DialogueKind::TempleBadelineThird => {
                     return Ok(Phase::TempleClose(THIRD_BADELINE_CLOSE));
                 }
@@ -1352,7 +1394,8 @@ impl<'a> DialogueScene<'a> {
                         DialogueKind::MirrorTheo => room.finish_mirror_theo_dialogue(),
                         DialogueKind::TempleBadeline
                         | DialogueKind::TempleBadelineSecond
-                        | DialogueKind::TempleBadelineThird => {
+                        | DialogueKind::TempleBadelineThird
+                        | DialogueKind::TempleBadelineFourth => {
                             finish_temple_badeline(room, self.kind)
                         }
                         DialogueKind::EpilogueCabin => false,
@@ -1383,6 +1426,18 @@ mod tests {
         assert_eq!(cabin_reveal_gate(43, true), Blocked);
         assert_eq!(cabin_reveal_gate(62, false), Revealing);
         assert_eq!(cabin_reveal_gate(63, false), Ready);
+    }
+
+    #[test]
+    fn fourth_badeline_keeps_departure_separate_from_input_readiness() {
+        let first = FOURTH_BADELINE_READY[0];
+        assert!(fourth_badeline_age(0, first - 24) < FOURTH_BADELINE_SKIP[0]);
+        assert_eq!(fourth_badeline_age(0, first - 25), FOURTH_BADELINE_SKIP[0]);
+        let p = FOURTH_DEPARTURE_PAGE;
+        let wait = FOURTH_BADELINE_READY[p];
+        assert_eq!(fourth_badeline_age(p, wait - 24), FOURTH_DEPARTURE_AGE);
+        assert!(fourth_badeline_age(p, wait - 157) < FOURTH_BADELINE_SKIP[p]);
+        assert_eq!(fourth_badeline_age(p, wait - 158), FOURTH_BADELINE_SKIP[p]);
     }
 
     #[test]
