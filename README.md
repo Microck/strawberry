@@ -11,9 +11,9 @@ starts the grounded mirror scene from the curtain. Both the blank-save and
 standalone replays enter `void`, break three cracked blocks, and turn into
 the west passage. Replays match the original's free horizontal repeat-dash,
 first cracked-block recharge, and seeker slowdown and homing to first
-contact with Madeline. Both Rust routes wake in `c-00`, make the scripted
-shaft descent, and regain control on the lower floor. The route beyond
-the shaft and Mirror Temple clear remain unfinished.
+contact with Madeline. Both Rust routes wake in `c-00`, descend the shaft,
+and match the first `c-01` entry and return of control. Later Temple rooms
+and the chapter clear remain unfinished.
 Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks
@@ -24,8 +24,9 @@ not implemented. Run either chapter on its own with
 `play-ridge-preview <content-dir>` or
 `play-mirror-temple-preview <content-dir>`.
 The standalone `play-epilogue-preview <content-dir>` plays the outside
-opening walk and returns control. A staged replay matches the original
-across the bridge to the far shore. The cabin and ending remain unverified.
+opening. Staged replays match the bridge crossing and the first cabin entry,
+including the second control lock inside. The later cabin scene and Rust
+ending remain unfinished.
 The Ridge preview can play its main and heavy-wind themes and background
 ambience with `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing
 `Content`). Room-specific layers, the mix, and ending audio remain unverified.

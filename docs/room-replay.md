@@ -289,3 +289,20 @@ five-clear blank save does not change.
 
 This is movement and control timing for those routes, not camera, audio,
 later-room, or chapter-clear verification.
+
+### Mirror Temple first c-01 entry
+
+The [lower-room comparison](https://github.com/Microck/strawberry/pull/563)
+matches the source-side step, the destination's numbered control lock, and
+the first ordinary movement in both Rust starts. The no-hop guard stays
+in c-00 and the blank-save file stays unchanged. This does not verify
+later Temple scenes or the chapter clear.
+
+### Epilogue first inside arrival
+
+The [cabin comparison](https://github.com/Microck/strawberry/pull/565)
+matches the approach, first door lock, scripted walk, inside transfer,
+and second lock. The outside neutral remains ordinary, and ordinary
+direction and dash inputs after the first lock do not drive the scripted
+motion in the tested routes. The preview holds at the second lock; it
+does not yet play the next inside walk, dialogue, or ending.
