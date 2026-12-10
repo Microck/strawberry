@@ -108,6 +108,17 @@ room entry. Its scope and reference checks are described in
 Old Site dream flight, downward handoffs, and mirror movement have separate
 [native comparison scopes](ordinary-dash.md#stationary-dream-dash).
 
+## Old Site post-wake side handoff
+
+The [numbered handoff](https://github.com/Microck/strawberry/issues/564)
+stays in `end_0` on the crossing update with 40 locked updates and
+shows `end_1` on the next update with 39. The player remains on the
+locked course until ordinary control returns; the first ordinary
+movement and braking after that agree with the original. The idle guard
+stays in `end_0`. The real Linux SDL preview enters the destination
+without a reset or another saved clear. This is the post-wake handoff,
+not the ending or an Old Site chapter clear.
+
 ## Golden Ridge c-09 touch switch
 
 The Linux preview loads the c-09 touch switch and its gate. The four spike

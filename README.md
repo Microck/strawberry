@@ -20,6 +20,7 @@ Other verified routes catch all three `b-03` boosters and reach the optional
 `b-22` cassette room.
 Other replays reach the lower a-05 passage and activate the three swap blocks
 in a-02.
+The staged Old Site route also matches the post-wake handoff into `end_1`.
 In Golden Ridge, Enter stands in for gondola dialogue. Hold Space to rise
 and release to fall during the breathing trial; the original tutorial is
 not implemented. Run either chapter on its own with

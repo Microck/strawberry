@@ -549,6 +549,7 @@ pub struct RoomRun {
     temple_void: Option<room_temple_gate::TempleVoid>,
     temple_void_wake_age: Option<u8>,
     temple_c01_departure: bool,
+    old_site_awake_departure: bool,
     temple_descent: Option<room_temple_gate::TempleDescent>,
     temple_ceiling: Option<room_temple_gate::CeilingPassages>,
     temple_ceiling_pressed: [bool; 4],
@@ -967,6 +968,7 @@ impl RoomRun {
             temple_void: None,
             temple_void_wake_age: None,
             temple_c01_departure: false,
+            old_site_awake_departure: false,
             temple_descent: None,
             temple_ceiling,
             temple_ceiling_pressed: [false; 4],
@@ -3867,7 +3869,7 @@ impl RoomRun {
                 return Ok(result);
             }
         }
-        if self.temple_c01_departure {
+        if self.temple_c01_departure || self.old_site_awake_departure {
             self.previous_jump_held = input.jump_held;
             self.ended = true;
             return Ok((
@@ -4101,17 +4103,27 @@ impl RoomRun {
                 let before_clouds = self.actor;
                 let mut row =
                     move_actor(self, input, grip).ok_or(TerrainError("invalid actor movement"))?;
-                if map.name == "5-MirrorTemple"
+                let right_neighbor = || {
+                    (row.side_exit == Some(SideExit::Right))
+                        .then(|| self.side_neighbor(SideExit::Right))
+                        .flatten()
+                        .map(|(name, _)| name.as_str())
+                };
+                let temple_seam = map.name == "5-MirrorTemple"
                     && self.name == "lvl_c-00"
                     && self.ordinary_dash.is_some()
-                    && row.side_exit == Some(SideExit::Right)
-                    && self
-                        .side_neighbor(SideExit::Right)
-                        .is_some_and(|(name, _)| name == "lvl_c-01")
-                {
+                    && right_neighbor() == Some("lvl_c-01");
+                let old_site_seam = map.name == "2-OldSite"
+                    && self.name == "lvl_end_0"
+                    && self.old_site_story
+                    && self.timed_side_handoffs
+                    && self.ordinary_dash.is_some()
+                    && right_neighbor() == Some("lvl_end_1");
+                if temple_seam || old_site_seam {
                     // The edge-crossing update still belongs to the source room.
                     // Preserve that ordinary pose and begin the room change next.
-                    self.temple_c01_departure = true;
+                    self.temple_c01_departure = temple_seam;
+                    self.old_site_awake_departure = old_site_seam;
                     self.ended = false;
                     row.side_exit = None;
                     row.left_bounds = false;
@@ -6180,6 +6192,10 @@ impl RoomRun {
             && map.name == "5-MirrorTemple"
             && side == SideExit::Right
             && name == "lvl_c-01";
+        let old_site_awake_entry = self.old_site_awake_departure
+            && map.name == "2-OldSite"
+            && side == SideExit::Right
+            && name == "lvl_end_1";
         if (self.timed_side_handoffs || temple_c01_entry)
             && self.ordinary_dash.is_some()
             && self.actor.vertical.axis.position() == y
@@ -6200,15 +6216,15 @@ impl RoomRun {
             if map.name == "5-MirrorTemple" && side == SideExit::Right {
                 self.carry_temple_east_flight(&mut next);
             }
-            if temple_c01_entry {
+            if temple_c01_entry || old_site_awake_entry {
                 // The destination is first visible after one locked step;
                 // that first update must not consume ordinary input.
                 next.step_horizontal_handoff(
                     next.horizontal_handoff
-                        .ok_or(TerrainError("missing Temple entry lock"))?,
+                        .ok_or(TerrainError("missing pending horizontal entry lock"))?,
                     self.previous_jump_held,
                 )
-                .ok_or(TerrainError("invalid Temple entry step"))?;
+                .ok_or(TerrainError("invalid pending horizontal entry step"))?;
             }
         } else {
             next.ordinary_dash = self.ordinary_dash.map(|control| DashControl {
