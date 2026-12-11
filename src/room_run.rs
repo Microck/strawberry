@@ -66,7 +66,8 @@ mod room_temple_gate;
 mod room_temple_phone;
 #[path = "room_temple_theo.rs"]
 mod room_temple_theo;
-mod transitions;
+#[path = "room_transitions.rs"]
+mod room_transitions;
 
 pub const REFERENCE_DT: f32 = 0.0166667;
 const DEATH_RELOAD_TICKS: u8 = 67;

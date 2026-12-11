@@ -17,7 +17,7 @@ ALLOWED = {
     "src/vertical.rs", "tests/vertical.rs", "docs/vertical-oracle.md",
     "src/locomotion.rs", "tests/locomotion.rs", "docs/locomotion-oracle.md",
     "src/room_collision.rs", "tests/room_collision.rs", "docs/one-way-terrain.md",
-    "src/room_run.rs", "src/room_run/transitions.rs",
+    "src/room_run.rs", "src/room_transitions.rs",
     "src/room_swap.rs", "src/swap_block.rs",
     "src/room_ordinary_dash.rs", "src/room_epilogue_intro.rs",
     "src/core_heart_gate.rs",
