@@ -397,14 +397,23 @@ enum Recovery {
 }
 
 #[derive(Clone, Copy)]
+enum FallLimit {
+    ActorTop(i32),
+    Feet(i32),
+}
+
+#[derive(Clone, Copy)]
 struct FallCheckpoint {
     spawn: [i32; 2],
-    maximum_top: i32,
+    limit: FallLimit,
 }
 
 impl FallCheckpoint {
     fn passed(self, feet: i32, height: i32) -> bool {
-        i64::from(feet) - i64::from(height) > i64::from(self.maximum_top)
+        match self.limit {
+            FallLimit::ActorTop(y) => i64::from(feet) - i64::from(height) > i64::from(y),
+            FallLimit::Feet(y) => feet > y,
+        }
     }
 }
 
@@ -496,6 +505,7 @@ pub struct RoomRun {
     bridge_simulation: Option<BridgeSimulation>,
     lifecycle_enabled: bool,
     fall_checkpoint: Option<FallCheckpoint>,
+    farewell_inlet_pit: bool,
     spike_checkpoint: Option<SpikeCheckpoint>,
     recovery: Recovery,
     grip: GripState,
@@ -889,6 +899,7 @@ impl RoomRun {
             bridge_simulation: None,
             lifecycle_enabled: false,
             fall_checkpoint: None,
+            farewell_inlet_pit: map.name == "LostLevels" && name == "lvl_intro-02-launch",
             spike_checkpoint: None,
             recovery: Recovery::Active,
             grip: GripState::default(),
@@ -1350,7 +1361,10 @@ impl RoomRun {
             return;
         }
         if let Some(spawn) = authored_spawn(level, self.bounds) {
-            self.fall_checkpoint = Some(FallCheckpoint { spawn, maximum_top });
+            self.fall_checkpoint = Some(FallCheckpoint {
+                spawn,
+                limit: FallLimit::ActorTop(maximum_top),
+            });
         }
     }
 
@@ -6495,7 +6509,7 @@ impl RoomRun {
         if self.fall_checkpoint.is_some() {
             return self.fall_checkpoint;
         }
-        self.ordinary_dash?;
+        let dash = self.ordinary_dash?;
         let spawn = self.spike_checkpoint.as_ref()?.spawn;
         let bottom = self.bounds.runtime_bottom()?;
         // A lower neighbor may own the downward transition. Do not treat
@@ -6509,10 +6523,20 @@ impl RoomRun {
         {
             return None;
         }
-        Some(FallCheckpoint {
-            spawn,
-            maximum_top: bottom.checked_add(4)?,
-        })
+        let edge = bottom.checked_add(4)?;
+        // Verified standing inlet falls use the rounded feet position.
+        let limit = if self.farewell_inlet_pit
+            && !self.grip.crouched
+            && self.actor.vertical.speed > 0.0
+            && dash.active.is_none()
+            && dash.dream_flight.is_none()
+            && !dash.freezes_world_next()
+        {
+            FallLimit::Feet(edge)
+        } else {
+            FallLimit::ActorTop(edge)
+        };
+        Some(FallCheckpoint { spawn, limit })
     }
 
     fn in_bounds(&self) -> bool {
@@ -6527,5 +6551,22 @@ impl RoomRun {
             || self
                 .fall_checkpoint_at(x)
                 .is_some_and(|p| y >= self.bounds.bottom && !p.passed(y, self.collider_height()))
+    }
+}
+
+#[cfg(test)]
+mod fall_limit_tests {
+    use super::{FallCheckpoint, FallLimit};
+
+    #[test]
+    fn both_fall_limits_are_strict() {
+        for (limit, safe, lost) in [(FallLimit::Feet(4), 4, 5), (FallLimit::ActorTop(4), 15, 16)] {
+            let pit = FallCheckpoint {
+                spawn: [0; 2],
+                limit,
+            };
+            assert!(!pit.passed(safe, 11));
+            assert!(pit.passed(lost, 11));
+        }
     }
 }
