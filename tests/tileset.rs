@@ -94,3 +94,132 @@ fn preview_chooses_specific_edges_and_distinguishes_padding_from_center() {
         Some([3, 0])
     );
 }
+
+fn reason(doc: &str) -> &'static str {
+    Tilesets::decode(doc.as_bytes()).unwrap_err().0
+}
+
+/// One tileset `a` holding the given `<set .../>` rule.
+fn with_rule(set: &str) -> String {
+    format!("<Data><Tileset id='a' path='a'>{set}</Tileset></Data>")
+}
+
+#[test]
+fn pins_root_tag_and_attribute_syntax_errors() {
+    for (doc, expected) in [
+        ("", "missing tileset root"),
+        ("<!-- only a comment -->", "missing tileset root"),
+        ("<Other/>", "invalid tileset root"),
+        ("<Data id='x'></Data>", "invalid tileset root"),
+        ("<Data>", "unclosed tileset root"),
+        ("<Data></Data>", "trailing or empty tileset data"),
+        ("<Data", "expected XML tag"),
+        ("<Data></Data/>", "invalid XML tag"),
+        ("<Data foo>", "expected XML attribute"),
+        (
+            "<Data><Tileset id=a path='a'/></Data>",
+            "expected quoted XML value",
+        ),
+        ("<Data><Tileset id=\"a/></Data>", "unterminated XML value"),
+        (
+            "<Data><Tileset id='a'path='a'/></Data>",
+            "invalid or duplicate XML attribute",
+        ),
+        (
+            "<Data><Tileset id='a' path='a&b'/></Data>",
+            "invalid or duplicate XML attribute",
+        ),
+        (
+            "<Data><Tileset id='a' p.th='a'/></Data>",
+            "invalid or duplicate XML attribute",
+        ),
+    ] {
+        assert_eq!(reason(doc), expected, "{doc}");
+    }
+}
+
+#[test]
+fn pins_tileset_entry_and_identifier_errors() {
+    for (doc, expected) in [
+        ("<Data><Tileset id='ab' path='a'/></Data>", "invalid tile identifier"),
+        ("<Data><Tileset id='0' path='a'/></Data>", "invalid tile identifier"),
+        ("<Data><Tileset id='!' path='a'/></Data>", "invalid tile identifier"),
+        ("<Data><Tileset id='' path='a'/></Data>", "invalid tile identifier"),
+        ("<Data><Tileset id='a' path='a' copy='bc'/></Data>", "invalid tile identifier"),
+        ("<Data><Tileset id='a' path='a' extra='x'/></Data>", "invalid tileset entry"),
+        ("<Data><Tileset path='a'/></Data>", "invalid tileset entry"),
+        ("<Data><Tileset id='a'/></Data>", "invalid tileset entry"),
+        ("<Data><Tileset id='a' path='a//b' copy='a'/></Data>", "invalid tileset entry"),
+        ("<Data><Tileset id='a' path='a'/></Data>", "invalid tileset entry"),
+        ("<Data><Rule id='a' path='a'/></Data>", "invalid tileset entry"),
+        (
+            "<Data><Tileset id='a' path='a' ignores='a,bc'><set mask='center' tiles='0,0'/></Tileset></Data>",
+            "invalid tileset entry",
+        ),
+        (
+            "<Data><Tileset id='a' path='a'><rule mask='center' tiles='0,0'/></Tileset></Data>",
+            "invalid tileset entry",
+        ),
+    ] {
+        assert_eq!(reason(doc), expected, "{doc}");
+    }
+}
+
+#[test]
+fn pins_mask_and_rule_errors() {
+    for (set, expected) in [
+        (
+            "<set mask='x01-111' tiles='0,0'/>",
+            "invalid tile mask shape",
+        ),
+        (
+            "<set mask='x01_111_10x' tiles='0,0'/>",
+            "invalid tile mask shape",
+        ),
+        (
+            "<set mask='x01-111-10x-' tiles='0,0'/>",
+            "invalid tile mask shape",
+        ),
+        (
+            "<set mask='Center' tiles='0,0'/>",
+            "invalid tile mask shape",
+        ),
+        (
+            "<set mask='x01-121-10x' tiles='0,0'/>",
+            "invalid tile mask cell",
+        ),
+        (
+            "<set mask='x01-1 1-10x' tiles='0,0'/>",
+            "invalid tile mask cell",
+        ),
+        (
+            "<set mask='center' tiles='0,0' extra='1'/>",
+            "invalid tile rule",
+        ),
+        ("<set mask='center'/>", "invalid tile rule"),
+        ("<set tiles='0,0'/>", "invalid tile rule"),
+        ("<set mask='center' tiles='a,0'/>", "invalid tile rule"),
+        ("<set mask='center' tiles='0'/>", "invalid tile rule"),
+        ("<set mask='center' tiles='0,0;'/>", "invalid tile rule"),
+        ("<set mask='center' tiles='1,2,3'/>", "invalid tile rule"),
+        ("<set mask='center' tiles='-1,0'/>", "invalid tile rule"),
+        ("<set mask='center' tiles='256,0'/>", "invalid tile rule"),
+        (
+            "<set mask='center' tiles='0,0' sprites='ok,bad name'/>",
+            "invalid tile rule",
+        ),
+        (
+            "<set mask='center' tiles='0,0' sprites=''/>",
+            "invalid tile rule",
+        ),
+    ] {
+        assert_eq!(reason(&with_rule(set)), expected, "{set}");
+    }
+    // The largest single-byte coordinate still decodes.
+    let doc = with_rule("<set mask='center' tiles='255,255'/>");
+    let tiles = Tilesets::decode(doc.as_bytes()).unwrap();
+    assert_eq!(
+        tiles.rules(b'a').unwrap().next().unwrap().tiles,
+        [[255, 255]]
+    );
+}
