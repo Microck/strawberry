@@ -250,21 +250,25 @@ fn cabin_local_key(binding: &[u8]) -> Option<&str> {
     .then_some(key)
 }
 
-fn cabin_local_first_page<'a>(
-    text: &'a [u8],
-    binding: &[u8],
-) -> Option<(&'a str, Vec<DialogueToken<'a>>)> {
+type CabinPortraitPage<'a> = (&'a str, Vec<DialogueToken<'a>>);
+
+fn cabin_local_pages<'a>(text: &'a [u8], binding: &[u8]) -> Option<[CabinPortraitPage<'a>; 2]> {
     let plan = plan_portrait_dialogue(text, cabin_local_key(binding)?).ok()?;
     if !matches!(plan.opening_markup.as_slice(), [] | ["anchor top"]) {
         return None;
     }
-    let [PortraitStep::Page { .. }, PortraitStep::Page { .. }] = plan.steps.as_slice() else {
+    let pages: [PortraitStep<'_>; 2] = plan.steps.try_into().ok()?;
+    let [PortraitStep::Page {
+        portrait: first,
+        tokens: first_tokens,
+    }, PortraitStep::Page {
+        portrait: second,
+        tokens: second_tokens,
+    }] = pages
+    else {
         return None;
     };
-    match plan.steps.into_iter().next()? {
-        PortraitStep::Page { portrait, tokens } => Some((portrait, tokens)),
-        _ => None,
-    }
+    Some([(first, first_tokens), (second, second_tokens)])
 }
 
 fn english_dialogue(content: &Path) -> Result<Vec<u8>, String> {
@@ -664,20 +668,26 @@ impl<'a> DialogueAssets<'a> {
         }
         if kind == DialogueKind::EpilogueCabin {
             // Optional install-local data must never change or fail the first scene.
-            if let Some(page) = std::env::var_os("STRAWBERRY_EPILOGUE_LOCAL_BINDING")
-                .and_then(|path| {
-                    let path = Path::new(&path);
-                    std::fs::symlink_metadata(path)
-                        .ok()?
-                        .is_file()
-                        .then_some(())?;
-                    crate::read_limit(path, 180, "local binding").ok()
-                })
-                .as_deref()
-                .and_then(|binding| cabin_local_first_page(&text, binding))
-                .and_then(|(portrait, tokens)| compile_page(portrait, &tokens).ok())
+            if let Some([(first, first_tokens), (second, second_tokens)]) =
+                std::env::var_os("STRAWBERRY_EPILOGUE_LOCAL_BINDING")
+                    .and_then(|path| {
+                        let path = Path::new(&path);
+                        std::fs::symlink_metadata(path)
+                            .ok()?
+                            .is_file()
+                            .then_some(())?;
+                        crate::read_limit(path, 180, "local binding").ok()
+                    })
+                    .as_deref()
+                    .and_then(|binding| cabin_local_pages(&text, binding))
             {
-                steps.push(Step::Page(page));
+                if let Ok(page) = compile_page(first, &first_tokens) {
+                    steps.push(Step::Page(page));
+                    // Unsupported second-page artwork or layout cannot remove a valid first page.
+                    if let Ok(page) = compile_page(second, &second_tokens) {
+                        steps.push(Step::Page(page));
+                    }
+                }
             }
         }
         let end_card = end_key
@@ -777,7 +787,7 @@ impl<'a> DialogueAssets<'a> {
             self.texture.draw_region(&glyph.source, &rect, (r, g, b))?;
         }
         if matches!(scene.phase, Phase::Ready { gate } if gate <= 0.0)
-            || matches!(scene.phase, Phase::CabinContinuationReady)
+            || matches!(scene.phase, Phase::CabinContinuationReady(_))
         {
             let inset = if right {
                 PORTRAIT_SIZE + PORTRAIT_PAD
@@ -1078,8 +1088,28 @@ fn cabin_marker_matches(expected: u16, pages: usize, id: u16, silent: bool) -> b
 const CABIN_PANEL_CLOSE: u16 = 24;
 const CABIN_DISMISS_REMOVE: u16 = CABIN_PANEL_CLOSE + 2;
 const CABIN_CONTINUATION_OPEN: u16 = 121;
-const CABIN_CONTINUATION_WAIT: u16 = 48;
-const CABIN_CONTINUATION_INDEX: usize = CABIN_LAST_PAGE + 1;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CabinContinuationPage {
+    First,
+    Second,
+}
+
+impl CabinContinuationPage {
+    fn index(self) -> usize {
+        CABIN_LAST_PAGE
+            + match self {
+                Self::First => 1,
+                Self::Second => 2,
+            }
+    }
+
+    fn wait_age(self) -> u16 {
+        match self {
+            Self::First => 48,
+            Self::Second => 54,
+        }
+    }
+}
 const CABIN_PANEL_TURN: u16 = 33;
 const CABIN_PAGE23_OPEN: u16 = 41;
 const CABIN_PAGE24_OPEN: u16 = 25;
@@ -1194,10 +1224,11 @@ enum Phase<'a> {
     CabinGap,
     CabinContinuationDelay(u16),
     CabinContinuationReveal {
+        page: CabinContinuationPage,
         clock: RevealClock<'a>,
         age: u16,
     },
-    CabinContinuationReady,
+    CabinContinuationReady(CabinContinuationPage),
 
     Ready {
         gate: f32,
@@ -1413,7 +1444,11 @@ impl<'a> DialogueScene<'a> {
                 self.ease = cabin_panel_close_ease(age);
                 if age == CABIN_DISMISS_REMOVE {
                     self.visible = None;
-                    if self.steps.get(CABIN_CONTINUATION_INDEX).is_some() {
+                    if self
+                        .steps
+                        .get(CabinContinuationPage::First.index())
+                        .is_some()
+                    {
                         Phase::CabinContinuationDelay(age)
                     } else {
                         Phase::CabinGap
@@ -1423,34 +1458,15 @@ impl<'a> DialogueScene<'a> {
                 }
             }
             Phase::CabinContinuationDelay(age) if age + 1 == CABIN_CONTINUATION_OPEN => {
-                let Some(Step::Page(page)) = self.steps.get(CABIN_CONTINUATION_INDEX) else {
-                    return Err("unavailable cabin continuation".into());
-                };
-                self.visible = Some((CABIN_CONTINUATION_INDEX, 0));
                 self.ease = 0.0;
-                let clock =
-                    RevealClock::new(&page.parts).map_err(|_| "invalid cabin continuation")?;
-                Phase::CabinContinuationReveal { clock, age: 0 }
+                self.start_cabin_continuation(CabinContinuationPage::First)?
             }
             Phase::CabinContinuationDelay(age) => Phase::CabinContinuationDelay(age + 1),
-            Phase::CabinContinuationReveal { mut clock, age } => {
-                let age = age + 1;
-                self.ease = (f32::from(age) * CABIN_PANEL_EASE_STEP).min(1.0);
-                if age == CABIN_CONTINUATION_WAIT {
-                    let Some(Step::Page(page)) = self.steps.get(CABIN_CONTINUATION_INDEX) else {
-                        return Err("unavailable cabin continuation".into());
-                    };
-                    self.visible = Some((CABIN_CONTINUATION_INDEX, page.parts.len()));
-                    Phase::CabinContinuationReady
-                } else {
-                    if self.ease >= 1.0 {
-                        self.visible = Some((
-                            CABIN_CONTINUATION_INDEX,
-                            clock.advance(REFERENCE_DT).parts_processed,
-                        ));
-                    }
-                    Phase::CabinContinuationReveal { clock, age }
-                }
+            Phase::CabinContinuationReveal { page, clock, age } => {
+                self.reveal_cabin_continuation(page, clock, age + 1)?
+            }
+            Phase::CabinContinuationReady(page) => {
+                self.confirm_cabin_continuation(page, confirm)?
             }
             Phase::Ready { .. }
                 if confirm
@@ -1498,6 +1514,63 @@ impl<'a> DialogueScene<'a> {
         Ok(())
     }
 
+    fn start_cabin_continuation(
+        &mut self,
+        page: CabinContinuationPage,
+    ) -> Result<Phase<'a>, String> {
+        let Some(Step::Page(asset)) = self.steps.get(page.index()) else {
+            return Err("unavailable cabin continuation".into());
+        };
+        let clock = RevealClock::new(&asset.parts).map_err(|e| e.to_string())?;
+        self.visible = Some((page.index(), 0));
+        Ok(Phase::CabinContinuationReveal {
+            page,
+            clock,
+            age: 0,
+        })
+    }
+
+    fn reveal_cabin_continuation(
+        &mut self,
+        page: CabinContinuationPage,
+        mut clock: RevealClock<'a>,
+        age: u16,
+    ) -> Result<Phase<'a>, String> {
+        // Only opening the optional box needs a panel ease-in. Its second
+        // page replaces the first in-place without interrupting the box.
+        if page == CabinContinuationPage::First {
+            self.ease = (f32::from(age) * CABIN_PANEL_EASE_STEP).min(1.0);
+        }
+        if age == page.wait_age() {
+            let Some(Step::Page(asset)) = self.steps.get(page.index()) else {
+                return Err("unavailable cabin continuation".into());
+            };
+            self.visible = Some((page.index(), asset.parts.len()));
+            Ok(Phase::CabinContinuationReady(page))
+        } else {
+            if self.ease >= 1.0 {
+                self.visible = Some((page.index(), clock.advance(REFERENCE_DT).parts_processed));
+            }
+            Ok(Phase::CabinContinuationReveal { page, clock, age })
+        }
+    }
+
+    fn confirm_cabin_continuation(
+        &mut self,
+        page: CabinContinuationPage,
+        confirm: bool,
+    ) -> Result<Phase<'a>, String> {
+        let next = CabinContinuationPage::Second;
+        if page == CabinContinuationPage::First
+            && confirm
+            && matches!(self.steps.get(next.index()), Some(Step::Page(_)))
+        {
+            self.start_cabin_continuation(next)
+        } else {
+            Ok(Phase::CabinContinuationReady(page))
+        }
+    }
+
     pub(super) fn cabin_boundary(&self) -> Option<u8> {
         match self.phase {
             Phase::Ready { .. } if self.kind == DialogueKind::EpilogueCabin && self.index == 0 => {
@@ -1516,7 +1589,7 @@ impl<'a> DialogueScene<'a> {
             | Phase::CabinGap
             | Phase::CabinContinuationDelay(_)
             | Phase::CabinContinuationReveal { .. }
-            | Phase::CabinContinuationReady
+            | Phase::CabinContinuationReady(_)
             | Phase::Ready { .. }
                 if self.kind == DialogueKind::EpilogueCabin
                     && (CABIN_OSHIRO_PAGE..=CABIN_LAST_PAGE).contains(&self.index) =>
@@ -1753,12 +1826,13 @@ mod tests {
     }
 
     #[test]
-    fn epilogue_local_first_page_rejects_missing_duplicate_or_wrong_shape() {
+    fn epilogue_local_pages_reject_missing_duplicate_or_wrong_shape() {
         let binding = b"strawberry-epilogue-continuation-v1\nenglish\nSYNTHETIC_TEST\n";
         let good = "SYNTHETIC_TEST=\n[GRANNY right normal] First\n[GRANNY right normal] Second\n";
-        let first = cabin_local_first_page(good.as_bytes(), binding);
+        let [first, second] = cabin_local_pages(good.as_bytes(), binding).unwrap();
         // Keep this test independent of the installed language asset.
-        assert!(first.is_some());
+        assert!(!first.1.is_empty() && !second.1.is_empty());
+        assert_ne!(first.1, second.1);
         for malformed in [
             good.replace("SYNTHETIC_TEST", "OTHER_TEST"),
             good.replace("[GRANNY right normal] Second\n", ""),
@@ -1768,8 +1842,98 @@ mod tests {
             ),
             format!("{good}{good}"),
         ] {
-            assert!(cabin_local_first_page(malformed.as_bytes(), binding).is_none());
+            assert!(cabin_local_pages(malformed.as_bytes(), binding).is_none());
         }
+    }
+
+    #[test]
+    fn epilogue_optional_confirm_turns_once_without_closing() {
+        use CabinContinuationPage::{First, Second};
+        let portrait_page = |character| {
+            Step::Page(Page {
+                speaker: Speaker::Granny,
+                side: Side::Right,
+                flip: false,
+                portrait: String::new(),
+                parts: vec![RevealPart::Glyph {
+                    character,
+                    delay: 0.01,
+                    wave: false,
+                    color: None,
+                }],
+                glyphs: Vec::new(),
+            })
+        };
+        let mut steps = (0..First.index())
+            .map(|_| Step::Cue {
+                id: 0,
+                silent: false,
+            })
+            .collect::<Vec<_>>();
+        steps.push(portrait_page('A'));
+        steps.push(portrait_page('B'));
+        let scene = |steps| DialogueScene {
+            kind: DialogueKind::EpilogueCabin,
+            steps,
+            index: CABIN_LAST_PAGE,
+            phase: Phase::CabinContinuationReady(First),
+            visible: Some((First.index(), 1)),
+            ease: 1.0,
+        };
+
+        let mut first_only = scene(&steps[..Second.index()]);
+        assert!(matches!(
+            first_only.confirm_cabin_continuation(First, true).unwrap(),
+            Phase::CabinContinuationReady(First)
+        ));
+        assert_eq!(first_only.visible, Some((First.index(), 1)));
+        assert_eq!(first_only.ease, 1.0);
+
+        let mut both = scene(&steps);
+        for _ in 0..8 {
+            assert!(matches!(
+                both.confirm_cabin_continuation(First, false).unwrap(),
+                Phase::CabinContinuationReady(First)
+            ));
+        }
+        assert_eq!(both.visible, Some((First.index(), 1)));
+        let Phase::CabinContinuationReveal {
+            page: Second,
+            clock,
+            age: 0,
+        } = both.confirm_cabin_continuation(First, true).unwrap()
+        else {
+            panic!("confirm must open exactly the second page");
+        };
+        assert_eq!(both.visible, Some((Second.index(), 0)));
+        assert_eq!(both.ease, 1.0);
+        let mut phase = Phase::CabinContinuationReveal {
+            page: Second,
+            clock,
+            age: 0,
+        };
+        for expected in 1..=54 {
+            let Phase::CabinContinuationReveal {
+                page: Second,
+                clock,
+                age,
+            } = phase
+            else {
+                panic!("unexpected early wait");
+            };
+            assert_eq!(age + 1, expected);
+            phase = both
+                .reveal_cabin_continuation(Second, clock, expected)
+                .unwrap();
+            assert_eq!(both.visible.map(|v| v.0), Some(Second.index()));
+            assert_eq!(both.ease, 1.0);
+        }
+        assert!(matches!(phase, Phase::CabinContinuationReady(Second)));
+        assert!(matches!(
+            both.confirm_cabin_continuation(Second, true).unwrap(),
+            Phase::CabinContinuationReady(Second)
+        ));
+        assert_eq!(both.visible, Some((Second.index(), 1)));
     }
 
     #[test]
