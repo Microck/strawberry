@@ -325,6 +325,7 @@ fn read_grab_mode(
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+#[derive(Default)]
 struct PreviewOptions<'a> {
     grab_mode: sdl_frontend::GrabMode,
     story: Option<&'a Path>,
@@ -433,6 +434,133 @@ fn play_room(
             ordinary_dash,
             campaign: false,
             summit_intro: None,
+        },
+    )
+    .map(|_| ExitCode::SUCCESS)
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+const SIDE_PREVIEW_USAGE: &str = "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SidePreview([u8; 3]);
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+impl SidePreview {
+    fn parse(chapter: &std::ffi::OsStr, side: &std::ffi::OsStr) -> Option<Self> {
+        let [chapter @ (b'1'..=b'7' | b'9')] = chapter.to_str()?.as_bytes() else {
+            return None;
+        };
+        let side = match side.to_str()? {
+            "B" | "b" => b'H',
+            "C" | "c" => b'X',
+            _ => return None,
+        };
+        Some(Self([*chapter, side, b'-']))
+    }
+
+    fn matches_file(self, path: &Path) -> bool {
+        path.extension().is_some_and(|ext| ext == "bin")
+            && path
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|stem| {
+                    stem.len() > self.0.len() && stem.as_bytes().starts_with(&self.0)
+                })
+    }
+
+    fn installed_map(self, content: &Path) -> Result<std::path::PathBuf, String> {
+        let error = |e| format!("reading installed Maps directory: {e}");
+        let mut found = None;
+        for entry in std::fs::read_dir(content.join("Maps")).map_err(error)? {
+            let entry = entry.map_err(error)?;
+            let candidate = entry.path();
+            if !self.matches_file(&candidate) {
+                continue;
+            }
+            if !entry.file_type().map_err(error)?.is_file() {
+                return Err("selected side map is not a regular file".into());
+            }
+            if found.replace(candidate).is_some() {
+                return Err("more than one installed map matches the selected side".into());
+            }
+        }
+        found.ok_or_else(|| "no installed map matches the selected side".into())
+    }
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn side_preview_spawn<'m>(
+    map: &'m strawberry_parity::map::Map<'_>,
+) -> Result<(&'m str, [i32; 2]), String> {
+    use strawberry_parity::{map::Value, room_run::RoomRun};
+    let mut groups = map.root.children.iter().filter(|n| n.name == "levels");
+    let levels = groups.next().ok_or("side map has no levels")?;
+    if groups.next().is_some() {
+        return Err("side map has ambiguous levels".into());
+    }
+    for level in levels.children.iter().filter(|n| n.name == "level") {
+        let has_spawn = level
+            .children
+            .iter()
+            .filter(|n| n.name == "entities")
+            .any(|n| n.children.iter().any(|e| e.name == "player"));
+        if !has_spawn {
+            continue;
+        }
+        let name = match level.attributes.iter().find(|(k, _)| *k == "name") {
+            Some((_, Value::Text(name))) if !name.is_empty() => name.as_ref(),
+            _ => return Err("side spawn room has no valid name".into()),
+        };
+        return RoomRun::spawn_at(map, name, 0)
+            .map(|spawn| (name, spawn))
+            .map_err(|e| e.to_string());
+    }
+    Err("side map has no authored player spawn".into())
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_side_preview(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<ExitCode, String> {
+    use strawberry_parity::{
+        locomotion::NormalLocomotion, map, movement::PixelAxis, vertical::NormalVertical,
+    };
+    let usage = || format!("usage: strawberry-parity {SIDE_PREVIEW_USAGE} {GRAB_MODE_USAGE}");
+    let (Some(content), Some(chapter), Some(side)) = (args.next(), args.next(), args.next()) else {
+        return Err(usage());
+    };
+    let selection = SidePreview::parse(&chapter, &side).ok_or_else(usage)?;
+    let grab_mode = match args.next() {
+        None => sdl_frontend::GrabMode::default(),
+        Some(flag) if flag == "--grab-mode" => read_grab_mode(&mut args).ok_or_else(usage)?,
+        _ => return Err(usage()),
+    };
+    if args.next().is_some() {
+        return Err(usage());
+    }
+    let path = selection.installed_map(Path::new(&content))?;
+    let bytes = read_limit(&path, map::MAX_MAP_BYTES, "side map")?;
+    let map = map::decode(&bytes).map_err(|e| e.to_string())?;
+    if path.file_stem() != Some(std::ffi::OsStr::new(map.name)) {
+        return Err("installed side map header does not match its filename".into());
+    }
+    let (room, [x, y]) = side_preview_spawn(&map)?;
+    let actor = NormalLocomotion {
+        horizontal: PixelAxis::new(x),
+        horizontal_speed: 0.0,
+        vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+    };
+    play_viewport(
+        &map,
+        room,
+        actor,
+        None,
+        None,
+        PreviewOptions {
+            grab_mode,
+            ..PreviewOptions::default()
         },
     )
     .map(|_| ExitCode::SUCCESS)
@@ -799,6 +927,7 @@ fn run() -> Result<ExitCode, String> {
             {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
+                println!("usage: strawberry-parity {SIDE_PREVIEW_USAGE} {GRAB_MODE_USAGE}");
                 println!("usage: strawberry-parity {CAMPAIGN_USAGE} {GRAB_MODE_USAGE}");
                 for chapter in PreviewChapter::ALL.into_iter().chain([
                     PreviewChapter::Epilogue,
@@ -824,6 +953,8 @@ fn run() -> Result<ExitCode, String> {
         Some("play-room") => return play_room(args, false),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-route") => return play_room(args, true),
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-side-preview") => return play_side_preview(args),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-prologue-preview") => {
             return play_chapter_preview(args, PreviewChapter::Prologue)
@@ -921,4 +1052,106 @@ fn main() -> ExitCode {
         eprintln!("{e}");
         ExitCode::from(2)
     })
+}
+
+#[cfg(all(test, feature = "sdl2", target_os = "linux"))]
+mod side_preview_tests {
+    use super::*;
+    use std::{borrow::Cow, ffi::OsStr};
+    use strawberry_parity::map::{Map, Node, Value};
+
+    #[test]
+    fn side_selection_uses_a_bounded_chapter_and_file_prefix() {
+        for chapter in ["1", "2", "3", "4", "5", "6", "7", "9"] {
+            for (side, file_mode) in [("B", 'H'), ("c", 'X')] {
+                let plan = SidePreview::parse(OsStr::new(chapter), OsStr::new(side)).unwrap();
+                assert!(plan.matches_file(Path::new(&format!("{chapter}{file_mode}-fixture.bin"))));
+                assert!(!plan.matches_file(Path::new(&format!("{chapter}{file_mode}-.bin"))));
+                assert!(!plan.matches_file(Path::new(&format!("{chapter}{file_mode}-fixture.txt"))));
+                assert!(!plan.matches_file(Path::new(&format!("{chapter}-fixture.bin"))));
+            }
+        }
+        for chapter in ["", "0", "8", "10", "../1", "01"] {
+            assert!(SidePreview::parse(OsStr::new(chapter), OsStr::new("B")).is_none());
+        }
+        for side in ["", "A", "H", "X", "side-c", "../C"] {
+            assert!(SidePreview::parse(OsStr::new("1"), OsStr::new(side)).is_none());
+        }
+    }
+
+    fn node<'a>(name: &'a str, children: Vec<Node<'a>>) -> Node<'a> {
+        Node {
+            name,
+            attributes: vec![],
+            children,
+        }
+    }
+
+    fn level(name: &str, player: bool) -> Node<'_> {
+        let mut children = vec![];
+        if player {
+            let mut first = node("player", vec![]);
+            first.attributes = vec![("x", Value::Int(12)), ("y", Value::Int(20))];
+            let mut second = node("player", vec![]);
+            second.attributes = vec![("x", Value::Int(52)), ("y", Value::Int(60))];
+            children.push(node("entities", vec![first, second]));
+        }
+        let mut room = node("level", children);
+        room.attributes = vec![
+            ("name", Value::Text(Cow::Borrowed(name))),
+            ("x", Value::Int(100)),
+            ("y", Value::Int(200)),
+            ("width", Value::Int(320)),
+            ("height", Value::Int(180)),
+        ];
+        room
+    }
+
+    #[test]
+    fn side_geometry_entry_uses_first_authored_room_and_spawn() {
+        let map = Map {
+            name: "3X-fixture",
+            root: node(
+                "root",
+                vec![node(
+                    "levels",
+                    vec![
+                        level("empty", false),
+                        level("first", true),
+                        level("later", true),
+                    ],
+                )],
+            ),
+        };
+        assert_eq!(side_preview_spawn(&map).unwrap(), ("first", [112, 220]));
+    }
+
+    #[test]
+    fn side_geometry_entry_rejects_missing_or_ambiguous_starts() {
+        let map = |groups| Map {
+            name: "1H-fixture",
+            root: node("root", groups),
+        };
+        assert!(side_preview_spawn(&map(vec![])).is_err());
+        assert!(
+            side_preview_spawn(&map(vec![node("levels", vec![level("empty", false)])])).is_err()
+        );
+        assert!(side_preview_spawn(&map(vec![
+            node("levels", vec![level("first", true)]),
+            node("levels", vec![])
+        ]))
+        .is_err());
+        assert!(side_preview_spawn(&map(vec![node(
+            "levels",
+            vec![level("same", true), level("same", false)]
+        )]))
+        .is_err());
+        let mut invalid = level("invalid", true);
+        invalid.attributes.retain(|(key, _)| *key != "x");
+        assert!(side_preview_spawn(&map(vec![node(
+            "levels",
+            vec![invalid, level("later", true)]
+        )]))
+        .is_err());
+    }
 }
