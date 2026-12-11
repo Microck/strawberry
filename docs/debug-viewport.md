@@ -40,6 +40,19 @@ Use `play-route` with the same arguments to follow an unobstructed
 side exit. The debug camera switches to the next room immediately.
 This does not reproduce the original transition animation or timing.
 
+Select an installed B- or C-side for a staged geometry preview without
+typing room names or coordinates:
+
+`strawberry-parity play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>`
+
+For example, `play-side-preview /local/Content 1 B` selects chapter
+one's local B-side. The command requires one matching installed map
+with the correct header, then uses the first authored spawn in the
+first room with a player spawn in map order. It runs the same geometry
+controls as `play-room` and accepts the same grab mode. It is not the
+original selector or canonical arrival, does not follow room transitions,
+and never loads or writes a campaign save or unlocks a side.
+
 Both commands accept an optional `--atlas-dir <dir>` pointing to the
 local `Content/Graphics/Atlases` directory. This draws trimmed player
 body frames with the game's player origin and mirrors them around that
