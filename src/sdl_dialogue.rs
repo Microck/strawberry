@@ -1229,6 +1229,7 @@ enum Phase<'a> {
         age: u16,
     },
     CabinContinuationReady(CabinContinuationPage),
+    CabinContinuationDismiss(u16),
 
     Ready {
         gate: f32,
@@ -1468,6 +1469,7 @@ impl<'a> DialogueScene<'a> {
             Phase::CabinContinuationReady(page) => {
                 self.confirm_cabin_continuation(page, confirm)?
             }
+            Phase::CabinContinuationDismiss(age) => self.dismiss_cabin_continuation(age + 1),
             Phase::Ready { .. }
                 if confirm
                     && !(self.kind == DialogueKind::EpilogueCabin
@@ -1566,8 +1568,22 @@ impl<'a> DialogueScene<'a> {
             && matches!(self.steps.get(next.index()), Some(Step::Page(_)))
         {
             self.start_cabin_continuation(next)
+        } else if page == next && confirm {
+            // The input update keeps the full panel, then the normal close curve runs.
+            Ok(Phase::CabinContinuationDismiss(0))
         } else {
             Ok(Phase::CabinContinuationReady(page))
+        }
+    }
+
+    fn dismiss_cabin_continuation(&mut self, age: u16) -> Phase<'a> {
+        self.ease = cabin_panel_close_ease(age);
+        if age == CABIN_DISMISS_REMOVE {
+            self.visible = None;
+            // Keep the cabin actor locked. The subsequent textbox is not modeled yet.
+            Phase::CabinGap
+        } else {
+            Phase::CabinContinuationDismiss(age)
         }
     }
 
@@ -1590,6 +1606,7 @@ impl<'a> DialogueScene<'a> {
             | Phase::CabinContinuationDelay(_)
             | Phase::CabinContinuationReveal { .. }
             | Phase::CabinContinuationReady(_)
+            | Phase::CabinContinuationDismiss(_)
             | Phase::Ready { .. }
                 if self.kind == DialogueKind::EpilogueCabin
                     && (CABIN_OSHIRO_PAGE..=CABIN_LAST_PAGE).contains(&self.index) =>
@@ -1930,10 +1947,43 @@ mod tests {
         }
         assert!(matches!(phase, Phase::CabinContinuationReady(Second)));
         assert!(matches!(
-            both.confirm_cabin_continuation(Second, true).unwrap(),
+            both.confirm_cabin_continuation(Second, false).unwrap(),
             Phase::CabinContinuationReady(Second)
         ));
         assert_eq!(both.visible, Some((Second.index(), 1)));
+    }
+
+    #[test]
+    fn epilogue_second_ready_confirm_closes_into_locked_gap() {
+        let second = CabinContinuationPage::Second;
+        let mut scene = DialogueScene {
+            kind: DialogueKind::EpilogueCabin,
+            steps: &[],
+            index: CABIN_LAST_PAGE,
+            phase: Phase::CabinContinuationReady(second),
+            visible: Some((second.index(), 1)),
+            ease: 1.0,
+        };
+
+        scene.phase = scene.confirm_cabin_continuation(second, true).unwrap();
+        assert!(matches!(scene.phase, Phase::CabinContinuationDismiss(0)));
+        assert_eq!(scene.ease, 1.0);
+        assert_eq!(scene.visible, Some((second.index(), 1)));
+
+        for age in 1..CABIN_DISMISS_REMOVE {
+            scene.phase = scene.dismiss_cabin_continuation(age);
+            assert!(matches!(scene.phase, Phase::CabinContinuationDismiss(value) if value == age));
+            assert_eq!(scene.visible, Some((second.index(), 1)));
+            assert_eq!(scene.cabin_boundary(), Some(CABIN_LAST_PAGE as u8));
+        }
+        assert_eq!(scene.ease, 0.0);
+
+        scene.phase = scene.dismiss_cabin_continuation(CABIN_DISMISS_REMOVE);
+        assert!(matches!(scene.phase, Phase::CabinGap));
+        assert_eq!(scene.visible, None);
+        assert_eq!(scene.ease, 0.0);
+        assert_eq!(scene.cabin_boundary(), Some(CABIN_LAST_PAGE as u8));
+        assert_eq!(scene.cabin_facing(), Some(Direction::Left));
     }
 
     #[test]
