@@ -36,6 +36,38 @@ impl WaterRect {
 #[derive(Debug, PartialEq, Eq)]
 pub struct RoomWater(Vec<WaterRect>);
 
+/// Results of the two ordered standing-hull geometry queries.
+/// These results do not authorize any gameplay state transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandingWaterProbe {
+    /// The upward-shifted hull missed, so the standing hull was not sampled.
+    ShiftedMiss,
+    /// Only the upward-shifted hull intersected; no state is inferred.
+    ShiftedOnly,
+    /// Both hulls intersected, with the shifted hull sampled first.
+    BothOverlap,
+}
+
+fn standing_probe(
+    center_x: i32,
+    feet_y: i32,
+    mut overlaps: impl FnMut([i32; 4]) -> bool,
+) -> Result<StandingWaterProbe, TerrainError> {
+    let left = center_x.checked_sub(4).ok_or(BAD)?;
+    let right = center_x.checked_add(4).ok_or(BAD)?;
+    let top = feet_y.checked_sub(11).ok_or(BAD)?;
+    let shifted_top = top.checked_sub(8).ok_or(BAD)?;
+    let shifted_bottom = feet_y.checked_sub(8).ok_or(BAD)?;
+
+    if !overlaps([left, shifted_top, right, shifted_bottom]) {
+        Ok(StandingWaterProbe::ShiftedMiss)
+    } else if overlaps([left, top, right, feet_y]) {
+        Ok(StandingWaterProbe::BothOverlap)
+    } else {
+        Ok(StandingWaterProbe::ShiftedOnly)
+    }
+}
+
 fn integer(node: &Node<'_>, name: &str) -> Option<i32> {
     let mut values = node.attributes.iter().filter(|(key, _)| *key == name);
     let value = &values.next()?.1;
@@ -86,6 +118,22 @@ impl RoomWater {
             })
             .collect::<Result<Vec<_>, TerrainError>>()
             .map(Self)
+    }
+
+    /// Compare the shifted and unshifted 8×11 standing hulls in world coordinates.
+    ///
+    /// The first query uses the hull eight pixels upward. The unshifted query
+    /// runs only after a hit. Unrepresentable coordinates return an error
+    /// without sampling either hull. This does not inspect player posture,
+    /// movement, water state, or velocity; callers must qualify the standing hull.
+    pub fn probe_standing(
+        &self,
+        center_x: i32,
+        feet_y: i32,
+    ) -> Result<StandingWaterProbe, TerrainError> {
+        standing_probe(center_x, feet_y, |[left, top, right, bottom]| {
+            self.overlaps(left, top, right, bottom)
+        })
     }
 
     pub fn regions(&self) -> &[WaterRect] {
@@ -225,6 +273,91 @@ mod tests {
         assert_eq!(
             RoomWater::from_room(&edge).unwrap().regions()[0].bounds(),
             [i32::MAX - 30, 0, i32::MAX, 1],
+        );
+    }
+
+    #[test]
+    fn miss_does_not_evaluate_the_second_hull() {
+        let water = RoomWater::from_room(&level(vec![water(30, -85, 8, 3)])).unwrap();
+        // Feet y=8: the shifted bottom only touches; the unshifted overlaps.
+        assert!(water.overlaps(-4, -3, 4, 8));
+        assert_eq!(
+            water.probe_standing(0, 8),
+            Ok(StandingWaterProbe::ShiftedMiss)
+        );
+        let mut queries = Vec::new();
+        assert_eq!(
+            standing_probe(0, 8, |q| {
+                queries.push(q);
+                false
+            }),
+            Ok(StandingWaterProbe::ShiftedMiss)
+        );
+        assert_eq!(queries, [[-4, -11, 4, 0]]);
+    }
+
+    #[test]
+    fn uses_exact_query_order_after_shifted_hit() {
+        for (second, expected) in [
+            (false, StandingWaterProbe::ShiftedOnly),
+            (true, StandingWaterProbe::BothOverlap),
+        ] {
+            let mut queries = Vec::new();
+            assert_eq!(
+                standing_probe(-6, -7, |q| {
+                    queries.push(q);
+                    queries.len() == 1 || second
+                }),
+                Ok(expected)
+            );
+            assert_eq!(queries, [[-10, -26, -2, -15], [-10, -18, -2, -7]]);
+        }
+    }
+
+    #[test]
+    fn distinguishes_shifted_only_from_both_overlapping() {
+        let shifted = RoomWater::from_room(&level(vec![water(30, -100, 8, 3)])).unwrap();
+        let both = RoomWater::from_room(&level(vec![water(30, -94, 8, 3)])).unwrap();
+        assert_eq!(
+            shifted.probe_standing(0, 8),
+            Ok(StandingWaterProbe::ShiftedOnly)
+        );
+        assert_eq!(
+            both.probe_standing(0, 8),
+            Ok(StandingWaterProbe::BothOverlap)
+        );
+    }
+
+    #[test]
+    fn touching_horizontal_edge_is_not_a_hit() {
+        let water = RoomWater::from_room(&level(vec![water(34, -95, 4, 5)])).unwrap();
+        assert_eq!(
+            water.probe_standing(0, 8),
+            Ok(StandingWaterProbe::ShiftedMiss)
+        );
+        assert_eq!(
+            water.probe_standing(1, 8),
+            Ok(StandingWaterProbe::BothOverlap)
+        );
+    }
+
+    #[test]
+    fn coordinate_failures_do_not_query_geometry() {
+        for (x, y) in [
+            (i32::MIN + 3, 0),
+            (i32::MAX - 3, 0),
+            (0, i32::MIN + 10),
+            (0, i32::MIN + 18),
+        ] {
+            assert_eq!(
+                standing_probe(x, y, |_| panic!("invalid geometry sampled")),
+                Err(BAD)
+            );
+        }
+        let empty = RoomWater(Vec::new());
+        assert_eq!(
+            empty.probe_standing(i32::MAX - 4, i32::MIN + 19),
+            Ok(StandingWaterProbe::ShiftedMiss)
         );
     }
 }
