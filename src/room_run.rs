@@ -42,7 +42,7 @@ use crate::{
     travel_platform::TravelPlatform,
     vertical::{JumpInput, NormalVertical},
     wind::Wind,
-    zip_mover::{ZipLift, ZipMotor, ZipTrack},
+    zip_mover::{self, ZipLift, ZipMotor, ZipTrack},
 };
 pub use crate::{
     phone_scene::PhoneKind,
@@ -2297,10 +2297,11 @@ impl RoomRun {
             && self.name == "lvl_5"
             && self.timed_side_handoffs
             && self.up_handoff.is_some();
-        let motors: Vec<_> = ZipTrack::from_room(level)?
+        let mut motors: Vec<_> = ZipTrack::from_room(level)?
             .into_iter()
             .map(|track| ZipMotor::new_city_up_track(track, city_up))
             .collect();
+        zip_mover::register_city_compact(&mut motors);
         self.collision.zip_solids = motors.iter().map(|m| Some(m.solid())).collect();
         self.zip_movers = Some(motors);
         self.zip_lift = ZipLift::default();
@@ -4173,10 +4174,17 @@ impl RoomRun {
                         self.wind.observe(x, y, self.collider_height());
                     }
                 }
+                let quiet_rider = input.direction == Direction::Neutral
+                    && !input.jump_held
+                    && grip == GripInput::default()
+                    && !dash_frozen
+                    && self.ordinary_dash.is_some_and(|d| {
+                        d.active.is_none() && d.dream_flight.is_none() && d.button_buffer == 0.
+                    });
                 if !handing_off
                     && !row.left_bounds
                     && row.side_exit.is_none()
-                    && (self.advance_zip_movers()?
+                    && (self.advance_zip_movers(quiet_rider)?
                         | (!dash_frozen && self.advance_dream_paths()?))
                 {
                     row.left_bounds = !self.in_bounds();
@@ -5035,66 +5043,16 @@ impl RoomRun {
         Ok(())
     }
 
-    /// The mover advances after the player. A supported rider receives
-    /// integer displacement without spending the actor's fractional carry.
-    fn advance_zip_movers(&mut self) -> Result<bool, TerrainError> {
-        const BAD: TerrainError = TerrainError("zip mover coordinate overflow");
-        let Some(motors) = &mut self.zip_movers else {
-            return Ok(false);
-        };
-        let crouched = self.grip.crouched;
-        let origin = [self.bounds.left, self.bounds.top];
-        let mut carried = false;
-        for (i, motor) in motors.iter_mut().enumerate() {
-            let from = motor.solid();
-            let x = self
-                .actor
-                .horizontal
-                .position()
-                .checked_sub(self.bounds.left)
-                .ok_or(BAD)?;
-            let y = self
-                .actor
-                .vertical
-                .axis
-                .position()
-                .checked_sub(self.bounds.top)
-                .ok_or(BAD)?;
-            let rider = self.actor.vertical.speed >= 0.0 && from.supports(x, y);
-            let before = motor.world_position(origin);
-            // The motor arms after the player's landing settles, not
-            // while a downward step merely reaches the top plane.
-            motor.step(rider && self.actor.vertical.speed == 0.0);
-            let to = motor.solid();
-            self.collision.zip_solids[i] = None;
-            if rider && from != to {
-                let mut actor = self.actor;
-                let x = carry_solid_rider(&mut actor.horizontal, x, to.left - from.left, |x| {
-                    self.collision
-                        .blocks_posture(CollisionProbe::Horizontal, x, y, crouched)
-                })
-                .ok_or(BAD)?;
-                carry_solid_rider(&mut actor.vertical.axis, y, to.top - from.top, |y| {
-                    self.collision.blocks_posture(
-                        if to.top < from.top {
-                            CollisionProbe::Up
-                        } else {
-                            CollisionProbe::Down
-                        },
-                        x,
-                        y,
-                        crouched,
-                    )
-                })
-                .ok_or(BAD)?;
-                self.actor = actor;
-                self.zip_lift
-                    .renew(before, motor.world_position(origin), to.top != from.top);
-                carried = true;
-            }
-            self.collision.zip_solids[i] = Some(to);
-        }
-        Ok(carried)
+    fn advance_zip_movers(&mut self, neutral: bool) -> Result<bool, TerrainError> {
+        zip_mover::advance_room_motors(
+            self.zip_movers.as_deref_mut(),
+            &mut self.actor,
+            &mut self.grip.crouched,
+            &mut self.collision,
+            &mut self.zip_lift,
+            [self.bounds.left, self.bounds.top],
+            neutral,
+        )
     }
 
     fn advance_switch_gate(&mut self) -> Result<(), TerrainError> {
@@ -5788,6 +5746,22 @@ impl RoomRun {
                 {
                     // A falling duck can stand once the full-height hitbox fits.
                     grip.crouched = false;
+                }
+                if grounded
+                    && grip.crouched
+                    && grip_input == GripInput::default()
+                    && !forced
+                    && direction == Direction::Neutral
+                    && !jump.pressed
+                    && !jump.held
+                {
+                    zip_mover::city_compact_nudge(
+                        self.zip_movers.as_deref_mut(),
+                        collision,
+                        [bounds.left, bounds.top],
+                        &mut actor,
+                        dt,
+                    )?;
                 }
                 let posture_collision = |probe, x, y| block_at(probe, x, y, grip.crouched);
                 let toward = if grip.facing > 0 {
