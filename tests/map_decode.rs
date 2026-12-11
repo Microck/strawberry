@@ -234,3 +234,85 @@ fn decodes_non_ascii_run_length_characters() {
         Value::Text("\u{e9}\u{e9}\u{e9}-\u{ff}\u{ff}\u{a0}".into())
     );
 }
+
+/// One level node whose only attribute uses `tag` followed by `payload`.
+fn attribute_map(tag: u8, payload: &[u8]) -> Vec<u8> {
+    let mut v = prefix();
+    for name in 0..2 {
+        short(&mut v, name);
+        v.push(0);
+        short(&mut v, 1);
+    }
+    short(&mut v, 2);
+    v.push(1);
+    short(&mut v, 3);
+    v.push(tag);
+    v.extend(payload);
+    short(&mut v, 0);
+    v
+}
+
+fn reason(bytes: &[u8]) -> &'static str {
+    map::decode(bytes).unwrap_err().reason
+}
+
+#[test]
+fn rejects_bad_headers_and_oversized_tables() {
+    let mut bytes = Vec::new();
+    text(&mut bytes, "CELESTE MAQ");
+    text(&mut bytes, "synthetic");
+    assert_eq!(reason(&bytes), "incorrect map signature");
+    assert_eq!(map::decode(&bytes).unwrap_err().offset, 12);
+
+    let mut bytes = Vec::new();
+    text(&mut bytes, "CELESTE MAP");
+    text(&mut bytes, "synthetic");
+    short(&mut bytes, 1000);
+    assert_eq!(reason(&bytes), "lookup table count exceeds remaining file");
+
+    let mut bytes = prefix();
+    short(&mut bytes, 0);
+    bytes.push(0);
+    short(&mut bytes, u16::MAX);
+    assert_eq!(reason(&bytes), "child count exceeds remaining file");
+
+    let mut bytes = prefix();
+    short(&mut bytes, 4);
+    bytes.push(0);
+    short(&mut bytes, 0);
+    assert_eq!(reason(&bytes), "string table index out of bounds");
+
+    assert_eq!(
+        reason(&vec![0; map::MAX_MAP_BYTES + 1]),
+        "map size limit exceeded"
+    );
+}
+
+#[test]
+fn decodes_multi_byte_inline_string_lengths() {
+    // 200 = 0b1_1001000: low seven bits with the continuation bit, then 1.
+    let mut payload = vec![0xc8, 0x01];
+    payload.extend([b'x'; 200]);
+    let bytes = attribute_map(6, &payload);
+    let m = map::decode(&bytes).unwrap();
+    assert_eq!(
+        m.root.children[0].children[0].attributes[0].1,
+        Value::Text("x".repeat(200).into())
+    );
+}
+
+#[test]
+fn rejects_bad_inline_strings_and_unknown_encodings() {
+    // A fifth length byte above 7 would need more than 32 bits.
+    for last in [8, 0x7f, 0x80, 0xff] {
+        let bytes = attribute_map(6, &[0x80, 0x80, 0x80, 0x80, last]);
+        assert_eq!(reason(&bytes), "string length overflow", "byte {last}");
+    }
+    assert_eq!(reason(&attribute_map(6, &[2, 0xc3, 0x28])), "invalid UTF-8");
+    for tag in [8, 9, 0xff] {
+        let bytes = attribute_map(tag, &[]);
+        let error = map::decode(&bytes).unwrap_err();
+        assert_eq!(error.reason, "unknown attribute encoding", "tag {tag}");
+        assert_eq!(error.offset, bytes.len() - 2, "tag {tag}");
+    }
+}
