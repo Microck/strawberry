@@ -87,6 +87,7 @@ pub struct ZipMotor {
     leg: Leg,
     position: [f32; 2],
     defer_first_outset: bool,
+    city_up_track: bool,
     compact: CityCompact,
 }
 
@@ -97,16 +98,18 @@ impl ZipMotor {
             leg: Leg::Waiting,
             position: track.start.map(|v| v as f32),
             defer_first_outset: false,
+            city_up_track: false,
             compact: CityCompact::Off,
         }
     }
 
     pub(crate) fn new_city_up_track(track: ZipTrack, city_up: bool) -> Self {
         let mut motor = Self::new(track);
-        motor.defer_first_outset = city_up
+        motor.city_up_track = city_up
             && track.start == [104, 264]
             && track.end == [104, 184]
             && track.size == [32, 16];
+        motor.defer_first_outset = motor.city_up_track;
         motor
     }
 
@@ -185,10 +188,15 @@ fn interpolate(from: [f32; 2], to: [f32; 2], progress: f32) -> [f32; 2] {
     std::array::from_fn(|i| from[i] + (to[i] - from[i]) * fraction)
 }
 
+const LIFT_WINDOW: f32 = 0.16;
+const UPWARD_LIFT_CAP: f32 = -130.0;
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ZipLift {
     speed: [f32; 2],
     age_left: f32,
+    city_carry: bool,
+    city_left_edge: Option<SolidRect>,
 }
 
 impl ZipLift {
@@ -201,7 +209,9 @@ impl ZipLift {
         };
         if dx != 0.0 || dy != 0.0 {
             self.speed = [dx, dy];
-            self.age_left = 0.16;
+            self.age_left = LIFT_WINDOW;
+            self.city_carry = false;
+            self.city_left_edge = None;
         }
     }
 
@@ -209,11 +219,84 @@ impl ZipLift {
         self.age_left = (self.age_left - REFERENCE_DT).max(0.0);
     }
 
+    pub(super) fn take_city_left(&mut self) -> Option<SolidRect> {
+        self.city_left_edge.take()
+    }
+
+    pub(super) fn city_departure_support(
+        self,
+        motors: Option<&[ZipMotor]>,
+        actor: NormalLocomotion,
+        origin: [i32; 2],
+        collision: &mut RoomCollision,
+    ) -> Option<SolidRect> {
+        let (i, motor) = city_up_motor(motors?)?;
+        let (x, y) = local_actor(actor, origin)?;
+        let solid = motor.solid();
+        let below = y.checked_add(1)?;
+        if !self.city_carry
+            || self.age_left != LIFT_WINDOW - REFERENCE_DT
+            || !matches!(motor.leg, Leg::Outward(_))
+            || !solid.supports(x, y)
+            || actor.vertical.speed != 0.0
+            || self.boost() != [0.0, UPWARD_LIFT_CAP]
+        {
+            return None;
+        }
+        let slot = collision.zip_solids.get_mut(i)?;
+        if *slot != Some(solid) {
+            return None;
+        }
+        // Exclude only the already verified support. Any second floor,
+        // solid or platform makes this dismount ambiguous.
+        *slot = None;
+        let alternate = collision.blocks_posture(CollisionProbe::Ground, x, below, false);
+        collision.zip_solids[i] = Some(solid);
+        (!alternate).then_some(solid)
+    }
+
+    pub(super) fn record_city_left(
+        &mut self,
+        support: SolidRect,
+        actor: NormalLocomotion,
+        origin: [i32; 2],
+        collision: &RoomCollision,
+    ) {
+        self.city_left_edge = local_actor(actor, origin).and_then(|(x, y)| {
+            (left_tangent(support, x, y)
+                && actor.horizontal_speed < 0.0
+                && actor.vertical.speed == 0.0
+                && !collision.blocks_posture(CollisionProbe::Ground, x, y.checked_add(1)?, false))
+            .then_some(support)
+        });
+    }
+
+    pub(super) fn city_left_speed(
+        self,
+        old_rect: SolidRect,
+        motors: Option<&[ZipMotor]>,
+        actor: NormalLocomotion,
+        origin: [i32; 2],
+    ) -> Option<f32> {
+        let (_, motor) = city_up_motor(motors?)?;
+        let (x, y) = local_actor(actor, origin)?;
+        let [vx, vy] = self.boost();
+        (self.city_carry
+            && self.age_left == (LIFT_WINDOW - REFERENCE_DT) - REFERENCE_DT
+            && matches!(motor.leg, Leg::Outward(_))
+            && left_tangent(old_rect, x, y)
+            && actor.horizontal_speed < 0.0
+            && actor.vertical.speed == 0.0
+            && vx == 0.0
+            && vy == UPWARD_LIFT_CAP)
+            .then_some(vy)
+    }
+
     pub fn boost(self) -> [f32; 2] {
         if self.age_left > 0.0 {
             [
                 self.speed[0].clamp(-250.0, 250.0),
-                self.speed[1].clamp(-130.0, 0.0),
+                self.speed[1].clamp(UPWARD_LIFT_CAP, 0.0),
             ]
         } else {
             [0.0, 0.0]
@@ -229,6 +312,16 @@ pub(crate) fn register_city_compact(motors: &mut [ZipMotor]) {
             m.compact = CityCompact::AwaitingLip;
         }
     }
+}
+
+fn city_up_motor(motors: &[ZipMotor]) -> Option<(usize, &ZipMotor)> {
+    let mut tagged = motors.iter().enumerate().filter(|(_, m)| m.city_up_track);
+    let first = tagged.next()?;
+    tagged.next().is_none().then_some(first)
+}
+
+fn left_tangent(rect: SolidRect, x: i32, feet: i32) -> bool {
+    x.checked_add(4) == Some(rect.left) && feet == rect.top
 }
 
 fn local_actor(a: NormalLocomotion, origin: [i32; 2]) -> Option<(i32, i32)> {
@@ -319,6 +412,7 @@ pub(crate) fn advance_room_motors(
     let Some(motors) = motors else {
         return Ok(false);
     };
+    let tagged = city_up_motor(motors).map(|(i, _)| i);
     let mut carried = false;
     for (i, motor) in motors.iter_mut().enumerate() {
         let from = motor.solid();
@@ -385,6 +479,15 @@ pub(crate) fn advance_room_motors(
             .ok_or(BAD)?;
             *actor = current;
             lift.renew(before, motor.world_position(origin), to.top != from.top);
+            if tagged == Some(i)
+                && matches!(motor.leg, Leg::Outward(_))
+                && !*crouched
+                && up
+                && to.left == from.left
+                && local_actor(current, origin).is_some_and(|(x, y)| to.supports(x, y))
+            {
+                lift.city_carry = true;
+            }
             carried = true;
         }
         collision.zip_solids[i] = Some(to);
@@ -456,6 +559,97 @@ mod tests {
                 std::mem::discriminant(&scoped.leg)
             );
         }
+    }
+
+    #[test]
+    fn city_departure_needs_fresh_unique_complete_carry_and_left_tangent() {
+        use crate::{
+            locomotion::NormalLocomotion,
+            map::{Node, Value},
+            movement::PixelAxis,
+            room_collision::RoomCollision,
+            vertical::NormalVertical,
+        };
+        let collisions = |floor| {
+            RoomCollision::from_room(&Node {
+                name: "level",
+                attributes: vec![("width", Value::Byte(32)), ("height", Value::Byte(32))],
+                children: vec![Node {
+                    name: "solids",
+                    attributes: vec![("innerText", Value::Text(floor))],
+                    children: vec![],
+                }],
+            })
+            .unwrap()
+        };
+        let mut empty = collisions("0000\n0000\n0000\n0000".into());
+        let mut floor = collisions("0000\n0000\n1111\n0000".into());
+        let actor = |x| NormalLocomotion {
+            horizontal: PixelAxis::new(x),
+            horizontal_speed: -50.0,
+            vertical: NormalVertical::new(PixelAxis::new(16), 0.0),
+        };
+        let origin = [0, 0];
+        let mut tagged = ZipMotor::new(ZipTrack {
+            start: [12, 24],
+            end: [12, 8],
+            size: [8, 8],
+        });
+        tagged.city_up_track = true;
+        tagged.leg = Leg::Outward(0.5);
+        tagged.position = [12.0, 16.0];
+        let unique = [tagged];
+        let duplicate = [tagged, tagged];
+        empty.zip_solids.push(Some(tagged.solid()));
+        floor.zip_solids.push(Some(tagged.solid()));
+        let mut lift = ZipLift::default();
+        lift.renew([12.0, 19.0], [12.0, 16.0], true);
+        lift.age();
+        assert_eq!(
+            lift.city_departure_support(Some(&unique), actor(9), origin, &mut empty),
+            None
+        );
+        lift.city_carry = true;
+        assert_eq!(
+            lift.city_departure_support(Some(&duplicate), actor(9), origin, &mut empty),
+            None
+        );
+        assert_eq!(
+            lift.city_departure_support(Some(&unique), actor(9), origin, &mut floor),
+            None
+        );
+        let mut weaker = lift;
+        weaker.speed[1] = -60.0;
+        assert_eq!(
+            weaker.city_departure_support(Some(&unique), actor(9), origin, &mut empty),
+            None
+        );
+        let edge = lift
+            .city_departure_support(Some(&unique), actor(9), origin, &mut empty)
+            .unwrap();
+        for x in [9, 7, 24] {
+            lift.record_city_left(edge, actor(x), origin, &empty);
+            assert_eq!(lift.take_city_left(), None);
+        }
+        lift.record_city_left(edge, actor(8), origin, &floor);
+        assert_eq!(lift.take_city_left(), None);
+        lift.record_city_left(edge, actor(8), origin, &empty);
+        lift.age();
+        let pending = lift.take_city_left().unwrap();
+        assert_eq!(lift.take_city_left(), None);
+        assert_eq!(
+            lift.city_left_speed(pending, Some(&unique), actor(8), origin),
+            Some(-130.0)
+        );
+        assert_eq!(
+            lift.city_left_speed(pending, Some(&duplicate), actor(8), origin),
+            None
+        );
+        lift.age();
+        assert_eq!(
+            lift.city_left_speed(pending, Some(&unique), actor(8), origin),
+            None
+        );
     }
 
     #[test]

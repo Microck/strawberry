@@ -236,6 +236,8 @@ impl RoomRun {
         let Some(mut control) = self.ordinary_dash else {
             return self.step_with_grip(input, grip);
         };
+        // A departure survives only to the next ordinary update.
+        let city_left_edge = self.zip_lift.take_city_left();
         if let Some(handoff) = self.up_handoff {
             return self.step_up_handoff(handoff, input.jump_held);
         }
@@ -762,7 +764,51 @@ impl RoomRun {
             } else {
                 let floor_snap = control.floor_snap_updates > 0;
                 control.floor_snap_updates = control.floor_snap_updates.saturating_sub(1);
+                let city_left = input.direction == Direction::Left
+                    && !pressed
+                    && !input.jump_held
+                    && !self.previous_jump_held
+                    && !self.automatic_jump
+                    && self.jump_buffer.is_none_or(|left| left == 0.0)
+                    && grip == GripInput::default()
+                    && !crouched
+                    && self.grip.current.is_none()
+                    && self.grip.forced_move == 0.0
+                    && self.grip.wall_boost.is_none()
+                    && self.grip.wall_retention.is_none()
+                    && !floor_snap;
+                let origin = [bounds.left, bounds.top];
+                let support = (city_left && grounded)
+                    .then(|| {
+                        self.zip_lift.city_departure_support(
+                            self.zip_movers.as_deref(),
+                            self.actor,
+                            origin,
+                            &mut self.collision,
+                        )
+                    })
+                    .flatten();
+                // Reuse the last complete upward carry only just after the
+                // measured ordinary left dismount. Gravity then steps once.
+                if city_left && !grounded {
+                    if let Some(speed) = city_left_edge.and_then(|rect| {
+                        self.zip_lift.city_left_speed(
+                            rect,
+                            self.zip_movers.as_deref(),
+                            self.actor,
+                            origin,
+                        )
+                    }) {
+                        self.actor.vertical.speed = speed;
+                    }
+                }
                 let row = self.step_with_grip_dt(input, grip, REFERENCE_DT, floor_snap)?;
+                if let Some(rect) = support
+                    .filter(|_| !row.motion.jumped && row.side_exit.is_none() && !row.left_bounds)
+                {
+                    self.zip_lift
+                        .record_city_left(rect, self.actor, origin, &self.collision);
+                }
                 if row.motion.jumped {
                     control.floor_snap_updates = 0;
                     control.resort_down_attack = 0.0;
