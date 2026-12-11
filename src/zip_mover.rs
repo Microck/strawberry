@@ -1,9 +1,10 @@
 //! Fixed-step motor for a two-endpoint zip platform.
 
 use crate::{
+    locomotion::{CollisionProbe, NormalLocomotion},
     map::Node,
-    room_collision::{coord, SolidRect},
-    room_run::REFERENCE_DT,
+    room_collision::{coord, RoomCollision, SolidRect},
+    room_run::{carry_solid_rider, REFERENCE_DT},
     terrain::TerrainError,
 };
 
@@ -71,12 +72,22 @@ enum Leg {
     HomeHold(u8),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CityCompact {
+    #[default]
+    Off,
+    AwaitingLip,
+    Tucked,
+    Toward(i32),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ZipMotor {
     track: ZipTrack,
     leg: Leg,
     position: [f32; 2],
     defer_first_outset: bool,
+    compact: CityCompact,
 }
 
 impl ZipMotor {
@@ -86,6 +97,7 @@ impl ZipMotor {
             leg: Leg::Waiting,
             position: track.start.map(|v| v as f32),
             defer_first_outset: false,
+            compact: CityCompact::Off,
         }
     }
 
@@ -209,9 +221,206 @@ impl ZipLift {
     }
 }
 
+// The special timing already binds the authored adjoining room/track. Preserve
+// the old timer on all motors; enable this collider response only if unique.
+pub(crate) fn register_city_compact(motors: &mut [ZipMotor]) {
+    if motors.iter().filter(|m| m.defer_first_outset).count() == 1 {
+        if let Some(m) = motors.iter_mut().find(|m| m.defer_first_outset) {
+            m.compact = CityCompact::AwaitingLip;
+        }
+    }
+}
+
+fn local_actor(a: NormalLocomotion, origin: [i32; 2]) -> Option<(i32, i32)> {
+    Some((
+        a.horizontal.position().checked_sub(origin[0])?,
+        a.vertical.axis.position().checked_sub(origin[1])?,
+    ))
+}
+
+fn complete_horizontal(c: &RoomCollision, x: i32, y: i32, delta: i32) -> bool {
+    (0..=delta.abs()).all(|i| {
+        x.checked_add(i * delta.signum())
+            .is_some_and(|p| !c.blocks_posture(CollisionProbe::Horizontal, p, y, true))
+    })
+}
+
+fn clear_up(c: &RoomCollision, x: i32, y: i32, top: i32, compact: bool) -> bool {
+    (top..=y).all(|p| !c.blocks_posture(CollisionProbe::Up, x, p, compact))
+}
+
+fn unique_nearest(x: i32, qualifies: impl Fn(i32) -> bool) -> Option<i32> {
+    for d in 1..=4 {
+        let left = x.checked_sub(d).filter(|&p| qualifies(p));
+        let right = x.checked_add(d).filter(|&p| qualifies(p));
+        match (left, right) {
+            (Some(_), Some(_)) => return None,
+            (Some(p), None) | (None, Some(p)) => return Some(p),
+            (None, None) => {}
+        }
+    }
+    None
+}
+
+// Observed one-update compact nudge, separate from normal horizontal velocity.
+// A unique stand-clear candidate at the measured four-pixel lookahead is
+// necessary: the first clear compact pixel alone does not choose a side.
+pub(crate) fn city_compact_nudge(
+    motors: Option<&mut [ZipMotor]>,
+    c: &RoomCollision,
+    origin: [i32; 2],
+    actor: &mut NormalLocomotion,
+    dt: f32,
+) -> Option<()> {
+    let Some(motor) = motors.and_then(|m| m.iter_mut().find(|m| m.compact == CityCompact::Tucked))
+    else {
+        return Some(());
+    };
+    let (x, y) = local_actor(*actor, origin)?;
+    if actor.horizontal_speed != 0.
+        || actor.vertical.speed != 0.
+        || !motor.solid().supports(x, y)
+        || !matches!(motor.leg, Leg::Outward(_))
+        || !c.blocks_posture(CollisionProbe::Horizontal, x, y, false)
+    {
+        return Some(());
+    }
+    let Some(target) = unique_nearest(x, |p| {
+        !c.blocks_posture(CollisionProbe::Horizontal, p, y, false)
+    })
+    .filter(|&p| (p - x).abs() == 4 && complete_horizontal(c, x, y, p - x)) else {
+        return Some(());
+    };
+    let sign = (target - x).signum();
+    let mut trial = actor.horizontal;
+    let moved = trial.advance_until_blocked(50.0 * dt * sign as f32, |p| {
+        p.checked_sub(origin[0])
+            .is_none_or(|p| c.blocks_posture(CollisionProbe::Horizontal, p, y, true))
+    })?;
+    if moved.moved == sign && !moved.blocked {
+        actor.horizontal = trial;
+        motor.compact = CityCompact::Toward(target);
+    }
+    Some(())
+}
+
+/// Motors advance after the player; a supported rider receives integer
+/// displacement without spending the actor's fractional carry.
+pub(crate) fn advance_room_motors(
+    motors: Option<&mut [ZipMotor]>,
+    actor: &mut NormalLocomotion,
+    crouched: &mut bool,
+    collision: &mut RoomCollision,
+    lift: &mut ZipLift,
+    origin: [i32; 2],
+    neutral: bool,
+) -> Result<bool, TerrainError> {
+    const BAD: TerrainError = TerrainError("zip mover coordinate overflow");
+    let Some(motors) = motors else {
+        return Ok(false);
+    };
+    let mut carried = false;
+    for (i, motor) in motors.iter_mut().enumerate() {
+        let from = motor.solid();
+        let (x, y) = local_actor(*actor, origin).ok_or(BAD)?;
+        let rider = actor.vertical.speed >= 0.0 && from.supports(x, y);
+        let before = motor.world_position(origin);
+        // The motor arms after the player's landing settles, not
+        // while a downward step merely reaches the top plane.
+        motor.step(rider && actor.vertical.speed == 0.0);
+        let to = motor.solid();
+        let stage = motor.compact;
+        if matches!(stage, CityCompact::Tucked | CityCompact::Toward(_)) {
+            motor.compact = CityCompact::Off;
+        }
+        collision.zip_solids[i] = None;
+        if rider && from != to {
+            let mut current = *actor;
+            let mut x = carry_solid_rider(&mut current.horizontal, x, to.left - from.left, |x| {
+                collision.blocks_posture(CollisionProbe::Horizontal, x, y, *crouched)
+            })
+            .ok_or(BAD)?;
+            let up = to.top < from.top;
+            if neutral && up && to.left == from.left && current.vertical.speed == 0. {
+                if stage == CityCompact::AwaitingLip
+                    && !*crouched
+                    && !collision.blocks_posture(CollisionProbe::Up, x, y, false)
+                    && (to.top..y)
+                        .rev()
+                        .find(|&p| collision.blocks_posture(CollisionProbe::Up, x, p, false))
+                        .is_some_and(|p| collision.terrain.overlaps(x - 4, p - 11, x + 4, p))
+                    && clear_up(collision, x, y, to.top, true)
+                {
+                    *crouched = true;
+                    motor.compact = CityCompact::Tucked;
+                } else if let CityCompact::Toward(target) = stage {
+                    if *crouched
+                        && !clear_up(collision, x, y, to.top, true)
+                        && unique_nearest(x, |p| {
+                            complete_horizontal(collision, x, y, p - x)
+                                && clear_up(collision, p, y, to.top, true)
+                        }) == Some(target)
+                        && from.supports(target, y)
+                        && to.supports(target, to.top)
+                    {
+                        x = carry_solid_rider(&mut current.horizontal, x, target - x, |p| {
+                            collision.blocks_posture(CollisionProbe::Horizontal, p, y, true)
+                        })
+                        .ok_or(BAD)?;
+                    }
+                }
+            }
+            carry_solid_rider(&mut current.vertical.axis, y, to.top - from.top, |y| {
+                collision.blocks_posture(
+                    if up {
+                        CollisionProbe::Up
+                    } else {
+                        CollisionProbe::Down
+                    },
+                    x,
+                    y,
+                    *crouched,
+                )
+            })
+            .ok_or(BAD)?;
+            *actor = current;
+            lift.renew(before, motor.world_position(origin), to.top != from.top);
+            carried = true;
+        }
+        collision.zip_solids[i] = Some(to);
+    }
+    Ok(carried)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Leg, ZipLift, ZipMotor, ZipTrack};
+
+    #[test]
+    fn compact_carry_needs_a_unique_nearest_clear_side() {
+        let eligible = |x| (-4..=4).contains(&x);
+        assert_eq!(super::unique_nearest(0, eligible), None);
+        assert_eq!(super::unique_nearest(0, |x| x == -2 || x == 3), Some(-2));
+        assert_eq!(super::unique_nearest(0, |x| x == 5), None);
+    }
+
+    #[test]
+    fn compact_carry_registers_only_one_already_scoped_track() {
+        let mut candidate = ZipMotor::new(ZipTrack {
+            start: [1, 10],
+            end: [1, 2],
+            size: [8, 4],
+        });
+        candidate.defer_first_outset = true;
+        let mut duplicate = [candidate, candidate];
+        super::register_city_compact(&mut duplicate);
+        assert!(duplicate
+            .iter()
+            .all(|m| m.compact == super::CityCompact::Off));
+        assert!(duplicate.iter().all(|m| m.defer_first_outset));
+        super::register_city_compact(std::slice::from_mut(&mut candidate));
+        assert_eq!(candidate.compact, super::CityCompact::AwaitingLip);
+    }
 
     #[test]
     fn first_outset_deferral_does_not_change_return_or_retrigger() {
