@@ -51,6 +51,14 @@ its license for the exact revision and any provenance concerns are resolved;
 design and published behavior can be assessed separately.
 
 
+### Core A first approach
+
+`play-core-approach-preview <content-dir>` starts at the validated authored
+entrance and follows only the first right handoff. Local Rust tests cover
+the pit jump, diagonal shaft dash, and Reset to the entrance. The later
+closed gate is a separate preview. The approach does not use saves or
+unlock progress, and does not establish an original-game match.
+
 ### Core B closed-door preview
 
 The opt-in `9 B --core-b-onward` preview follows the ordinary first right
