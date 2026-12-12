@@ -363,21 +363,22 @@ enum SideContinuation {
     #[default]
     None,
     RidgeBFirst,
+    CityBFirst,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 impl SideContinuation {
-    fn ridge_b_destination(
+    fn destination(
         self,
         room: &str,
         side: strawberry_parity::room_run::SideExit,
     ) -> Option<&'static str> {
         use strawberry_parity::room_run::SideExit;
-        matches!(
-            (self, room, side),
-            (Self::RidgeBFirst, "lvl_a-00", SideExit::Right)
-        )
-        .then_some("lvl_a-01")
+        match (self, room, side) {
+            (Self::RidgeBFirst, "lvl_a-00", SideExit::Right) => Some("lvl_a-01"),
+            (Self::CityBFirst, "lvl_00", SideExit::Up) => Some("lvl_01"),
+            _ => None,
+        }
     }
 }
 
@@ -523,7 +524,7 @@ fn play_room(
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const SIDE_PREVIEW_USAGE: &str = concat!(
     "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>",
-    " [--city-c-actors (1 C only) | --ridge-b-onward (4 B only)]"
+    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --ridge-b-onward (4 B only)]"
 );
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -621,6 +622,11 @@ fn side_preview_options(
             Some("--city-c-actors") if !options.ordinary_dash && selection.0 == *b"1X-" => {
                 options.ordinary_dash = true;
             }
+            Some("--city-b-onward") if !options.ordinary_dash && selection.0 == *b"1H-" => {
+                options.ordinary_dash = true;
+                options.follow = true;
+                options.side_continuation = SideContinuation::CityBFirst;
+            }
             Some("--ridge-b-onward") if !options.ordinary_dash && selection.0 == *b"4H-" => {
                 options.ordinary_dash = true;
                 options.follow = true;
@@ -639,6 +645,9 @@ fn qualify_side_actor_entry(
     room: &str,
 ) -> Result<(), String> {
     match options.side_continuation {
+        SideContinuation::CityBFirst if (map, room) != ("1H-ForsakenCity", "lvl_00") => {
+            Err("--city-b-onward requires the authored Forsaken City B starting room".into())
+        }
         SideContinuation::RidgeBFirst if (map, room) != ("4H-GoldenRidge", "lvl_a-00") => {
             Err("--ridge-b-onward requires the authored Golden Ridge B starting room".into())
         }
@@ -667,6 +676,15 @@ fn qualify_ridge_b_west_start(
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn qualify_city_b_start(map: &strawberry_parity::map::Map<'_>, room: &str) -> Result<(), String> {
+    use strawberry_parity::room_run::RoomRun;
+    if RoomRun::spawn_at(map, room, 0).is_err() || RoomRun::spawn_at(map, room, 1).is_ok() {
+        return Err("--city-b-onward requires one authored starting point".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn play_side_preview(
     mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<ExitCode, String> {
@@ -687,8 +705,10 @@ fn play_side_preview(
     }
     let (room, [x, y]) = side_preview_spawn(&map)?;
     qualify_side_actor_entry(&options, map.name, room)?;
-    if options.side_continuation == SideContinuation::RidgeBFirst {
-        qualify_ridge_b_west_start(&map, room, [x, y])?;
+    match options.side_continuation {
+        SideContinuation::RidgeBFirst => qualify_ridge_b_west_start(&map, room, [x, y])?,
+        SideContinuation::CityBFirst => qualify_city_b_start(&map, room)?,
+        SideContinuation::None => (),
     }
     let actor = NormalLocomotion {
         horizontal: PixelAxis::new(x),
@@ -1229,17 +1249,13 @@ fn play_viewport(
         },
         |room, side| {
             if options.follow {
-                let ridge_b_destination = match options.side_continuation {
-                    SideContinuation::RidgeBFirst => {
-                        match options
-                            .side_continuation
-                            .ridge_b_destination(&room.name, side)
-                        {
-                            Some(name) => Some(name),
-                            None => return Ok(None),
-                        }
-                    }
-                    SideContinuation::None => None,
+                let side_destination = if options.side_continuation == SideContinuation::None {
+                    None
+                } else {
+                    let Some(name) = options.side_continuation.destination(&room.name, side) else {
+                        return Ok(None);
+                    };
+                    Some(name)
                 };
                 let reflection_step = if let Some(path) = &reflection_path {
                     match path.get().next(room, side) {
@@ -1250,8 +1266,17 @@ fn play_viewport(
                     None
                 };
                 let mut next = room.enter_side_room(map, side).map_err(|e| e.to_string())?;
-                if ridge_b_destination.is_some_and(|name| next.name != name) {
-                    return Err("unsupported Golden Ridge B receiving room".into());
+                if side_destination.is_some_and(|name| next.name != name) {
+                    return Err(match options.side_continuation {
+                        SideContinuation::RidgeBFirst => {
+                            "unsupported Golden Ridge B receiving room"
+                        }
+                        SideContinuation::CityBFirst => {
+                            "unsupported Forsaken City B receiving room"
+                        }
+                        SideContinuation::None => unreachable!(),
+                    }
+                    .into());
                 }
                 if reflection_step.is_some_and(|(_, name, _)| next.name != name) {
                     return Err("unsupported Reflection receiving room".into());
@@ -1509,6 +1534,66 @@ mod side_preview_tests {
     }
 
     #[test]
+    fn city_b_onward_requires_an_opt_in_exact_entry_and_one_up_seam() {
+        use strawberry_parity::room_run::SideExit;
+        let options = |chapter, side, flags: &[&str]| {
+            let selection = SidePreview::parse(OsStr::new(chapter), OsStr::new(side)).unwrap();
+            side_preview_options(
+                selection,
+                &mut flags.iter().copied().map(std::ffi::OsString::from),
+            )
+        };
+        let plain = options("1", "B", &[]).unwrap();
+        assert_eq!(plain.side_continuation, SideContinuation::None);
+        assert!(!plain.follow && !plain.ordinary_dash && !plain.campaign);
+        let mode = options("1", "b", &["--city-b-onward", "--grab-mode", "hold"]).unwrap();
+        assert_eq!(mode.side_continuation, SideContinuation::CityBFirst);
+        assert!(mode.follow && mode.ordinary_dash && !mode.campaign);
+        assert!(qualify_side_actor_entry(&mode, "1H-ForsakenCity", "lvl_00").is_ok());
+        for (map, room) in [
+            ("1H-ForsakenCity", "lvl_01"),
+            ("1H-Other", "lvl_00"),
+            ("1X-ForsakenCity", "lvl_00"),
+        ] {
+            assert!(qualify_side_actor_entry(&mode, map, room).is_err());
+        }
+        for side in [
+            SideExit::Right,
+            SideExit::Left,
+            SideExit::Up,
+            SideExit::Down,
+        ] {
+            assert_eq!(
+                mode.side_continuation.destination("lvl_00", side),
+                (side == SideExit::Up).then_some("lvl_01")
+            );
+            assert_eq!(mode.side_continuation.destination("lvl_01", side), None);
+        }
+        for (c, s) in [("1", "C"), ("2", "B"), ("4", "B")] {
+            assert!(options(c, s, &["--city-b-onward"]).is_err());
+        }
+        for flags in [
+            &["--city-b-onward", "--city-b-onward"][..],
+            &["--city-b-onward", "--city-c-actors"][..],
+            &["--city-b-onward", "--ridge-b-onward"][..],
+            &["--city-b-onward", "--follow"][..],
+        ] {
+            assert!(options("1", "B", flags).is_err());
+        }
+        let start = |players| {
+            let mut first = level("lvl_00", true);
+            first.children[0].children.truncate(players);
+            Map {
+                name: "1H-ForsakenCity",
+                root: node("root", vec![node("levels", vec![first])]),
+            }
+        };
+        assert!(qualify_city_b_start(&start(0), "lvl_00").is_err());
+        assert!(qualify_city_b_start(&start(1), "lvl_00").is_ok());
+        assert!(qualify_city_b_start(&start(2), "lvl_00").is_err());
+    }
+
+    #[test]
     fn ridge_b_onward_is_opt_in_and_confines_the_first_seam() {
         use strawberry_parity::room_run::SideExit;
         let options = |chapter, side, flags: &[&str]| {
@@ -1534,13 +1619,10 @@ mod side_preview_tests {
             SideExit::Down,
         ] {
             assert_eq!(
-                mode.side_continuation.ridge_b_destination("lvl_a-00", side),
+                mode.side_continuation.destination("lvl_a-00", side),
                 (side == SideExit::Right).then_some("lvl_a-01")
             );
-            assert_eq!(
-                mode.side_continuation.ridge_b_destination("lvl_a-01", side),
-                None
-            );
+            assert_eq!(mode.side_continuation.destination("lvl_a-01", side), None);
         }
         for (c, s) in [("4", "C"), ("1", "C"), ("1", "B"), ("5", "B")] {
             assert!(options(c, s, &["--ridge-b-onward"]).is_err());
