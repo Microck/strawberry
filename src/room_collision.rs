@@ -129,6 +129,7 @@ pub struct RoomCollision {
     bridges: Vec<BridgeLayout>,
     ending_roofs: Vec<SolidRect>,
     fixed_bridge_solids: Vec<SolidRect>,
+    pub(crate) core_closed_slabs: Option<[SolidRect; 2]>,
     pub(crate) zip_solids: Vec<Option<SolidRect>>,
     pub(crate) switch_solid: Option<SolidRect>,
     pub(crate) lock_solids: Vec<Option<SolidRect>>,
@@ -307,6 +308,7 @@ impl RoomCollision {
             bridges,
             ending_roofs,
             fixed_bridge_solids,
+            core_closed_slabs: None,
             zip_solids: Vec::new(),
             falling_solids: Vec::new(),
             switch_solid: None,
@@ -736,6 +738,29 @@ impl RoomCollision {
             || (!active_paths && self.dream_posture(x, y, crouched, |d| d.has_path))
     }
 
+    // Both rectangles are decoded in world coordinates. Translate once to
+    // this collision owner's room-local coordinates before any sweep.
+    pub(crate) fn bind_core_closed_slabs(
+        &mut self,
+        slabs: crate::core_heart_gate::CoreGateSlabs,
+        [x, y]: [i32; 2],
+    ) -> Result<(), TerrainError> {
+        fn translate([left, top, right, bottom]: [i32; 4], x: i32, y: i32) -> Option<SolidRect> {
+            Some(SolidRect {
+                left: left.checked_sub(x)?,
+                top: top.checked_sub(y)?,
+                right: right.checked_sub(x)?,
+                bottom: bottom.checked_sub(y)?,
+            })
+        }
+        let err = || TerrainError("closed Core slab coordinates out of range");
+        self.core_closed_slabs = Some([
+            translate(slabs.upper, x, y).ok_or_else(err)?,
+            translate(slabs.lower, x, y).ok_or_else(err)?,
+        ]);
+        Ok(())
+    }
+
     pub(crate) fn release_ending_roof(&mut self) {
         self.ending_roofs.clear();
     }
@@ -756,6 +781,7 @@ impl RoomCollision {
                 .iter()
                 .chain(&self.ending_roofs)
                 .chain(&self.fixed_bridge_solids)
+                .chain(self.core_closed_slabs.iter().flatten())
                 .any(|solid| solid.overlaps(left, top, right, bottom))
             || self
                 .zip_solids
@@ -900,6 +926,44 @@ mod reflection_contact_tests {
             outside.arm_reflection_attack(true);
             assert!(!outside.blocks_standing(CollisionProbe::Horizontal, 17, 20));
             assert!(!outside.can_reflect_from_crush(17, 20));
+        }
+    }
+}
+
+#[cfg(test)]
+mod core_closed_tests {
+    use super::*;
+    use crate::core_heart_gate::CoreGateSlabs;
+
+    #[test]
+    fn closed_slabs_use_the_room_origin_and_only_affect_the_explicit_collider() {
+        let room = Node {
+            name: "level",
+            attributes: vec![("width", Value::Byte(80)), ("height", Value::Byte(64))],
+            children: Vec::new(),
+        };
+        let mut collider = RoomCollision::from_room(&room).unwrap();
+        let other = RoomCollision::from_room(&room).unwrap();
+        let slabs = CoreGateSlabs {
+            upper: [740, -202, 748, -186],
+            lower: [740, -186, 748, -154],
+        };
+        assert_eq!(collider.core_closed_slabs, None);
+        collider.bind_core_closed_slabs(slabs, [700, -210]).unwrap();
+        let rectangles = collider.core_closed_slabs.unwrap();
+        assert_eq!(
+            rectangles.map(|r| [r.left, r.top, r.right, r.bottom]),
+            [[40, 8, 48, 24], [40, 24, 48, 56]],
+        );
+        assert!(collider
+            .bind_core_closed_slabs(slabs, [i32::MIN, 0])
+            .is_err());
+        assert_eq!(collider.core_closed_slabs, Some(rectangles));
+        for feet in [20, 42] {
+            assert!(!other.blocks_standing(CollisionProbe::Horizontal, 37, feet));
+            assert!(!collider.blocks_standing(CollisionProbe::Horizontal, 36, feet));
+            assert!(collider.blocks_standing(CollisionProbe::Horizontal, 37, feet));
+            assert!(!collider.blocks_standing(CollisionProbe::Horizontal, 52, feet));
         }
     }
 }

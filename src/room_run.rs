@@ -722,6 +722,21 @@ impl RoomRun {
             .ok_or(TerrainError("room needs one valid player spawn"))
     }
 
+    /// Load the standalone Core A entrance with its decoded closed gate.
+    /// No inventory source, opening clock, transition or default enablement.
+    pub fn load_core_closed_unknown(
+        map: &Map<'_>,
+        name: &str,
+        actor: NormalLocomotion,
+    ) -> Result<Self, TerrainError> {
+        let gate = crate::core_heart_gate::CoreGateRoom::from_map(map, name, None)
+            .ok_or(TerrainError("missing scoped closed Core gate"))?;
+        let mut run = Self::load(map, name, actor)?;
+        run.collision
+            .bind_core_closed_slabs(gate.slabs(), [run.bounds.left, run.bounds.top])?;
+        Ok(run)
+    }
+
     pub fn load(map: &Map<'_>, name: &str, actor: NormalLocomotion) -> Result<Self, TerrainError> {
         let levels = map
             .root
@@ -4682,6 +4697,24 @@ impl RoomRun {
             }
         }
         Ok(())
+    }
+
+    /// Closed Core gate collision rectangles in world coordinates, for geometry previews.
+    pub fn core_closed_gate_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        let x = i64::from(self.bounds.left);
+        let y = i64::from(self.bounds.top);
+        self.collision
+            .core_closed_slabs
+            .iter()
+            .flatten()
+            .map(move |r| {
+                [
+                    x + i64::from(r.left),
+                    y + i64::from(r.top),
+                    x + i64::from(r.right),
+                    y + i64::from(r.bottom),
+                ]
+            })
     }
 
     pub fn ridge_gate_rectangles(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
