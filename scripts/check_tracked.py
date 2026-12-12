@@ -19,6 +19,7 @@ ALLOWED = {
     "src/room_collision.rs", "tests/room_collision.rs", "docs/one-way-terrain.md",
     "src/room_run.rs", "src/room_transitions.rs",
     "src/room_strawberry.rs", "src/room_water.rs",
+    "src/room_reflection_swim.rs",
     "src/room_swap.rs", "src/swap_block.rs",
     "src/room_ordinary_dash.rs", "src/room_epilogue_intro.rs",
     "src/room_farewell_intro.rs", "docs/farewell-preview.md",
