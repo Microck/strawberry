@@ -3158,7 +3158,7 @@ pub fn play(
                     unsafe {
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
-                            c"Strawberry debug | Room exit reached, R to reset".as_ptr(),
+                            preview_terminal_title(row.side_exit).as_ptr(),
                         )
                     };
                 }
@@ -3430,10 +3430,37 @@ pub fn play(
     }
 }
 
+fn preview_terminal_title(side_exit: Option<SideExit>) -> &'static CStr {
+    if side_exit.is_some() {
+        c"Strawberry debug | Room exit reached, R to reset"
+    } else {
+        c"Strawberry debug | Preview boundary reached, R to reset"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn terminal_title_distinguishes_no_side_exit() {
+        assert_eq!(
+            preview_terminal_title(None),
+            c"Strawberry debug | Preview boundary reached, R to reset"
+        );
+        for side in [
+            SideExit::Left,
+            SideExit::Right,
+            SideExit::Up,
+            SideExit::Down,
+        ] {
+            assert_eq!(
+                preview_terminal_title(Some(side)),
+                c"Strawberry debug | Room exit reached, R to reset"
+            );
+        }
+    }
 
     #[test]
     fn resort_rain_has_its_own_fade_and_moving_streaks() {
