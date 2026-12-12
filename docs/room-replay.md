@@ -265,6 +265,13 @@ preview does not follow another exit, unlock the side, or change
 campaign progress. Without the flag, the existing side preview is
 unchanged.
 
+`play-side-preview <content-dir> 9 B --core-b-onward` starts from the same
+authored Core B opener and follows only its first east room handoff.
+It permits ordinary movement in that room up to an explicit preview
+endpoint before the unmodeled heart gate. No gate collision or unlock
+is simulated; R restarts at the opening. The no-flag preview, campaign,
+progress and save behavior are unchanged.
+
 ## Mirror Temple entrance
 
 After Golden Ridge results, Enter advances to Mirror Temple. The standalone

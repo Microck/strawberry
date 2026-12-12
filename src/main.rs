@@ -364,6 +364,7 @@ enum SideContinuation {
     None,
     RidgeBFirst,
     CityBFirst,
+    CoreBFirst,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -377,6 +378,7 @@ impl SideContinuation {
         match (self, room, side) {
             (Self::RidgeBFirst, "lvl_a-00", SideExit::Right) => Some("lvl_a-01"),
             (Self::CityBFirst, "lvl_00", SideExit::Up) => Some("lvl_01"),
+            (Self::CoreBFirst, "lvl_00", SideExit::Right) => Some("lvl_01"),
             _ => None,
         }
     }
@@ -524,7 +526,7 @@ fn play_room(
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const SIDE_PREVIEW_USAGE: &str = concat!(
     "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>",
-    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --ridge-b-onward (4 B only)]"
+    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --ridge-b-onward (4 B only) | --core-b-onward (9 B only)]"
 );
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -632,6 +634,11 @@ fn side_preview_options(
                 options.follow = true;
                 options.side_continuation = SideContinuation::RidgeBFirst;
             }
+            Some("--core-b-onward") if !options.ordinary_dash && selection.0 == *b"9H-" => {
+                options.ordinary_dash = true;
+                options.follow = true;
+                options.side_continuation = SideContinuation::CoreBFirst;
+            }
             _ => return Err(usage()),
         }
     }
@@ -650,6 +657,9 @@ fn qualify_side_actor_entry(
         }
         SideContinuation::RidgeBFirst if (map, room) != ("4H-GoldenRidge", "lvl_a-00") => {
             Err("--ridge-b-onward requires the authored Golden Ridge B starting room".into())
+        }
+        SideContinuation::CoreBFirst if (map, room) != ("9H-Core", "lvl_00") => {
+            Err("--core-b-onward requires the authored Core B starting room".into())
         }
         SideContinuation::None
             if options.ordinary_dash && (map, room) != ("1X-ForsakenCity", "lvl_00") =>
@@ -685,6 +695,88 @@ fn qualify_city_b_start(map: &strawberry_parity::map::Map<'_>, room: &str) -> Re
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn qualify_core_b_opening(
+    map: &strawberry_parity::map::Map<'_>,
+    room: &str,
+    west: [i32; 2],
+) -> Result<(), String> {
+    use strawberry_parity::{
+        map::{Node, Value},
+        room_run::RoomRun,
+    };
+    const BAD: &str = "--core-b-onward requires the scoped authored Core B opening and gate";
+    fn explicit_room<'m, 'a>(levels: &'m Node<'a>, name: &str) -> Option<&'m Node<'a>> {
+        let mut rooms = levels.children.iter().filter(|n| {
+            n.name == "level"
+                && n.attributes
+                    .iter()
+                    .any(|(k, v)| *k == "name" && matches!(v, Value::Text(value) if value == name))
+        });
+        let result = rooms.next()?;
+        rooms.next().is_none().then_some(result)
+    }
+    fn integer(node: &Node<'_>, key: &str) -> Option<i32> {
+        let mut fields = node.attributes.iter().filter(|(k, _)| *k == key);
+        let value = match &fields.next()?.1 {
+            Value::Byte(n) => i32::from(*n),
+            Value::Short(n) => i32::from(*n),
+            Value::Int(n) => *n,
+            _ => return None,
+        };
+        fields.next().is_none().then_some(value)
+    }
+    if map.name != "9H-Core"
+        || room != "lvl_00"
+        || west != [-168, 64]
+        || RoomRun::spawn_at(map, room, 1).ok() != Some([136, 56])
+        || RoomRun::spawn_at(map, room, 2).is_ok()
+        || RoomRun::spawn_at(map, "lvl_01", 0).ok() != Some([152, 56])
+        || RoomRun::spawn_at(map, "lvl_01", 1).ok() != Some([456, 56])
+        || RoomRun::spawn_at(map, "lvl_01", 2).is_ok()
+    {
+        return Err(BAD.into());
+    }
+    let mut groups = map.root.children.iter().filter(|n| n.name == "levels");
+    let levels = groups.next().ok_or(BAD)?;
+    if groups.next().is_some() {
+        return Err(BAD.into());
+    }
+    let first = explicit_room(levels, room).ok_or(BAD)?;
+    let next = explicit_room(levels, "lvl_01").ok_or(BAD)?;
+    let bounds = |r: &Node<'_>| {
+        Some([
+            integer(r, "x")?,
+            integer(r, "y")?,
+            integer(r, "width")?,
+            integer(r, "height")?,
+        ])
+    };
+    if bounds(first) != Some([-176, -88, 320, 184]) || bounds(next) != Some([144, -88, 320, 184]) {
+        return Err(BAD.into());
+    }
+    let mut group = next.children.iter().filter(|n| n.name == "entities");
+    let actors = group.next().ok_or(BAD)?;
+    let mut gates = actors.children.iter().filter(|n| n.name == "heartGemDoor");
+    let gate = gates.next().ok_or(BAD)?;
+    if group.next().is_some()
+        || gates.next().is_some()
+        || [
+            ("id", 22),
+            ("x", 216),
+            ("y", 120),
+            ("width", 64),
+            ("height", 64),
+            ("requires", 15),
+        ]
+        .into_iter()
+        .any(|(key, n)| integer(gate, key) != Some(n))
+    {
+        return Err(BAD.into());
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn play_side_preview(
     mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<ExitCode, String> {
@@ -708,6 +800,7 @@ fn play_side_preview(
     match options.side_continuation {
         SideContinuation::RidgeBFirst => qualify_ridge_b_west_start(&map, room, [x, y])?,
         SideContinuation::CityBFirst => qualify_city_b_start(&map, room)?,
+        SideContinuation::CoreBFirst => qualify_core_b_opening(&map, room, [x, y])?,
         SideContinuation::None => (),
     }
     let actor = NormalLocomotion {
@@ -1119,6 +1212,7 @@ fn play_viewport(
             grab_mode: options.grab_mode,
             atlas_dir: atlas,
             graphics_dir: graphics,
+            core_b_first: options.side_continuation == SideContinuation::CoreBFirst,
             summit_checkpoint: options.summit_checkpoint,
             summit_intro: options.summit_intro,
             summit_third_room: options.summit_third_room,
@@ -1274,6 +1368,7 @@ fn play_viewport(
                         SideContinuation::CityBFirst => {
                             "unsupported Forsaken City B receiving room"
                         }
+                        SideContinuation::CoreBFirst => "unsupported Core B receiving room",
                         SideContinuation::None => unreachable!(),
                     }
                     .into());
@@ -1668,6 +1763,114 @@ mod side_preview_tests {
             let (room, start) = side_preview_spawn(&bad).unwrap();
             assert!(qualify_ridge_b_west_start(&bad, room, start).is_err());
         }
+    }
+
+    #[test]
+    fn core_b_onward_restricts_command_and_room_direction() {
+        use strawberry_parity::room_run::SideExit;
+        let options = |chapter, side, flags: &[&str]| {
+            let selection = SidePreview::parse(OsStr::new(chapter), OsStr::new(side)).unwrap();
+            side_preview_options(
+                selection,
+                &mut flags.iter().copied().map(std::ffi::OsString::from),
+            )
+        };
+        let plain = options("9", "B", &[]).unwrap();
+        assert_eq!(plain.side_continuation, SideContinuation::None);
+        assert!(!plain.follow && !plain.ordinary_dash);
+        let mode = options("9", "B", &["--core-b-onward"]).unwrap();
+        assert_eq!(mode.side_continuation, SideContinuation::CoreBFirst);
+        assert!(mode.follow && mode.ordinary_dash && !mode.campaign);
+        assert!(qualify_side_actor_entry(&mode, "9H-Core", "lvl_00").is_ok());
+        assert!(qualify_side_actor_entry(&mode, "9H-Core", "lvl_01").is_err());
+        assert!(qualify_side_actor_entry(&mode, "9X-Core", "lvl_00").is_err());
+        for side in [
+            SideExit::Right,
+            SideExit::Left,
+            SideExit::Up,
+            SideExit::Down,
+        ] {
+            assert_eq!(
+                mode.side_continuation.destination("lvl_00", side),
+                (side == SideExit::Right).then_some("lvl_01")
+            );
+            assert!(mode.side_continuation.destination("lvl_01", side).is_none());
+        }
+        for (c, s) in [("9", "C"), ("1", "B"), ("4", "B")] {
+            assert!(options(c, s, &["--core-b-onward"]).is_err());
+        }
+        for bad in [
+            &["--core-b-onward", "--core-b-onward"][..],
+            &["--core-b-onward", "--ridge-b-onward"][..],
+            &["--core-b-onward", "--follow"][..],
+        ] {
+            assert!(options("9", "B", bad).is_err());
+        }
+    }
+
+    #[test]
+    fn core_b_opening_rejects_wrong_authored_door_or_start() {
+        fn stage() -> Map<'static> {
+            fn room(name: &'static str, origin: i32, players: [[i32; 2]; 2]) -> Node<'static> {
+                let mut room = level(name, true);
+                for (key, n) in [("x", origin), ("y", -88), ("width", 320), ("height", 184)] {
+                    if let Some((_, v)) = room.attributes.iter_mut().find(|(k, _)| *k == key) {
+                        *v = Value::Int(n);
+                    } else {
+                        room.attributes.push((key, Value::Int(n)));
+                    }
+                }
+                for (player, [x, y]) in room.children[0].children.iter_mut().zip(players) {
+                    player.attributes = vec![("x", Value::Int(x)), ("y", Value::Int(y))];
+                }
+                room
+            }
+            let source = room("lvl_00", -176, [[8, 152], [312, 144]]);
+            let mut receiver = room("lvl_01", 144, [[8, 144], [312, 144]]);
+            let mut gate = node("heartGemDoor", vec![]);
+            gate.attributes = [
+                ("id", 22),
+                ("x", 216),
+                ("y", 120),
+                ("width", 64),
+                ("height", 64),
+                ("requires", 15),
+            ]
+            .into_iter()
+            .map(|(k, n)| (k, Value::Int(n)))
+            .collect();
+            receiver.children[0].children.push(gate);
+            Map {
+                name: "9H-Core",
+                root: node("root", vec![node("levels", vec![source, receiver])]),
+            }
+        }
+        let good = stage();
+        assert!(qualify_core_b_opening(&good, "lvl_00", [-168, 64]).is_ok());
+        assert!(qualify_core_b_opening(&good, "lvl_00", [136, 56]).is_err());
+        let mut absent = stage();
+        absent.root.children[0].children[1].children[0]
+            .children
+            .pop();
+        assert!(qualify_core_b_opening(&absent, "lvl_00", [-168, 64]).is_err());
+        let mut wrong = stage();
+        wrong.root.children[0].children[1].children[0].children[2].attributes[5].1 = Value::Int(4);
+        assert!(qualify_core_b_opening(&wrong, "lvl_00", [-168, 64]).is_err());
+        let mut duplicate = stage();
+        let other = stage()
+            .root
+            .children
+            .remove(0)
+            .children
+            .remove(1)
+            .children
+            .remove(0)
+            .children
+            .remove(2);
+        duplicate.root.children[0].children[1].children[0]
+            .children
+            .push(other);
+        assert!(qualify_core_b_opening(&duplicate, "lvl_00", [-168, 64]).is_err());
     }
 
     fn node<'a>(name: &'a str, children: Vec<Node<'a>>) -> Node<'a> {
