@@ -9,15 +9,26 @@ use super::{
 use crate::room_summit_intro::SUMMIT_CHECKPOINT_ROOM;
 
 const EAST: &str = "lvl_a-01";
+const ONWARD: &str = "lvl_a-02";
 const BAD: TerrainError = TerrainError("unsupported Summit checkpoint passage");
 
 pub struct SummitPassage {
     reserve: bool,
+    onward: bool,
 }
 
 impl SummitPassage {
     /// Only the indexed arrival and the intro's stationary handoff start here.
     pub fn begin(map: &Map<'_>, room: &mut RoomRun) -> Result<Self, TerrainError> {
+        Self::begin_inner(map, room, false)
+    }
+
+    /// Opt in to the verified third-room approach from the same starting state.
+    pub fn begin_onward(map: &Map<'_>, room: &mut RoomRun) -> Result<Self, TerrainError> {
+        Self::begin_inner(map, room, true)
+    }
+
+    fn begin_inner(map: &Map<'_>, room: &mut RoomRun, onward: bool) -> Result<Self, TerrainError> {
         if room.name != SUMMIT_CHECKPOINT_ROOM {
             return Err(BAD);
         }
@@ -34,15 +45,22 @@ impl SummitPassage {
         {
             return Err(BAD);
         }
-        Self::mount(map, room)?;
+        Self::mount(map, room, onward)?;
         // Intro handoff and direct entry must share the same lateral clock.
         room.enable_timed_side_handoffs();
-        Ok(Self { reserve: true })
+        Ok(Self {
+            reserve: true,
+            onward,
+        })
     }
 
-    fn mount(map: &Map<'_>, room: &mut RoomRun) -> Result<(), TerrainError> {
+    fn admits(room: &str, onward: bool) -> bool {
+        matches!(room, SUMMIT_CHECKPOINT_ROOM | EAST) || (onward && room == ONWARD)
+    }
+
+    fn mount(map: &Map<'_>, room: &mut RoomRun, onward: bool) -> Result<(), TerrainError> {
         if map.name != "7-Summit"
-            || !matches!(room.name.as_str(), SUMMIT_CHECKPOINT_ROOM | EAST)
+            || !Self::admits(&room.name, onward)
             || room.spike_checkpoint.is_none()
         {
             return Err(BAD);
@@ -68,7 +86,7 @@ impl SummitPassage {
             let bounds = room.bounds;
             let x = bounds.left.checked_add(center[0]).ok_or(BAD)?;
             let y = bounds.top.checked_add(center[1]).ok_or(BAD)?;
-            let perimeter = room.name == EAST
+            let perimeter = matches!(room.name.as_str(), EAST | ONWARD)
                 && (bounds.left.saturating_sub(8)..=bounds.right.saturating_add(8)).contains(&x)
                 && (bounds.top.saturating_sub(8)..=bounds.bottom.saturating_add(8)).contains(&y);
             if !(bounds.contains(x, y) || perimeter) {
@@ -82,7 +100,7 @@ impl SummitPassage {
         Ok(())
     }
 
-    /// Follow only the verified east seam. A missing or unexpected neighbor
+    /// Follow only the verified east seams. A missing or unexpected neighbor
     /// must never become an indexed spawn or an unguarded generic room.
     pub fn follow(
         &self,
@@ -90,16 +108,20 @@ impl SummitPassage {
         map: &Map<'_>,
         side: SideExit,
     ) -> Result<Option<RoomRun>, TerrainError> {
-        if map.name != "7-Summit" || room.name != SUMMIT_CHECKPOINT_ROOM || side != SideExit::Right
-        {
+        if map.name != "7-Summit" || side != SideExit::Right {
             return Ok(None);
         }
+        let target = match room.name.as_str() {
+            SUMMIT_CHECKPOINT_ROOM => EAST,
+            EAST if self.onward => ONWARD,
+            _ => return Ok(None),
+        };
         let mut next = room.enter_side_room(map, side)?;
-        if next.name != EAST || next.horizontal_handoff.is_none() {
+        if next.name != target || next.horizontal_handoff.is_none() {
             return Err(BAD);
         }
         next.enable_spike_respawn(map)?;
-        Self::mount(map, &mut next)?;
+        Self::mount(map, &mut next, self.onward)?;
         Ok(Some(next))
     }
 
@@ -111,7 +133,7 @@ impl SummitPassage {
         grip: GripInput,
         buttons: DashButtons,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
-        if map.name != "7-Summit" || !matches!(room.name.as_str(), SUMMIT_CHECKPOINT_ROOM | EAST) {
+        if map.name != "7-Summit" || !Self::admits(&room.name, self.onward) {
             return Err(BAD);
         }
         let crossing = room.horizontal_handoff.is_some();
@@ -119,7 +141,7 @@ impl SummitPassage {
         let (row, phase) = room.step_with_dash_buttons_lifecycle(map, input, grip, buttons)?;
         if phase == LifecycleEvent::Spawned {
             // The runner rebuilt this room at its own current retry point.
-            Self::mount(map, room)?;
+            Self::mount(map, room, self.onward)?;
             self.reserve = true;
         } else if crossing {
             // The stock handoff restores the ordinary charge on release.
@@ -476,6 +498,112 @@ mod tests {
             .follow(&next, &map, SideExit::Right)
             .unwrap()
             .is_none());
+    }
+
+    fn third_fixture(destination: &'static str) -> Map<'static> {
+        let mut map = pair(EAST);
+        let mut room = fixture(vec![entity("spinner", 104, 264)]);
+        let mut third = room.root.children[0].children.pop().unwrap();
+        for (name, value) in &mut third.attributes {
+            match *name {
+                "name" => *value = Value::Text(destination.into()),
+                "x" => *value = Value::Int(960),
+                _ => {}
+            }
+        }
+        map.root.children[0].children.push(third);
+        map
+    }
+
+    fn earn_east_exit(passage: &mut SummitPassage, map: &Map<'_>, room: &mut RoomRun) {
+        for _ in 0..440 {
+            let (row, event) = passage
+                .step(
+                    room,
+                    map,
+                    RoomInput {
+                        direction: Direction::Right,
+                        jump_held: false,
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+            if row.side_exit == Some(SideExit::Right) {
+                return;
+            }
+        }
+        panic!("expected a physically earned fixture exit");
+    }
+
+    #[test]
+    fn opted_third_room_follows_second_timed_seam_only() {
+        let map = third_fixture(ONWARD);
+        for enabled in [false, true] {
+            let mut first = load(&map);
+            let mut passage = if enabled {
+                SummitPassage::begin_onward(&map, &mut first)
+            } else {
+                SummitPassage::begin(&map, &mut first)
+            }
+            .unwrap();
+            earn_east_exit(&mut passage, &map, &mut first);
+            let mut second = passage
+                .follow(&first, &map, SideExit::Right)
+                .unwrap()
+                .unwrap();
+            assert_eq!(second.name, EAST);
+            assert_eq!(second.actor, first.actor);
+            earn_east_exit(&mut passage, &map, &mut second);
+            assert!(passage
+                .follow(&second, &map, SideExit::Up)
+                .unwrap()
+                .is_none());
+            let third = passage.follow(&second, &map, SideExit::Right).unwrap();
+            if !enabled {
+                assert!(third.is_none());
+                continue;
+            }
+            let mut third = third.unwrap();
+            assert_eq!(third.name, ONWARD);
+            assert_eq!(third.actor, second.actor);
+            assert_eq!(third.temple_crystal_centers().count(), 1);
+            assert!(third.horizontal_handoff.is_some());
+            assert!(SummitPassage::begin_onward(&map, &mut third).is_err());
+            assert!(passage
+                .follow(&third, &map, SideExit::Right)
+                .unwrap()
+                .is_none());
+            let mut first_default = load(&map);
+            let mut default = SummitPassage::begin(&map, &mut first_default).unwrap();
+            assert!(default
+                .step(
+                    &mut third,
+                    &map,
+                    RoomInput {
+                        direction: Direction::Right,
+                        jump_held: false
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn third_room_rejects_an_unrelated_mapped_neighbor() {
+        let map = third_fixture("other");
+        let mut first = load(&map);
+        let mut passage = SummitPassage::begin_onward(&map, &mut first).unwrap();
+        earn_east_exit(&mut passage, &map, &mut first);
+        let mut second = passage
+            .follow(&first, &map, SideExit::Right)
+            .unwrap()
+            .unwrap();
+        earn_east_exit(&mut passage, &map, &mut second);
+        assert!(passage.follow(&second, &map, SideExit::Right).is_err());
     }
 
     #[test]
