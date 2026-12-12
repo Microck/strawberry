@@ -367,6 +367,7 @@ enum SideContinuation {
     None,
     RidgeBFirst,
     CityBFirst,
+    ResortBFirst,
     CoreBFirst,
     OldSiteCFirst,
     TempleBFirstRed,
@@ -531,7 +532,7 @@ fn play_room(
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const SIDE_PREVIEW_USAGE: &str = concat!(
     "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>",
-    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --ridge-b-onward (4 B only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only)]"
+    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --resort-b-first-crossing (3 B only) | --ridge-b-onward (4 B only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only)]"
 );
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -634,6 +635,12 @@ fn side_preview_options(
                 options.follow = true;
                 options.side_continuation = SideContinuation::CityBFirst;
             }
+            Some("--resort-b-first-crossing")
+                if !options.ordinary_dash && selection.0 == *b"3H-" =>
+            {
+                options.ordinary_dash = true;
+                options.side_continuation = SideContinuation::ResortBFirst;
+            }
             Some("--ridge-b-onward") if !options.ordinary_dash && selection.0 == *b"4H-" => {
                 options.ordinary_dash = true;
                 options.follow = true;
@@ -669,6 +676,9 @@ fn qualify_side_actor_entry(
         SideContinuation::CityBFirst if (map, room) != ("1H-ForsakenCity", "lvl_00") => {
             Err("--city-b-onward requires the authored Forsaken City B starting room".into())
         }
+        SideContinuation::ResortBFirst if (map, room) != ("3H-CelestialResort", "lvl_00") => {
+            Err(RESORT_B_FIRST_ERROR.into())
+        }
         SideContinuation::RidgeBFirst if (map, room) != ("4H-GoldenRidge", "lvl_a-00") => {
             Err("--ridge-b-onward requires the authored Golden Ridge B starting room".into())
         }
@@ -688,6 +698,36 @@ fn qualify_side_actor_entry(
         }
         _ => Ok(()),
     }
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+const RESORT_B_FIRST_ERROR: &str =
+    "--resort-b-first-crossing requires the supported authored Resort B entrance";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn qualify_resort_b_first(
+    bytes: &[u8],
+    map: &strawberry_parity::map::Map<'_>,
+    room: &str,
+    spawn: [i32; 2],
+) -> Result<(), String> {
+    use strawberry_parity::room_run::RoomRun;
+
+    // Compatibility fingerprint, not a cryptographic trust boundary.
+    let key = bytes.iter().fold(0xcbf2_9ce4_8422_2325, |key, b| {
+        (key ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    let second = RoomRun::spawn_at(map, room, 1).map_err(|_| RESORT_B_FIRST_ERROR)?;
+    if (bytes.len(), key) != (133_908, 0x6ea8_e6d5_b294_795a)
+        || (map.name, room) != ("3H-CelestialResort", "lvl_00")
+        || RoomRun::spawn_at(map, room, 0).ok() != Some(spawn)
+        || second[0] <= spawn[0]
+        || second[1] != spawn[1]
+        || RoomRun::spawn_at(map, room, 2).is_ok()
+    {
+        return Err(RESORT_B_FIRST_ERROR.into());
+    }
+    Ok(())
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -780,6 +820,7 @@ fn play_side_preview(
     match options.side_continuation {
         SideContinuation::RidgeBFirst => qualify_ridge_b_west_start(&map, room, [x, y])?,
         SideContinuation::CityBFirst => qualify_city_b_start(&map, room)?,
+        SideContinuation::ResortBFirst => qualify_resort_b_first(&bytes, &map, room, [x, y])?,
         SideContinuation::CoreBFirst => qualify_core_b_opening(&bytes, &map, room)?,
         SideContinuation::OldSiteCFirst => old_site_c_preview::qualify(&bytes, &map, room, [x, y])?,
         SideContinuation::TempleBFirstRed => {
@@ -1360,7 +1401,8 @@ fn play_viewport(
                             "unsupported Forsaken City B receiving room"
                         }
                         SideContinuation::CoreBFirst => "unsupported Core B receiving room",
-                        SideContinuation::OldSiteCFirst
+                        SideContinuation::ResortBFirst
+                        | SideContinuation::OldSiteCFirst
                         | SideContinuation::TempleBFirstRed
                         | SideContinuation::None => unreachable!(),
                     }
@@ -1760,6 +1802,41 @@ mod side_preview_tests {
             let (room, start) = side_preview_spawn(&bad).unwrap();
             assert!(qualify_ridge_b_west_start(&bad, room, start).is_err());
         }
+    }
+
+    #[test]
+    fn resort_b_first_crossing_is_bounded_and_opt_in() {
+        use strawberry_parity::room_run::SideExit;
+        let options = |chapter, side, flags: &[&str]| {
+            let selection = SidePreview::parse(OsStr::new(chapter), OsStr::new(side)).unwrap();
+            side_preview_options(
+                selection,
+                &mut flags.iter().copied().map(std::ffi::OsString::from),
+            )
+        };
+        let flag = "--resort-b-first-crossing";
+        let plain = options("3", "B", &[]).unwrap();
+        assert_eq!(plain.side_continuation, SideContinuation::None);
+        assert!(!plain.ordinary_dash && !plain.follow && !plain.campaign);
+        let mode = options("3", "B", &[flag]).unwrap();
+        assert_eq!(mode.side_continuation, SideContinuation::ResortBFirst);
+        assert!(mode.ordinary_dash && !mode.follow && !mode.campaign);
+        assert!(qualify_side_actor_entry(&mode, "3H-CelestialResort", "lvl_00").is_ok());
+        assert!(qualify_side_actor_entry(&mode, "3H-CelestialResort", "lvl_01").is_err());
+        assert!(qualify_side_actor_entry(&mode, "3X-CelestialResort", "lvl_00").is_err());
+        for side in [
+            SideExit::Right,
+            SideExit::Left,
+            SideExit::Up,
+            SideExit::Down,
+        ] {
+            assert!(mode.side_continuation.destination("lvl_00", side).is_none());
+        }
+        for (chapter, side) in [("3", "C"), ("2", "B"), ("5", "B"), ("9", "B")] {
+            assert!(options(chapter, side, &[flag]).is_err());
+        }
+        assert!(options("3", "B", &[flag, flag]).is_err());
+        assert!(options("3", "B", &[flag, "--follow"]).is_err());
     }
 
     #[test]

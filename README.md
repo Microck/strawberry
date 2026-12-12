@@ -36,6 +36,8 @@ use or change saves, or unlock campaign progression.
 The explicit `play-side-preview <content-dir> 9 B --core-b-onward` mode
 continues into the first receiving room and up to its closed door.
 The door remains closed; press R to restart the preview.
+Run `play-side-preview <content-dir> 3 B --resort-b-first-crossing` to
+jump and dash across Resort B's first gap. It stays in the opening room.
 The Ridge preview can play its main and heavy-wind themes and background
 ambience with `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing
 `Content`). Room-specific layers, the mix, and ending audio remain unverified.
