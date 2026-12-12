@@ -428,7 +428,7 @@ are not included.
 ### Reflection onward preview
 
 Use a separate command to start at the same authored spawn and follow the
-first earned upper exit:
+first two qualified upper exits:
 
 ```sh
 target/debug/strawberry-parity play-reflection-onward-preview "$CELESTE_CONTENT"
@@ -436,12 +436,15 @@ target/debug/strawberry-parity play-reflection-onward-preview "$CELESTE_CONTENT"
 
 After the second swim exit, wait for the crush block to return before
 taking the dry western climb. Use the ordinary Jump, Dash and Grab
-controls. The qualified upper exit uses the normal timed handoff into
-`lvl_01`, where you can land and move on the receiving one-way platform.
-This preview does not follow another exit, enable flight, change the
-opening-room command, or change campaign progress or saves. The route
-and receiving movement were checked in Rust SDL, not against the
-original game.
+controls. The first normal timed handoff leads into `lvl_01`. From its
+one-way platform, ordinary wall jumps and dashes reach the next upper exit.
+Take the open upper passage: the second handoff uses the ordinary
+collision checks into `lvl_02`, where you can land on the receiving
+one-way platform and move onto adjacent stone. Press R to
+restart from the first spawn. The preview does not follow a further exit,
+enable flight, change the opening-room command, or change campaign
+progress or saves. These routes were checked in Rust SDL, not against
+the original game.
 
 ## Summit opening preview
 
