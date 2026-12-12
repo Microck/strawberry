@@ -137,15 +137,19 @@ fn lock_save_dir(path: &Path) -> io::Result<File> {
 
 impl CampaignProgress {
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
+        Ok(Self::read_checkpoint(path)?.unwrap_or_default())
+    }
+
+    fn read_checkpoint(path: &Path) -> io::Result<Option<Self>> {
         validate_path(path)?;
         let file = match File::open(path) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         let mut bytes = String::new();
         file.take(MAX_SAVE_BYTES + 1).read_to_string(&mut bytes)?;
-        Self::decode(&bytes)
+        Self::decode(&bytes).map(Some)
     }
 
     fn decode(save: &str) -> io::Result<Self> {
@@ -235,9 +239,11 @@ impl CampaignProgress {
         let locked_dir = lock_save_dir(dir)?;
         // Read under the same lock as replacement: two preview windows must not
         // both approve their writes against the same earlier checkpoint.
-        let existing = Self::load(path)?;
-        let merged = self.merge(existing);
-        if existing.completed > self.completed && merged == existing {
+        let existing = Self::read_checkpoint(path)?;
+        let merged = self.merge(existing.unwrap_or_default());
+        // Keep a valid checkpoint intact when the merge adds nothing. An
+        // absent file is still created, even for default progress.
+        if existing == Some(merged) {
             return Ok(());
         }
         let dest = path.file_name().ok_or_else(|| {
@@ -471,6 +477,61 @@ mod tests {
         );
         assert_eq!(CampaignProgress::load(&zero).unwrap().hearts.count(), 0);
         assert_eq!(CampaignProgress::load(&five).unwrap().hearts.count(), 0);
+    }
+
+    #[test]
+    fn already_saved_progress_keeps_the_existing_checkpoint_file() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = TestDir::new();
+        let file = dir.file("unchanged");
+        let snapshot = |path: &Path| {
+            let metadata = fs::metadata(path).unwrap();
+            (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.modified().unwrap(),
+                fs::read(path).unwrap(),
+            )
+        };
+
+        // A missing file and a saved default have the same decoded progress
+        // but only the missing file needs to be created.
+        let empty = CampaignProgress::load(&file).unwrap();
+        assert!(!file.exists());
+        empty.save(&file).unwrap();
+        let initial = snapshot(&file);
+        assert_eq!(initial.3, format!("{MAGIC}\ncomplete=0\n").as_bytes());
+        empty.save(&file).unwrap();
+        assert_eq!(snapshot(&file), initial);
+
+        let recorded = synthetic_progress(2, "old-site-a,golden-ridge-a");
+        recorded.save(&file).unwrap();
+        assert_eq!(CampaignProgress::load(&file).unwrap(), recorded);
+        let covered = snapshot(&file);
+        assert_ne!(covered.3, initial.3);
+        recorded.save(&file).unwrap();
+        synthetic_progress(2, "old-site-a").save(&file).unwrap();
+        synthetic_progress(1, "golden-ridge-a").save(&file).unwrap();
+        assert_eq!(snapshot(&file), covered);
+
+        // A new heart at the same prefix, or a new clear with no hearts in
+        // that writer's snapshot, still changes the persisted result.
+        synthetic_progress(2, "mirror-temple-a")
+            .save(&file)
+            .unwrap();
+        let all = "old-site-a,golden-ridge-a,mirror-temple-a";
+        assert_eq!(
+            CampaignProgress::load(&file).unwrap(),
+            synthetic_progress(2, all)
+        );
+        let next = CampaignProgress::decode(&format!("{MAGIC}\ncomplete=3\n")).unwrap();
+        next.save(&file).unwrap();
+        assert_eq!(
+            CampaignProgress::load(&file).unwrap(),
+            synthetic_progress(3, all)
+        );
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
 
     #[test]
