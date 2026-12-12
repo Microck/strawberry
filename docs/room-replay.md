@@ -247,6 +247,16 @@ and saved its fifth preview clear. Two chapter-entry replays also reached
 results. This is a Strawberry preview save, not an original save or
 full chapter parity.
 
+## Golden Ridge B opening
+
+`play-side-preview <content-dir> 4 B --ridge-b-onward` starts at the
+authored west entry with ordinary movement and green bubbles. The
+first right exit follows into the adjacent room and returns ordinary
+control after the normal handoff. R resets to the west entry. The
+preview does not follow another exit, unlock the side, or change
+campaign progress. Without the flag, the existing side preview is
+unchanged.
+
 ## Mirror Temple entrance
 
 After Golden Ridge results, Enter advances to Mirror Temple. The standalone
