@@ -557,6 +557,7 @@ struct StageFrames<'a> {
     resort_dust: Option<FrameTexture<'a>>,
     resort_lobby: Option<[FrameTexture<'a>; 2]>,
     rooftop_boss: Option<FrameTexture<'a>>,
+    farewell: Option<[FrameTexture<'a>; 3]>,
 }
 
 impl<'a> StageFrames<'a> {
@@ -663,6 +664,16 @@ impl<'a> StageFrames<'a> {
             resort_dust,
             resort_lobby,
             rooftop_boss,
+            farewell: if matches!(scene, Some(SceneContent::Farewell(_))) {
+                let fit = |s: Sprite| s.untrimmed_size.iter().all(|&d| (1..=256).contains(&d));
+                Some([
+                    assets.upload(renderer, "decals/10-farewell/grave", fit)?,
+                    assets.upload(renderer, "objects/badelineboost/idle00", fit)?,
+                    assets.upload(renderer, "objects/clouds/cloud00", fit)?,
+                ])
+            } else {
+                None
+            },
         })
     }
 }
@@ -1051,6 +1062,18 @@ impl Renderer {
                 && top >= camera_y - 5
                 && top < camera_y + HEIGHT
             {
+                if let Some([_, _, cloud]) = &stage.farewell {
+                    if room.farewell_inlet_clouds() {
+                        let [w, h] = cloud.sprite.untrimmed_size.map(i32::from);
+                        cloud.draw_at(
+                            left + (right - left) / 2 - camera_x,
+                            top - camera_y,
+                            false,
+                            [w / 2, h / 2],
+                        )?;
+                        continue;
+                    }
+                }
                 let left = left.max(camera_x);
                 let right = right.min(camera_x + WIDTH);
                 self.fill(left - camera_x, top - camera_y, right - left, 5)?;
@@ -1219,6 +1242,18 @@ impl Renderer {
                         false,
                         [w / 2, h / 2],
                     )?;
+                }
+            }
+        }
+        if let Some([grave, boost, _]) = &stage.farewell {
+            for (sprite, position) in [
+                (grave, room.farewell_grave()),
+                (boost, room.farewell_boost()),
+            ] {
+                if let Some([x, y]) = position {
+                    let (x, y) = local(i64::from(x), i64::from(y));
+                    let [w, h] = sprite.sprite.untrimmed_size.map(i32::from);
+                    sprite.draw_at(x, y, false, [w / 2, h / 2])?;
                 }
             }
         }
@@ -1447,6 +1482,7 @@ pub enum SceneContent<'a> {
     Ridge(&'a Path),
     MirrorTemple(&'a Path),
     Epilogue(&'a Path),
+    Farewell(&'a Path),
 }
 
 fn scene_track(
@@ -1467,7 +1503,7 @@ fn scene_track(
         }
         SceneContent::Resort(_) => Some(Track::ResortIntro),
         SceneContent::Ridge(_) => ridge_track,
-        SceneContent::Epilogue(_) => None,
+        SceneContent::Epilogue(_) | SceneContent::Farewell(_) => None,
         SceneContent::MirrorTemple(_) => local_audio::temple_tracks(&room.name).0,
         SceneContent::Prologue(_) => Some(Track::Prologue),
         SceneContent::Campfire(_) => Some(Track::City),
@@ -1568,6 +1604,7 @@ pub fn play(
         Some(SceneContent::OldSite(dir)) => (Some(dir), DialogueKind::Badeline),
         Some(SceneContent::MirrorTemple(dir)) => (Some(dir), DialogueKind::MirrorEntrance),
         Some(SceneContent::Prologue(dir)) => (Some(dir), DialogueKind::Prologue),
+        Some(SceneContent::Farewell(dir)) => (Some(dir), DialogueKind::Gravestone),
         Some(SceneContent::Resort(_) | SceneContent::Ridge(_) | SceneContent::Epilogue(_))
         | None => (None, DialogueKind::Prologue),
     };
@@ -1898,6 +1935,9 @@ pub fn play(
                 }
             } else if !ended {
                 let waking_before = room.old_site_wake_frame().is_some();
+                let farewell_ready = room.farewell_talk_ready();
+                let launching = room.farewell_launching();
+                let farewell_facing = room.farewell_visit_facing();
                 let cabin_before = room.epilogue_cabin_locked();
                 let cabin_inside_before = room.epilogue_inside_cabin_locked();
                 let cabin_textbox_before = room.epilogue_cabin_textbox_ready();
@@ -2006,6 +2046,33 @@ pub fn play(
                         LifecycleEvent::Active,
                     )
                 };
+                if dialogue_kind == DialogueKind::Gravestone {
+                    if let Some(dialogue) = &mut scene {
+                        dialogue.advance(&mut room, confirm)?;
+                    }
+                    let label = if confirm && farewell_ready && room.begin_farewell_visit() {
+                        Some(c"Strawberry debug | Farewell, gravestone walk")
+                    } else if !launching && room.farewell_launching() {
+                        Some(c"Strawberry debug | Farewell, launch")
+                    } else if farewell_ready != room.farewell_talk_ready() {
+                        Some(if farewell_ready {
+                            c"Strawberry debug | Farewell, lvl_intro-01-future"
+                        } else {
+                            c"Strawberry debug | Farewell, Enter to talk"
+                        })
+                    } else if farewell_facing != room.farewell_visit_facing()
+                        && room.farewell_visit_facing() == Some(Direction::Right)
+                    {
+                        Some(c"Strawberry debug | Farewell, Enter for dialogue")
+                    } else if farewell_facing.is_some() && room.farewell_visit_facing().is_none() {
+                        Some(c"Strawberry debug | Farewell, controls restored")
+                    } else {
+                        None
+                    };
+                    if let Some(label) = label {
+                        unsafe { SDL_SetWindowTitle(window.0.as_ptr(), label.as_ptr()) };
+                    }
+                }
                 if !cabin_before && room.epilogue_cabin_locked() {
                     unsafe {
                         SDL_SetWindowTitle(
@@ -2088,6 +2155,7 @@ pub fn play(
                     LifecycleEvent::Active => animation.update(
                         room.mirror_entrance_facing()
                             .or_else(|| room.temple_descent_facing())
+                            .or_else(|| room.farewell_visit_facing())
                             .or_else(|| room.mirror_phone_facing())
                             .or_else(|| room.mirror_theo_facing())
                             .or_else(|| room.gondola_facing())
@@ -2845,7 +2913,17 @@ pub fn play(
                     }
                 }
 
-                if let Some(next_room) =
+                if let Some(next_room) = room.farewell_arrival(map).map_err(|e| e.to_string())? {
+                    room = next_room;
+                    terrain = picture(&room)?;
+                    ended = false;
+                    let label = if room.farewell_grave().is_some() {
+                        c"Strawberry debug | Farewell, lvl_intro-01-future"
+                    } else {
+                        c"Strawberry debug | Farewell, lvl_intro-02-launch"
+                    };
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), label.as_ptr()) };
+                } else if let Some(next_room) =
                     room.mirror_b16_void_room(map).map_err(|e| e.to_string())?
                 {
                     room = next_room;

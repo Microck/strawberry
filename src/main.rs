@@ -343,6 +343,7 @@ struct PreviewOptions<'a> {
     campaign: bool,
     summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
     core_closed: bool,
+    farewell_intro: Option<&'a Path>,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -436,6 +437,7 @@ fn play_room(
             campaign: false,
             summit_intro: None,
             core_closed: false,
+            farewell_intro: None,
         },
     )
     .map(|_| ExitCode::SUCCESS)
@@ -578,6 +580,7 @@ enum PreviewChapter {
     GoldenRidge,
     MirrorTemple,
     Epilogue,
+    Farewell,
     SummitCheckpoint,
     SummitIntro,
 }
@@ -604,6 +607,7 @@ impl PreviewChapter {
             Self::SummitCheckpoint => "play-summit-checkpoint-preview",
             Self::SummitIntro => "play-summit-intro-preview",
             Self::Epilogue => "play-epilogue-preview",
+            Self::Farewell => "play-farewell-preview",
         }
     }
 
@@ -621,6 +625,7 @@ impl PreviewChapter {
                 strawberry_parity::room_summit_intro::SUMMIT_INTRO_ROOM,
             ),
             Self::Epilogue => ("Maps/8-Epilogue.bin", "lvl_outside"),
+            Self::Farewell => ("Maps/LostLevels.bin", "lvl_intro-00-past"),
         }
     }
 }
@@ -684,6 +689,7 @@ fn play_chapter(
         | PreviewChapter::CelestialResort
         | PreviewChapter::GoldenRidge
         | PreviewChapter::MirrorTemple
+        | PreviewChapter::Farewell
         | PreviewChapter::SummitCheckpoint => RoomRun::spawn_at(&map, room, 0),
         _ => RoomRun::single_spawn(&map, room),
     }
@@ -715,7 +721,8 @@ fn play_chapter(
             mirror_intro: matches!(chapter, PreviewChapter::MirrorTemple).then_some(content),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
             dream_dash: false,
-            follow: !summit_geometry,
+            farewell_intro: matches!(chapter, PreviewChapter::Farewell).then_some(content),
+            follow: !summit_geometry && !matches!(chapter, PreviewChapter::Farewell),
             ordinary_dash: !prologue,
             campaign,
             summit_intro,
@@ -845,7 +852,10 @@ fn play_viewport(
                     .map(sdl_frontend::SceneContent::MirrorTemple))
                 .or(options
                     .epilogue_intro
-                    .map(sdl_frontend::SceneContent::Epilogue)),
+                    .map(sdl_frontend::SceneContent::Epilogue))
+                .or(options
+                    .farewell_intro
+                    .map(sdl_frontend::SceneContent::Farewell)),
         },
         |name| {
             let level = map
@@ -927,6 +937,11 @@ fn play_viewport(
             } else {
                 viewport.enable_fall_lifecycle(map);
             }
+            if options.farewell_intro.is_some() {
+                viewport
+                    .enable_farewell_intro(map)
+                    .map_err(|e| e.to_string())?;
+            }
             if viewport.has_fall_lifecycle() {
                 viewport
                     .enable_bridge_collapse()
@@ -983,6 +998,7 @@ fn run() -> Result<ExitCode, String> {
                 println!("usage: strawberry-parity {CAMPAIGN_USAGE} {GRAB_MODE_USAGE}");
                 for chapter in PreviewChapter::ALL.into_iter().chain([
                     PreviewChapter::Epilogue,
+                    PreviewChapter::Farewell,
                     PreviewChapter::SummitCheckpoint,
                     PreviewChapter::SummitIntro,
                 ]) {
@@ -1034,6 +1050,10 @@ fn run() -> Result<ExitCode, String> {
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-mirror-temple-preview") => {
             return play_chapter_preview(args, PreviewChapter::MirrorTemple)
+        }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-farewell-preview") => {
+            return play_chapter_preview(args, PreviewChapter::Farewell)
         }
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-epilogue-preview") => {
