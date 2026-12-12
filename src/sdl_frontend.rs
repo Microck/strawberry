@@ -1546,6 +1546,7 @@ pub(super) struct PlayConfig<'a> {
     pub(super) grab_mode: GrabMode,
     pub(super) atlas_dir: Option<&'a Path>,
     pub(super) graphics_dir: Option<&'a Path>,
+    pub(super) summit_checkpoint: bool,
     pub(super) summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
     pub(super) story_content: Option<SceneContent<'a>>,
 }
@@ -1562,6 +1563,7 @@ pub fn play(
         grab_mode,
         atlas_dir,
         graphics_dir,
+        summit_checkpoint,
         summit_intro: summit_rooms,
         story_content,
     } = config;
@@ -1573,6 +1575,14 @@ pub fn play(
         SummitIntroEvent, SummitIntroPhase, SummitIntroPreview,
     };
     let mut summit_intro = summit_rooms.map(SummitIntroPreview::new);
+    use strawberry_parity::room_run::SummitPassage;
+    let checkpoint = |room: &mut RoomRun| {
+        summit_checkpoint
+            .then(|| SummitPassage::begin(map, room))
+            .transpose()
+            .map_err(|e| e.to_string())
+    };
+    let mut passage = checkpoint(&mut room)?;
     let title = if summit_intro.is_some() {
         c"Strawberry debug | Summit intro, R reset, Esc quit"
     } else if room.has_ordinary_dash() {
@@ -1786,6 +1796,7 @@ pub fn play(
                                 && !(campaign && exit.completed && ridge_results_age.is_some()) =>
                         {
                             room = load()?;
+                            passage = checkpoint(&mut room)?;
                             if let Some(rooms) = summit_rooms {
                                 summit_intro = Some(SummitIntroPreview::new(rooms));
                                 keys = Keys::default();
@@ -1871,6 +1882,8 @@ pub fn play(
                         Some(c"Strawberry debug | Summit checkpoint landed")
                     }
                     Some(SummitIntroEvent::Unlock) => {
+                        passage =
+                            Some(SummitPassage::begin(map, &mut room).map_err(|e| e.to_string())?);
                         Some(c"Strawberry debug | Summit checkpoint ready")
                     }
                     None => None,
@@ -2017,21 +2030,21 @@ pub fn play(
                     if confirm {
                         room.confirm_respawn();
                     }
-                    room.step_with_dash_buttons_lifecycle(
-                        map,
-                        input,
-                        grip,
-                        DashButtons {
-                            ordinary: DashInput {
-                                pressed: dash_edge && !temple_talk,
-                                held: keys.dash && !temple_talk,
-                            },
-                            crouch: DashInput {
-                                pressed: crouch_dash_edge,
-                                held: keys.crouch_dash,
-                            },
+                    let buttons = DashButtons {
+                        ordinary: DashInput {
+                            pressed: dash_edge && !temple_talk,
+                            held: keys.dash && !temple_talk,
                         },
-                    )
+                        crouch: DashInput {
+                            pressed: crouch_dash_edge,
+                            held: keys.crouch_dash,
+                        },
+                    };
+                    if let Some(passage) = &mut passage {
+                        passage.step(&mut room, map, input, grip, buttons)
+                    } else {
+                        room.step_with_dash_buttons_lifecycle(map, input, grip, buttons)
+                    }
                     .map_err(|e| e.to_string())?
                 } else if room.has_fall_lifecycle() {
                     let (row, phase, dt) = if scene.is_some() {
@@ -2981,7 +2994,13 @@ pub fn play(
                         )
                     };
                 } else if let Some(side) = row.side_exit {
-                    if let Some(next_room) = follow(&room, side)? {
+                    let destination = match &passage {
+                        Some(passage) => passage
+                            .follow(&room, map, side)
+                            .map_err(|e| e.to_string())?,
+                        None => follow(&room, side)?,
+                    };
+                    if let Some(next_room) = destination {
                         room = next_room;
                         terrain = picture(&room)?;
                         ended = false;

@@ -60,6 +60,9 @@ mod room_farewell_intro;
 mod room_ordinary_dash;
 #[path = "room_reflection_swim.rs"]
 mod room_reflection_swim;
+#[path = "room_summit_passage.rs"]
+mod room_summit_passage;
+pub use room_summit_passage::SummitPassage;
 #[path = "room_swap.rs"]
 mod room_swap;
 #[path = "room_temple_crystal.rs"]

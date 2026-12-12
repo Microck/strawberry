@@ -424,3 +424,27 @@ not reach the upper exit or continue to the next room, change campaign
 progress, or write a save. The moving-block ride was checked in the Rust
 SDL preview, not against the original game. Maps and other game assets
 are not included.
+
+## Summit two-room preview
+
+Both Summit entrances can now be played through the first two opening
+rooms with local installed content:
+
+```sh
+target/debug/strawberry-parity play-summit-intro-preview "$CELESTE_CONTENT"
+target/debug/strawberry-parity play-summit-checkpoint-preview "$CELESTE_CONTENT"
+```
+
+The intro command starts before the arrival sequence. The checkpoint
+command starts at the same playable opening. Use ordinary movement,
+Jump, Dash and Grab to clear the crystal barriers and reach each east
+exit. The first exit follows into the next room after the timed
+handoff; the second ends the preview. An earned checkpoint supports an
+ordinary death and retry, and R restarts the selected preview.
+
+Only those two commands use the extra dash reserve and map-derived
+crystals for this preview. The reserve is used only when the existing
+controller starts a dash. Ground recharge, an actual empty-to-ready
+refill, a respawn, or the completed handoff restore it. This does not
+change the campaign, save files, or general room behavior, and does
+not establish original-game parity or a Summit chapter clear.
