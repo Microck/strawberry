@@ -33,6 +33,9 @@ rest of the dialogue and the Rust ending remain unfinished.
 The standalone `play-core-closed-preview <content-dir>` shows Core's
 entrance and closed gate as simple geometry. It does not open the gate,
 use or change saves, or unlock campaign progression.
+The explicit `play-side-preview <content-dir> 9 B --core-b-onward` mode
+continues into the first receiving room and up to its closed door.
+The door remains closed; press R to restart the preview.
 The Ridge preview can play its main and heavy-wind themes and background
 ambience with `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing
 `Content`). Room-specific layers, the mix, and ending audio remain unverified.

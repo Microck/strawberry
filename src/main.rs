@@ -716,82 +716,16 @@ fn qualify_city_b_start(map: &strawberry_parity::map::Map<'_>, room: &str) -> Re
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn qualify_core_b_opening(
+    bytes: &[u8],
     map: &strawberry_parity::map::Map<'_>,
     room: &str,
-    west: [i32; 2],
 ) -> Result<(), String> {
-    use strawberry_parity::{
-        map::{Node, Value},
-        room_run::RoomRun,
-    };
-    const BAD: &str = "--core-b-onward requires the scoped authored Core B opening and gate";
-    fn explicit_room<'m, 'a>(levels: &'m Node<'a>, name: &str) -> Option<&'m Node<'a>> {
-        let mut rooms = levels.children.iter().filter(|n| {
-            n.name == "level"
-                && n.attributes
-                    .iter()
-                    .any(|(k, v)| *k == "name" && matches!(v, Value::Text(value) if value == name))
-        });
-        let result = rooms.next()?;
-        rooms.next().is_none().then_some(result)
-    }
-    fn integer(node: &Node<'_>, key: &str) -> Option<i32> {
-        let mut fields = node.attributes.iter().filter(|(k, _)| *k == key);
-        let value = match &fields.next()?.1 {
-            Value::Byte(n) => i32::from(*n),
-            Value::Short(n) => i32::from(*n),
-            Value::Int(n) => *n,
-            _ => return None,
-        };
-        fields.next().is_none().then_some(value)
-    }
-    if map.name != "9H-Core"
-        || room != "lvl_00"
-        || west != [-168, 64]
-        || RoomRun::spawn_at(map, room, 1).ok() != Some([136, 56])
-        || RoomRun::spawn_at(map, room, 2).is_ok()
-        || RoomRun::spawn_at(map, "lvl_01", 0).ok() != Some([152, 56])
-        || RoomRun::spawn_at(map, "lvl_01", 1).ok() != Some([456, 56])
-        || RoomRun::spawn_at(map, "lvl_01", 2).is_ok()
+    use strawberry_parity::core_b_closed_preview;
+    if room != "lvl_00"
+        || !core_b_closed_preview::supported(bytes)
+        || !core_b_closed_preview::qualified(map)
     {
-        return Err(BAD.into());
-    }
-    let mut groups = map.root.children.iter().filter(|n| n.name == "levels");
-    let levels = groups.next().ok_or(BAD)?;
-    if groups.next().is_some() {
-        return Err(BAD.into());
-    }
-    let first = explicit_room(levels, room).ok_or(BAD)?;
-    let next = explicit_room(levels, "lvl_01").ok_or(BAD)?;
-    let bounds = |r: &Node<'_>| {
-        Some([
-            integer(r, "x")?,
-            integer(r, "y")?,
-            integer(r, "width")?,
-            integer(r, "height")?,
-        ])
-    };
-    if bounds(first) != Some([-176, -88, 320, 184]) || bounds(next) != Some([144, -88, 320, 184]) {
-        return Err(BAD.into());
-    }
-    let mut group = next.children.iter().filter(|n| n.name == "entities");
-    let actors = group.next().ok_or(BAD)?;
-    let mut gates = actors.children.iter().filter(|n| n.name == "heartGemDoor");
-    let gate = gates.next().ok_or(BAD)?;
-    if group.next().is_some()
-        || gates.next().is_some()
-        || [
-            ("id", 22),
-            ("x", 216),
-            ("y", 120),
-            ("width", 64),
-            ("height", 64),
-            ("requires", 15),
-        ]
-        .into_iter()
-        .any(|(key, n)| integer(gate, key) != Some(n))
-    {
-        return Err(BAD.into());
+        return Err(core_b_closed_preview::ERROR.into());
     }
     Ok(())
 }
@@ -846,7 +780,7 @@ fn play_side_preview(
     match options.side_continuation {
         SideContinuation::RidgeBFirst => qualify_ridge_b_west_start(&map, room, [x, y])?,
         SideContinuation::CityBFirst => qualify_city_b_start(&map, room)?,
-        SideContinuation::CoreBFirst => qualify_core_b_opening(&map, room, [x, y])?,
+        SideContinuation::CoreBFirst => qualify_core_b_opening(&bytes, &map, room)?,
         SideContinuation::OldSiteCFirst => old_site_c_preview::qualify(&bytes, &map, room, [x, y])?,
         SideContinuation::TempleBFirstRed => {
             qualify_temple_b_first_red(&bytes, &map, room, [x, y])?
@@ -1432,6 +1366,10 @@ fn play_viewport(
                     }
                     .into());
                 }
+                if options.side_continuation == SideContinuation::CoreBFirst {
+                    next.mount_core_b_closed_preview(map)
+                        .map_err(|e| e.to_string())?;
+                }
                 if reflection_step.is_some_and(|(_, name, _)| next.name != name) {
                     return Err("unsupported Reflection receiving room".into());
                 }
@@ -1868,68 +1806,12 @@ mod side_preview_tests {
     }
 
     #[test]
-    fn core_b_opening_rejects_wrong_authored_door_or_start() {
-        fn stage() -> Map<'static> {
-            fn room(name: &'static str, origin: i32, players: [[i32; 2]; 2]) -> Node<'static> {
-                let mut room = level(name, true);
-                for (key, n) in [("x", origin), ("y", -88), ("width", 320), ("height", 184)] {
-                    if let Some((_, v)) = room.attributes.iter_mut().find(|(k, _)| *k == key) {
-                        *v = Value::Int(n);
-                    } else {
-                        room.attributes.push((key, Value::Int(n)));
-                    }
-                }
-                for (player, [x, y]) in room.children[0].children.iter_mut().zip(players) {
-                    player.attributes = vec![("x", Value::Int(x)), ("y", Value::Int(y))];
-                }
-                room
-            }
-            let source = room("lvl_00", -176, [[8, 152], [312, 144]]);
-            let mut receiver = room("lvl_01", 144, [[8, 144], [312, 144]]);
-            let mut gate = node("heartGemDoor", vec![]);
-            gate.attributes = [
-                ("id", 22),
-                ("x", 216),
-                ("y", 120),
-                ("width", 64),
-                ("height", 64),
-                ("requires", 15),
-            ]
-            .into_iter()
-            .map(|(k, n)| (k, Value::Int(n)))
-            .collect();
-            receiver.children[0].children.push(gate);
-            Map {
-                name: "9H-Core",
-                root: node("root", vec![node("levels", vec![source, receiver])]),
-            }
-        }
-        let good = stage();
-        assert!(qualify_core_b_opening(&good, "lvl_00", [-168, 64]).is_ok());
-        assert!(qualify_core_b_opening(&good, "lvl_00", [136, 56]).is_err());
-        let mut absent = stage();
-        absent.root.children[0].children[1].children[0]
-            .children
-            .pop();
-        assert!(qualify_core_b_opening(&absent, "lvl_00", [-168, 64]).is_err());
-        let mut wrong = stage();
-        wrong.root.children[0].children[1].children[0].children[2].attributes[5].1 = Value::Int(4);
-        assert!(qualify_core_b_opening(&wrong, "lvl_00", [-168, 64]).is_err());
-        let mut duplicate = stage();
-        let other = stage()
-            .root
-            .children
-            .remove(0)
-            .children
-            .remove(1)
-            .children
-            .remove(0)
-            .children
-            .remove(2);
-        duplicate.root.children[0].children[1].children[0]
-            .children
-            .push(other);
-        assert!(qualify_core_b_opening(&duplicate, "lvl_00", [-168, 64]).is_err());
+    fn core_b_opening_rejects_unknown_content_before_play() {
+        let generic = Map {
+            name: "9H-Core",
+            root: node("root", vec![]),
+        };
+        assert!(qualify_core_b_opening(b"wrong map", &generic, "lvl_00").is_err());
     }
 
     fn node<'a>(name: &'a str, children: Vec<Node<'a>>) -> Node<'a> {

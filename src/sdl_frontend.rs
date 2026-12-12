@@ -3144,19 +3144,9 @@ pub fn play(
                     }
                 } else if core_b_first
                     && room.name == "lvl_01"
-                    && room.actor.horizontal.position() >= 344
+                    && !room.core_b_closed_preview_stays_west()
                 {
-                    if room.actor.horizontal.position() >= 356 {
-                        return Err("Core B preview exceeded the supported approach".into());
-                    }
-                    // End before the unmodeled door without inventing collision.
-                    ended = true;
-                    unsafe {
-                        SDL_SetWindowTitle(
-                            window.0.as_ptr(),
-                            c"Strawberry debug | Core B preview endpoint, R to reset".as_ptr(),
-                        )
-                    };
+                    return Err("Core B preview exceeded the closed approach".into());
                 } else if scene.is_some() && room.bridge_rescue_frozen() {
                     unsafe {
                         SDL_SetWindowTitle(
