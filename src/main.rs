@@ -369,6 +369,7 @@ enum SideContinuation {
     RidgeCFirst,
     CityBFirst,
     ResortBFirst,
+    ResortCNorth,
     CoreAFirst,
     CoreAOnwardClosed,
     CoreBFirst,
@@ -386,7 +387,7 @@ impl SideContinuation {
         use strawberry_parity::room_run::SideExit;
         match (self, room, side) {
             (Self::RidgeBFirst, "lvl_a-00", SideExit::Right) => Some("lvl_a-01"),
-            (Self::CityBFirst, "lvl_00", SideExit::Up) => Some("lvl_01"),
+            (Self::CityBFirst | Self::ResortCNorth, "lvl_00", SideExit::Up) => Some("lvl_01"),
             (
                 Self::CoreAFirst | Self::CoreAOnwardClosed | Self::CoreBFirst,
                 "lvl_00",
@@ -540,7 +541,7 @@ fn play_room(
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const SIDE_PREVIEW_USAGE: &str = concat!(
     "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>",
-    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --resort-b-first-crossing (3 B only) | --ridge-b-onward (4 B only) | --ridge-c-first-booster (4 C only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only)]"
+    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --resort-b-first-crossing (3 B only) | --resort-c-north (3 C only) | --ridge-b-onward (4 B only) | --ridge-c-first-booster (4 C only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only)]"
 );
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -649,6 +650,11 @@ fn side_preview_options(
                 options.ordinary_dash = true;
                 options.side_continuation = SideContinuation::ResortBFirst;
             }
+            Some("--resort-c-north") if !options.ordinary_dash && selection.0 == *b"3X-" => {
+                options.ordinary_dash = true;
+                options.follow = true;
+                options.side_continuation = SideContinuation::ResortCNorth;
+            }
             Some("--ridge-b-onward") if !options.ordinary_dash && selection.0 == *b"4H-" => {
                 options.ordinary_dash = true;
                 options.follow = true;
@@ -690,6 +696,9 @@ fn qualify_side_actor_entry(
         }
         SideContinuation::ResortBFirst if (map, room) != ("3H-CelestialResort", "lvl_00") => {
             Err(RESORT_B_FIRST_ERROR.into())
+        }
+        SideContinuation::ResortCNorth if (map, room) != ("3X-CelestialResort", "lvl_00") => {
+            Err(RESORT_C_NORTH_ERROR.into())
         }
         SideContinuation::RidgeBFirst if (map, room) != ("4H-GoldenRidge", "lvl_a-00") => {
             Err("--ridge-b-onward requires the authored Golden Ridge B starting room".into())
@@ -741,6 +750,22 @@ fn qualify_resort_b_first(
         || RoomRun::spawn_at(map, room, 2).is_ok()
     {
         return Err(RESORT_B_FIRST_ERROR.into());
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+const RESORT_C_NORTH_ERROR: &str =
+    "--resort-c-north requires the supported authored Resort C entrance";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn qualify_resort_c_north(bytes: &[u8], spawn: [i32; 2]) -> Result<(), String> {
+    // Compatibility fingerprint, not a cryptographic trust boundary.
+    let key = bytes.iter().fold(0xcbf2_9ce4_8422_2325, |key, b| {
+        (key ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    if (bytes.len(), key) != (20_917, 0x9cf8_3373_59c6_387f) || spawn != [-40, 16] {
+        return Err(RESORT_C_NORTH_ERROR.into());
     }
     Ok(())
 }
@@ -853,6 +878,7 @@ fn play_side_preview(
         SideContinuation::RidgeCFirst => qualify_ridge_c_first(&bytes, [x, y])?,
         SideContinuation::CityBFirst => qualify_city_b_start(&map, room)?,
         SideContinuation::ResortBFirst => qualify_resort_b_first(&bytes, &map, room, [x, y])?,
+        SideContinuation::ResortCNorth => qualify_resort_c_north(&bytes, [x, y])?,
         SideContinuation::CoreBFirst => qualify_core_b_opening(&bytes, &map, room)?,
         SideContinuation::OldSiteCFirst => old_site_c_preview::qualify(&bytes, &map, room, [x, y])?,
         SideContinuation::TempleBFirstRed => {
@@ -1416,6 +1442,11 @@ fn play_viewport(
                         .enable_temple_b_first_red(map)
                         .map_err(|e| e.to_string())?;
                 }
+                if options.side_continuation == SideContinuation::ResortCNorth {
+                    viewport
+                        .mount_resort_c_preview_dust(map)
+                        .map_err(|e| e.to_string())?;
+                }
                 if options.resort_intro.is_some() {
                     viewport
                         .enable_resort_locks(map)
@@ -1519,6 +1550,7 @@ fn play_viewport(
                             "unsupported Core A receiving room"
                         }
                         SideContinuation::CoreBFirst => "unsupported Core B receiving room",
+                        SideContinuation::ResortCNorth => "unsupported Resort C receiving room",
                         SideContinuation::ResortBFirst
                         | SideContinuation::RidgeCFirst
                         | SideContinuation::OldSiteCFirst
@@ -1526,6 +1558,10 @@ fn play_viewport(
                         | SideContinuation::None => unreachable!(),
                     }
                     .into());
+                }
+                if options.side_continuation == SideContinuation::ResortCNorth {
+                    next.mount_resort_c_preview_dust(map)
+                        .map_err(|e| e.to_string())?;
                 }
                 if options.side_continuation == SideContinuation::CoreBFirst {
                     next.mount_core_b_closed_preview(map)
@@ -1965,6 +2001,47 @@ mod side_preview_tests {
         }
         assert!(options("3", "B", &[flag, flag]).is_err());
         assert!(options("3", "B", &[flag, "--follow"]).is_err());
+    }
+
+    #[test]
+    fn resort_c_north_follows_only_the_first_earned_up_exit() {
+        use strawberry_parity::room_run::SideExit;
+        let options = |chapter, side, flags: &[&str]| {
+            let selection = SidePreview::parse(OsStr::new(chapter), OsStr::new(side)).unwrap();
+            side_preview_options(
+                selection,
+                &mut flags.iter().copied().map(std::ffi::OsString::from),
+            )
+        };
+        let flag = "--resort-c-north";
+        let plain = options("3", "C", &[]).unwrap();
+        assert_eq!(plain.side_continuation, SideContinuation::None);
+        assert!(!plain.ordinary_dash && !plain.follow && !plain.campaign);
+        let mode = options("3", "C", &[flag]).unwrap();
+        assert_eq!(mode.side_continuation, SideContinuation::ResortCNorth);
+        assert!(mode.ordinary_dash && mode.follow && !mode.campaign);
+        assert!(mode.resort_intro.is_none());
+        assert!(qualify_side_actor_entry(&mode, "3X-CelestialResort", "lvl_00").is_ok());
+        assert!(qualify_side_actor_entry(&mode, "3H-CelestialResort", "lvl_00").is_err());
+        assert!(qualify_side_actor_entry(&mode, "3X-CelestialResort", "lvl_01").is_err());
+        assert!(qualify_resort_c_north(&[0; 20_917], [-40, 16]).is_err());
+        for selection in [("3", "B"), ("4", "C"), ("2", "C")] {
+            assert!(options(selection.0, selection.1, &[flag]).is_err());
+        }
+        assert!(options("3", "C", &[flag, flag]).is_err());
+        assert!(options("3", "C", &[flag, "--follow"]).is_err());
+        for side in [
+            SideExit::Left,
+            SideExit::Right,
+            SideExit::Up,
+            SideExit::Down,
+        ] {
+            assert_eq!(
+                mode.side_continuation.destination("lvl_00", side),
+                (side == SideExit::Up).then_some("lvl_01"),
+            );
+            assert_eq!(mode.side_continuation.destination("lvl_01", side), None);
+        }
     }
 
     #[test]

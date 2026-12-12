@@ -41,6 +41,8 @@ continues into the first receiving room and up to its closed door.
 The door remains closed; press R to restart the preview.
 Run `play-side-preview <content-dir> 3 B --resort-b-first-crossing` to
 jump and dash across Resort B's first gap. It stays in the opening room.
+Run `play-side-preview <content-dir> 3 C --resort-c-north` to dash past the
+dust and climb into the next room. Press R to return to the start.
 Run `play-side-preview <content-dir> 4 C --ridge-c-first-booster` to
 use Dash and the first green booster in Golden Ridge C's opening room.
 The Ridge preview can play its main and heavy-wind themes and background

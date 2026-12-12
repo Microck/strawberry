@@ -538,6 +538,7 @@ pub struct RoomRun {
     resort_locks: Option<room_lock::RoomLockState>,
     dead_end_down_portals: Vec<SolidRect>,
     dust_spinners: Vec<DustSpinner>,
+    resort_c_preview_dust: bool,
     dust_death: bool,
     temple_crystals: Vec<room_temple_crystal::TempleCrystal>,
     temple_crystal_death: bool,
@@ -1008,6 +1009,7 @@ impl RoomRun {
             resort_locks,
             dead_end_down_portals: Vec::new(),
             dust_spinners: Vec::new(),
+            resort_c_preview_dust: false,
             dust_death: false,
             rooftop_death: false,
             lobby: None,
@@ -1602,6 +1604,77 @@ impl RoomRun {
 
     pub fn spike_respawn_point(&self) -> Option<[i32; 2]> {
         self.spike_checkpoint.as_ref().map(|p| p.spawn)
+    }
+
+    /// Mount the bounded C preview without starting Resort A's story or inventory.
+    pub fn mount_resort_c_preview_dust(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("unsupported Resort C dust preview entry");
+        match self.name.as_str() {
+            "lvl_00" => {
+                if Self::spawn_at(map, &self.name, 0).ok()
+                    != Some([
+                        self.actor.horizontal.position(),
+                        self.actor.vertical.axis.position(),
+                    ])
+                    || self.actor.horizontal_speed != 0.0
+                    || self.actor.vertical.speed != 0.0
+                {
+                    return Err(BAD);
+                }
+            }
+            "lvl_01" if self.up_handoff.is_some() => {}
+            _ => return Err(BAD),
+        }
+        self.load_resort_c_preview_dust(map)
+    }
+
+    fn load_resort_c_preview_dust(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("unsupported Resort C dust preview");
+        if map.name != "3X-CelestialResort"
+            || !matches!(self.name.as_str(), "lvl_00" | "lvl_01")
+            || self.ordinary_dash.is_none()
+            || self.resort_c_preview_dust
+            || self.resort_locks.is_some()
+            || !self.dust_spinners.is_empty()
+        {
+            return Err(BAD);
+        }
+        if self.name == "lvl_00" {
+            let mut north = self.neighbors.iter().filter(|(_, b)| {
+                b.bottom == self.bounds.top
+                    && b.left < self.bounds.right
+                    && self.bounds.left < b.right
+            });
+            let (_, receiver) = north
+                .next()
+                .filter(|(name, _)| name == "lvl_01")
+                .ok_or(BAD)?;
+            let x0 = self
+                .bounds
+                .left
+                .max(receiver.left)
+                .checked_add(4)
+                .ok_or(BAD)?;
+            let x1 = self
+                .bounds
+                .right
+                .min(receiver.right)
+                .checked_sub(4)
+                .ok_or(BAD)?;
+            if north.next().is_some()
+                || !(x0..=x1).any(|x| {
+                    let local = x - self.bounds.left;
+                    !self.collision.terrain.overlaps(local - 4, 0, local + 4, 1)
+                })
+            {
+                return Err(BAD);
+            }
+        }
+        let room = Self::find_room(map, &self.name)?;
+        let dust = DustSpinner::from_room(room, [self.bounds.left, self.bounds.top])?;
+        self.dust_spinners = dust;
+        self.resort_c_preview_dust = true;
+        Ok(())
     }
 
     pub fn enable_resort_locks(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
@@ -2222,6 +2295,20 @@ impl RoomRun {
 
     pub fn resort_dust_centers(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
         self.dust_spinners.iter().map(|spinner| spinner.center)
+    }
+
+    pub fn has_resort_c_preview_dust(&self) -> bool {
+        self.resort_c_preview_dust
+    }
+
+    /// High-contrast debug markers for the opt-in geometry preview.
+    pub fn resort_c_dust_markers(&self) -> impl Iterator<Item = [i64; 4]> + '_ {
+        self.resort_dust_centers()
+            .filter(|_| self.resort_c_preview_dust)
+            .map(|[x, y]| {
+                let (x, y) = (x.round() as i64, y.round() as i64);
+                [x - 6, y - 6, x + 6, y + 6]
+            })
     }
 
     pub fn resort_tendril_markers(&self) -> impl Iterator<Item = ([i64; 4], u8)> + '_ {
@@ -4569,6 +4656,9 @@ impl RoomRun {
                 if self.ordinary_dash.is_some() {
                     fresh.enable_ordinary_dash();
                 }
+                if self.resort_c_preview_dust {
+                    fresh.load_resort_c_preview_dust(map)?;
+                }
                 fresh.timed_side_handoffs = self.timed_side_handoffs;
                 if self.core_a_onward_closed {
                     fresh.bind_core_a_onward_closed(map)?;
@@ -6239,5 +6329,125 @@ mod core_a_onward_tests {
         assert!(receiver
             .collision
             .blocks_standing(CollisionProbe::Horizontal, 37, 64));
+    }
+}
+
+#[cfg(test)]
+mod resort_c_preview_tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    #[test]
+    fn resort_c_dust_mount_keeps_its_room_and_survives_respawn() {
+        let node = |name, attributes, children| Node {
+            name,
+            attributes,
+            children,
+        };
+        let room = |name, y| {
+            node(
+                "level",
+                vec![
+                    ("name", Value::Text(Cow::Borrowed(name))),
+                    ("x", Value::Int(0)),
+                    ("y", Value::Int(y)),
+                    ("width", Value::Byte(80)),
+                    ("height", Value::Byte(80)),
+                ],
+                vec![node(
+                    "entities",
+                    vec![],
+                    vec![
+                        node(
+                            "player",
+                            vec![("x", Value::Byte(20)), ("y", Value::Byte(40))],
+                            vec![],
+                        ),
+                        node(
+                            "spinner",
+                            vec![("x", Value::Byte(20)), ("y", Value::Byte(34))],
+                            vec![],
+                        ),
+                    ],
+                )],
+            )
+        };
+        let mut map = Map {
+            name: "3X-CelestialResort",
+            root: node(
+                "Map",
+                vec![],
+                vec![node(
+                    "levels",
+                    vec![],
+                    vec![room("lvl_00", 0), room("lvl_01", -80)],
+                )],
+            ),
+        };
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(20),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(40), 0.0),
+        };
+        let mut source = RoomRun::load(&map, "lvl_00", actor).unwrap();
+        assert!(source.mount_resort_c_preview_dust(&map).is_err());
+        source.enable_ordinary_dash();
+        map.name = "3H-CelestialResort";
+        assert!(source.mount_resort_c_preview_dust(&map).is_err());
+        map.name = "3X-CelestialResort";
+        source.mount_resort_c_preview_dust(&map).unwrap();
+        assert!(source.mount_resort_c_preview_dust(&map).is_err());
+        assert_eq!(
+            source.resort_dust_centers().collect::<Vec<_>>(),
+            [[20., 34.]]
+        );
+        assert!(source.resort_locks.is_none());
+        assert_eq!(
+            source.resort_c_dust_markers().collect::<Vec<_>>(),
+            [[14, 28, 26, 40]]
+        );
+        source.recovery = Recovery::Absent {
+            ticks: 1,
+            spawn: [20, 40],
+            fell: false,
+        };
+        let (_, phase) = source
+            .step_with_dash_buttons_lifecycle(
+                &map,
+                RoomInput::from_code(b'0').unwrap(),
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(phase, LifecycleEvent::Spawned);
+        assert!(source.resort_c_preview_dust);
+        assert!(source.resort_locks.is_none());
+        assert_eq!(
+            source.resort_dust_centers().collect::<Vec<_>>(),
+            [[20., 34.]]
+        );
+
+        let mut receiver = RoomRun::load(
+            &map,
+            "lvl_01",
+            NormalLocomotion {
+                vertical: NormalVertical::new(PixelAxis::new(-10), 0.0),
+                ..actor
+            },
+        )
+        .unwrap();
+        receiver.enable_ordinary_dash();
+        assert!(receiver.mount_resort_c_preview_dust(&map).is_err());
+        receiver.up_handoff = Some(UpHandoff {
+            target_y: -5,
+            remaining: 40,
+        });
+        receiver.mount_resort_c_preview_dust(&map).unwrap();
+        assert!(receiver.resort_locks.is_none());
+        assert_eq!(
+            receiver.resort_dust_centers().collect::<Vec<_>>(),
+            [[20., -46.]]
+        );
+        assert_eq!(receiver.up_handoff.unwrap().remaining, 40);
     }
 }

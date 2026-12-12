@@ -79,6 +79,18 @@ the far floor only with the Dash input. The no-flag selector remains a
 geometry preview. No later room, save, unlock or original-game match was
 verified.
 
+### Resort C first north handoff
+
+The opt-in `3 C --resort-c-north` preview enables ordinary controls and
+mounted dust in the first two rooms of the checked local map. Debug markers show the
+active dust positions. It follows
+only the first earned upward exit. Local Rust runs crossed the dust
+course, climbed the upper shaft, and landed on the receiving one-way
+platform. Omitting the last Dash or the shaft Grab blocked that route.
+Dust recovery and R restart the relevant room and opening respectively.
+Without the flag, Resort C is unchanged, as is Resort B. No later room, save,
+unlock, side clear or original-game match was verified.
+
 ### Golden Ridge C opening-room booster
 
 The opt-in `4 C --ridge-c-first-booster` preview enables ordinary Dash in
