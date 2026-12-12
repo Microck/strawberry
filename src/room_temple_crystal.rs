@@ -68,6 +68,13 @@ impl TempleCrystal {
                 }
                 Ok(crystals)
             }
+            ("5-MirrorTemple", "lvl_c-01c") => {
+                // The two stationary crystals guard the red booster's east
+                // approach. The higher diagonal flight clears both.
+                let mut crystals = Self::load_stationary(room, [296, 2544])?;
+                crystals.extend(Self::load_stationary(room, [296, 2560])?);
+                Ok(crystals)
+            }
             ("7-Summit", "lvl_a-00") => {
                 // The first verified contact is the second crystal on the
                 // opening ledge. Other Summit crystals stay out of scope.
@@ -264,6 +271,56 @@ mod tests {
         assert!(TempleCrystal::load("synthetic", "lvl_a-08", &room, &[])
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn temple_shaft_crystals_block_level_flight_but_leave_the_high_route_open() {
+        let spinner = |x, y, mounted| Node {
+            name: "spinner",
+            attributes: vec![
+                ("x", Value::Int(x)),
+                ("y", Value::Int(y)),
+                ("attachToSolid", Value::Bool(mounted)),
+            ],
+            children: vec![],
+        };
+        // Synthetic room with a shifted origin and unrelated neighbors.
+        let mut room = Node {
+            name: "level",
+            attributes: vec![("x", Value::Int(264)), ("y", Value::Int(2520))],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: vec![
+                    spinner(32, 40, false),
+                    spinner(32, 24, false),
+                    spinner(32, 8, false),
+                    spinner(48, 24, false),
+                ],
+            }],
+        };
+        let load = |map, name, room: &Node<'_>| TempleCrystal::load(map, name, room, &[]).unwrap();
+        let pair = load("5-MirrorTemple", "lvl_c-01c", &room);
+        let centers = pair.iter().map(|c| c.center(&[])).collect::<Vec<_>>();
+        assert_eq!(centers, [[32, 24], [32, 40]]);
+        let hits = |feet| {
+            let player = SolidRect {
+                left: 28,
+                right: 36,
+                top: feet - 11,
+                bottom: feet - 2,
+            };
+            centers.iter().any(|&center| touches(center, player))
+        };
+        assert!(hits(39));
+        assert!(hits(31));
+        assert!(!hits(16));
+        assert!(load("5H-MirrorTemple", "lvl_c-01c", &room).is_empty());
+        assert!(load("5-MirrorTemple", "lvl_c-01b", &room).is_empty());
+
+        room.children[0].children[0] = spinner(32, 40, true);
+        room.children[0].children.remove(1);
+        assert!(load("5-MirrorTemple", "lvl_c-01c", &room).is_empty());
     }
 
     #[test]
