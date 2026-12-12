@@ -366,6 +366,7 @@ enum SideContinuation {
     #[default]
     None,
     RidgeBFirst,
+    RidgeCFirst,
     CityBFirst,
     ResortBFirst,
     CoreBFirst,
@@ -532,7 +533,7 @@ fn play_room(
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const SIDE_PREVIEW_USAGE: &str = concat!(
     "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>",
-    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --resort-b-first-crossing (3 B only) | --ridge-b-onward (4 B only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only)]"
+    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --resort-b-first-crossing (3 B only) | --ridge-b-onward (4 B only) | --ridge-c-first-booster (4 C only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only)]"
 );
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -646,6 +647,10 @@ fn side_preview_options(
                 options.follow = true;
                 options.side_continuation = SideContinuation::RidgeBFirst;
             }
+            Some("--ridge-c-first-booster") if !options.ordinary_dash && selection.0 == *b"4X-" => {
+                options.ordinary_dash = true;
+                options.side_continuation = SideContinuation::RidgeCFirst;
+            }
             Some("--old-site-c-dream") if !options.ordinary_dash && selection.0 == *b"2X-" => {
                 options.ordinary_dash = true;
                 options.dream_dash = true;
@@ -681,6 +686,9 @@ fn qualify_side_actor_entry(
         }
         SideContinuation::RidgeBFirst if (map, room) != ("4H-GoldenRidge", "lvl_a-00") => {
             Err("--ridge-b-onward requires the authored Golden Ridge B starting room".into())
+        }
+        SideContinuation::RidgeCFirst if (map, room) != ("4X-GoldenRidge", "lvl_00") => {
+            Err(RIDGE_C_FIRST_ERROR.into())
         }
         SideContinuation::OldSiteCFirst if (map, room) != ("2X-OldSite", "lvl_00") => {
             Err(old_site_c_preview::ERROR.into())
@@ -726,6 +734,22 @@ fn qualify_resort_b_first(
         || RoomRun::spawn_at(map, room, 2).is_ok()
     {
         return Err(RESORT_B_FIRST_ERROR.into());
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+const RIDGE_C_FIRST_ERROR: &str =
+    "--ridge-c-first-booster requires the supported authored Golden Ridge C entrance";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn qualify_ridge_c_first(bytes: &[u8], spawn: [i32; 2]) -> Result<(), String> {
+    // Compatibility fingerprint, not a cryptographic trust boundary.
+    let key = bytes.iter().fold(0xcbf2_9ce4_8422_2325, |key, b| {
+        (key ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    if (bytes.len(), key) != (18_778, 0xe993_5cbc_6fb2_f7c0) || spawn != [-400, -16] {
+        return Err(RIDGE_C_FIRST_ERROR.into());
     }
     Ok(())
 }
@@ -819,6 +843,7 @@ fn play_side_preview(
     qualify_side_actor_entry(&options, map.name, room)?;
     match options.side_continuation {
         SideContinuation::RidgeBFirst => qualify_ridge_b_west_start(&map, room, [x, y])?,
+        SideContinuation::RidgeCFirst => qualify_ridge_c_first(&bytes, [x, y])?,
         SideContinuation::CityBFirst => qualify_city_b_start(&map, room)?,
         SideContinuation::ResortBFirst => qualify_resort_b_first(&bytes, &map, room, [x, y])?,
         SideContinuation::CoreBFirst => qualify_core_b_opening(&bytes, &map, room)?,
@@ -1402,6 +1427,7 @@ fn play_viewport(
                         }
                         SideContinuation::CoreBFirst => "unsupported Core B receiving room",
                         SideContinuation::ResortBFirst
+                        | SideContinuation::RidgeCFirst
                         | SideContinuation::OldSiteCFirst
                         | SideContinuation::TempleBFirstRed
                         | SideContinuation::None => unreachable!(),
@@ -1837,6 +1863,42 @@ mod side_preview_tests {
         }
         assert!(options("3", "B", &[flag, flag]).is_err());
         assert!(options("3", "B", &[flag, "--follow"]).is_err());
+    }
+
+    #[test]
+    fn ridge_c_first_booster_is_bounded_and_opt_in() {
+        use strawberry_parity::room_run::SideExit;
+        let options = |chapter, side, flags: &[&str]| {
+            let selection = SidePreview::parse(OsStr::new(chapter), OsStr::new(side)).unwrap();
+            side_preview_options(
+                selection,
+                &mut flags.iter().copied().map(std::ffi::OsString::from),
+            )
+        };
+        let flag = "--ridge-c-first-booster";
+        let plain = options("4", "C", &[]).unwrap();
+        assert_eq!(plain.side_continuation, SideContinuation::None);
+        assert!(!plain.ordinary_dash && !plain.follow && !plain.campaign);
+        let mode = options("4", "C", &[flag]).unwrap();
+        assert_eq!(mode.side_continuation, SideContinuation::RidgeCFirst);
+        assert!(mode.ordinary_dash && !mode.follow && !mode.campaign);
+        assert!(qualify_side_actor_entry(&mode, "4X-GoldenRidge", "lvl_00").is_ok());
+        assert!(qualify_side_actor_entry(&mode, "4X-GoldenRidge", "lvl_01").is_err());
+        assert!(qualify_side_actor_entry(&mode, "4H-GoldenRidge", "lvl_00").is_err());
+        assert!(qualify_ridge_c_first(&[0; 18_778], [-400, -16]).is_err());
+        for side in [
+            SideExit::Right,
+            SideExit::Left,
+            SideExit::Up,
+            SideExit::Down,
+        ] {
+            assert!(mode.side_continuation.destination("lvl_00", side).is_none());
+        }
+        for (chapter, side) in [("4", "B"), ("5", "C"), ("1", "C"), ("9", "B")] {
+            assert!(options(chapter, side, &[flag]).is_err());
+        }
+        assert!(options("4", "C", &[flag, flag]).is_err());
+        assert!(options("4", "C", &[flag, "--follow"]).is_err());
     }
 
     #[test]

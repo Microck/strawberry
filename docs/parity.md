@@ -67,3 +67,12 @@ in the checked first room. Matched local Rust runs reach full support on
 the far floor only with the Dash input. The no-flag selector remains a
 geometry preview. No later room, save, unlock or original-game match was
 verified.
+
+### Golden Ridge C opening-room booster
+
+The opt-in `4 C --ridge-c-first-booster` preview enables ordinary Dash in
+the checked opening room. Local Rust tests exercise the first green
+booster's capture and release, a dash back to the starting shelf, and
+Reset. The no-flag selector remains a geometry preview. This option does
+not follow later rooms, use saves, unlock progress, or establish an
+original-game match.
