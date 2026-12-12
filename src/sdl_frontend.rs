@@ -1548,6 +1548,7 @@ pub(super) struct PreviewExit {
 pub(super) struct PlayConfig<'a> {
     pub(super) campaign: bool,
     pub(super) core_b_first: bool,
+    pub(super) old_site_c_first: bool,
     pub(super) old_site_heart: OldSiteHeartPreview,
     pub(super) grab_mode: GrabMode,
     pub(super) atlas_dir: Option<&'a Path>,
@@ -1568,6 +1569,7 @@ pub fn play(
     let PlayConfig {
         campaign,
         core_b_first,
+        old_site_c_first,
         old_site_heart,
         grab_mode,
         atlas_dir,
@@ -1582,6 +1584,9 @@ pub fn play(
     }
     if core_b_first && (campaign || map.name != "9H-Core") {
         return Err("Core B endpoint requires the standalone B preview".into());
+    }
+    if old_site_c_first && (campaign || map.name != "2X-OldSite") {
+        return Err(super::old_site_c_preview::ERROR.into());
     }
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
@@ -3042,7 +3047,28 @@ pub fn play(
                         unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                     }
                 }
-                if core_b_first && room.name == "lvl_01" && room.actor.horizontal.position() >= 344
+                if old_site_c_first {
+                    if room.name != "lvl_00" || ended || exit.completed {
+                        return Err("Old Site C preview crossed its supported room".into());
+                    }
+                    if phase == LifecycleEvent::Active
+                        && super::old_site_c_preview::endpoint(
+                            room.actor.horizontal.position(),
+                            room.actor.vertical.axis.position(),
+                        )?
+                    {
+                        ended = true;
+                        unsafe {
+                            SDL_SetWindowTitle(
+                                window.0.as_ptr(),
+                                c"Strawberry debug | Old Site C preview boundary, R to reset"
+                                    .as_ptr(),
+                            )
+                        };
+                    }
+                } else if core_b_first
+                    && room.name == "lvl_01"
+                    && room.actor.horizontal.position() >= 344
                 {
                     if room.actor.horizontal.position() >= 356 {
                         return Err("Core B preview exceeded the supported approach".into());

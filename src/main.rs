@@ -358,6 +358,9 @@ impl ReflectionOnwardPath {
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+mod old_site_c_preview;
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SideContinuation {
     #[default]
@@ -365,6 +368,7 @@ enum SideContinuation {
     RidgeBFirst,
     CityBFirst,
     CoreBFirst,
+    OldSiteCFirst,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -526,7 +530,7 @@ fn play_room(
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const SIDE_PREVIEW_USAGE: &str = concat!(
     "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>",
-    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --ridge-b-onward (4 B only) | --core-b-onward (9 B only)]"
+    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --ridge-b-onward (4 B only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only)]"
 );
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -634,6 +638,11 @@ fn side_preview_options(
                 options.follow = true;
                 options.side_continuation = SideContinuation::RidgeBFirst;
             }
+            Some("--old-site-c-dream") if !options.ordinary_dash && selection.0 == *b"2X-" => {
+                options.ordinary_dash = true;
+                options.dream_dash = true;
+                options.side_continuation = SideContinuation::OldSiteCFirst;
+            }
             Some("--core-b-onward") if !options.ordinary_dash && selection.0 == *b"9H-" => {
                 options.ordinary_dash = true;
                 options.follow = true;
@@ -657,6 +666,9 @@ fn qualify_side_actor_entry(
         }
         SideContinuation::RidgeBFirst if (map, room) != ("4H-GoldenRidge", "lvl_a-00") => {
             Err("--ridge-b-onward requires the authored Golden Ridge B starting room".into())
+        }
+        SideContinuation::OldSiteCFirst if (map, room) != ("2X-OldSite", "lvl_00") => {
+            Err(old_site_c_preview::ERROR.into())
         }
         SideContinuation::CoreBFirst if (map, room) != ("9H-Core", "lvl_00") => {
             Err("--core-b-onward requires the authored Core B starting room".into())
@@ -801,6 +813,7 @@ fn play_side_preview(
         SideContinuation::RidgeBFirst => qualify_ridge_b_west_start(&map, room, [x, y])?,
         SideContinuation::CityBFirst => qualify_city_b_start(&map, room)?,
         SideContinuation::CoreBFirst => qualify_core_b_opening(&map, room, [x, y])?,
+        SideContinuation::OldSiteCFirst => old_site_c_preview::qualify(&bytes, &map, room, [x, y])?,
         SideContinuation::None => (),
     }
     let actor = NormalLocomotion {
@@ -1213,6 +1226,7 @@ fn play_viewport(
             atlas_dir: atlas,
             graphics_dir: graphics,
             core_b_first: options.side_continuation == SideContinuation::CoreBFirst,
+            old_site_c_first: options.side_continuation == SideContinuation::OldSiteCFirst,
             summit_checkpoint: options.summit_checkpoint,
             summit_intro: options.summit_intro,
             summit_third_room: options.summit_third_room,
@@ -1369,7 +1383,7 @@ fn play_viewport(
                             "unsupported Forsaken City B receiving room"
                         }
                         SideContinuation::CoreBFirst => "unsupported Core B receiving room",
-                        SideContinuation::None => unreachable!(),
+                        SideContinuation::OldSiteCFirst | SideContinuation::None => unreachable!(),
                     }
                     .into());
                 }

@@ -255,6 +255,15 @@ upward exit to reach the next room and regain ordinary control there.
 The preview does not follow another exit, unlock the side, or change
 campaign progress. The side preview without this flag is unchanged.
 
+## Old Site C first dream block
+
+`play-side-preview <content-dir> 2 C --old-site-c-dream` starts at the
+first authored C-side player and enables ordinary dash, the room's dream
+blocks, and its spikes. This is a bounded first-room preview. At its
+labeled boundary, R returns to the first authored player. It does not
+follow exits, award a collectible or clear, unlock a side, or change
+campaign progress. The side preview without this flag is unchanged.
+
 ## Golden Ridge B opening
 
 `play-side-preview <content-dir> 4 B --ridge-b-onward` starts at the
