@@ -342,6 +342,7 @@ struct PreviewOptions<'a> {
     ordinary_dash: bool,
     reflection_swim: bool,
     campaign: bool,
+    summit_checkpoint: bool,
     summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
     core_closed: bool,
     farewell_intro: Option<&'a Path>,
@@ -447,6 +448,7 @@ fn play_room(
             ordinary_dash,
             reflection_swim,
             campaign: false,
+            summit_checkpoint: false,
             summit_intro: None,
             core_closed: false,
             farewell_intro: None,
@@ -738,6 +740,7 @@ fn play_chapter(
             ordinary_dash: !prologue,
             reflection_swim: false,
             campaign,
+            summit_checkpoint,
             summit_intro,
             core_closed: false,
         },
@@ -848,6 +851,7 @@ fn play_viewport(
             grab_mode: options.grab_mode,
             atlas_dir: atlas,
             graphics_dir: graphics,
+            summit_checkpoint: options.summit_checkpoint,
             summit_intro: options.summit_intro,
             story_content: options
                 .story
