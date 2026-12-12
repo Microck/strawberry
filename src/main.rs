@@ -369,6 +369,7 @@ enum SideContinuation {
     CityBFirst,
     CoreBFirst,
     OldSiteCFirst,
+    TempleBFirstRed,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -530,7 +531,7 @@ fn play_room(
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const SIDE_PREVIEW_USAGE: &str = concat!(
     "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>",
-    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --ridge-b-onward (4 B only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only)]"
+    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --ridge-b-onward (4 B only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only)]"
 );
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -643,6 +644,10 @@ fn side_preview_options(
                 options.dream_dash = true;
                 options.side_continuation = SideContinuation::OldSiteCFirst;
             }
+            Some("--temple-b-first-red") if !options.ordinary_dash && selection.0 == *b"5H-" => {
+                options.ordinary_dash = true;
+                options.side_continuation = SideContinuation::TempleBFirstRed;
+            }
             Some("--core-b-onward") if !options.ordinary_dash && selection.0 == *b"9H-" => {
                 options.ordinary_dash = true;
                 options.follow = true;
@@ -669,6 +674,9 @@ fn qualify_side_actor_entry(
         }
         SideContinuation::OldSiteCFirst if (map, room) != ("2X-OldSite", "lvl_00") => {
             Err(old_site_c_preview::ERROR.into())
+        }
+        SideContinuation::TempleBFirstRed if (map, room) != ("5H-MirrorTemple", "lvl_a-00") => {
+            Err("--temple-b-first-red requires the authored Mirror Temple B entrance".into())
         }
         SideContinuation::CoreBFirst if (map, room) != ("9H-Core", "lvl_00") => {
             Err("--core-b-onward requires the authored Core B starting room".into())
@@ -789,6 +797,32 @@ fn qualify_core_b_opening(
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn qualify_temple_b_first_red(
+    bytes: &[u8],
+    map: &strawberry_parity::map::Map<'_>,
+    room: &str,
+    spawn: [i32; 2],
+) -> Result<(), String> {
+    use strawberry_parity::room_run::RoomRun;
+    // Compatibility fingerprint, not a cryptographic trust boundary.
+    // The local actor's type and room inventory are verified independently.
+    let key = bytes.iter().fold(0xcbf2_9ce4_8422_2325, |key, b| {
+        (key ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    let recovery = RoomRun::spawn_at(map, room, 1).map_err(|e| e.to_string())?;
+    if (bytes.len(), key) != (120_928, 0xc3c2_0dce_7f14_9df0)
+        || (map.name, room) != ("5H-MirrorTemple", "lvl_a-00")
+        || RoomRun::spawn_at(map, room, 0).ok() != Some(spawn)
+        || recovery[0] <= spawn[0]
+        || recovery[1] >= spawn[1]
+        || RoomRun::spawn_at(map, room, 2).is_ok()
+    {
+        return Err("--temple-b-first-red requires the supported local Mirror Temple B map".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn play_side_preview(
     mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<ExitCode, String> {
@@ -814,6 +848,9 @@ fn play_side_preview(
         SideContinuation::CityBFirst => qualify_city_b_start(&map, room)?,
         SideContinuation::CoreBFirst => qualify_core_b_opening(&map, room, [x, y])?,
         SideContinuation::OldSiteCFirst => old_site_c_preview::qualify(&bytes, &map, room, [x, y])?,
+        SideContinuation::TempleBFirstRed => {
+            qualify_temple_b_first_red(&bytes, &map, room, [x, y])?
+        }
         SideContinuation::None => (),
     }
     let actor = NormalLocomotion {
@@ -1226,6 +1263,7 @@ fn play_viewport(
             atlas_dir: atlas,
             graphics_dir: graphics,
             core_b_first: options.side_continuation == SideContinuation::CoreBFirst,
+            temple_b_first_red: options.side_continuation == SideContinuation::TempleBFirstRed,
             old_site_c_first: options.side_continuation == SideContinuation::OldSiteCFirst,
             summit_checkpoint: options.summit_checkpoint,
             summit_intro: options.summit_intro,
@@ -1283,6 +1321,11 @@ fn play_viewport(
             if options.ordinary_dash {
                 viewport.enable_ordinary_dash();
                 viewport.enable_timed_side_handoffs();
+                if options.side_continuation == SideContinuation::TempleBFirstRed {
+                    viewport
+                        .enable_temple_b_first_red(map)
+                        .map_err(|e| e.to_string())?;
+                }
                 if options.resort_intro.is_some() {
                     viewport
                         .enable_resort_locks(map)
@@ -1383,7 +1426,9 @@ fn play_viewport(
                             "unsupported Forsaken City B receiving room"
                         }
                         SideContinuation::CoreBFirst => "unsupported Core B receiving room",
-                        SideContinuation::OldSiteCFirst | SideContinuation::None => unreachable!(),
+                        SideContinuation::OldSiteCFirst
+                        | SideContinuation::TempleBFirstRed
+                        | SideContinuation::None => unreachable!(),
                     }
                     .into());
                 }
