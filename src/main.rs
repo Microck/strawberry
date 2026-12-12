@@ -325,6 +325,13 @@ fn read_grab_mode(
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReflectionPreview {
+    OpeningRoom,
+    Onward,
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 #[derive(Default)]
 struct PreviewOptions<'a> {
     grab_mode: sdl_frontend::GrabMode,
@@ -340,7 +347,7 @@ struct PreviewOptions<'a> {
     dream_dash: bool,
     follow: bool,
     ordinary_dash: bool,
-    reflection_swim: bool,
+    reflection: Option<ReflectionPreview>,
     campaign: bool,
     summit_checkpoint: bool,
     summit_third_room: bool,
@@ -448,7 +455,7 @@ fn play_room(
             dream_dash,
             follow,
             ordinary_dash,
-            reflection_swim,
+            reflection: reflection_swim.then_some(ReflectionPreview::OpeningRoom),
             campaign: false,
             summit_checkpoint: false,
             summit_third_room: false,
@@ -772,7 +779,7 @@ fn play_chapter(
             farewell_intro: matches!(chapter, PreviewChapter::Farewell).then_some(content),
             follow: !summit_geometry && !matches!(chapter, PreviewChapter::Farewell),
             ordinary_dash: !prologue,
-            reflection_swim: false,
+            reflection: None,
             campaign,
             summit_checkpoint,
             summit_intro,
@@ -826,6 +833,54 @@ fn play_old_site_heart_preview(
             follow: true,
             ordinary_dash: true,
             old_site_heart: sdl_frontend::OldSiteHeartPreview::Standalone,
+            ..PreviewOptions::default()
+        },
+    )
+    .map(|_| ExitCode::SUCCESS)
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+const REFLECTION_ONWARD_USAGE: &str = "play-reflection-onward-preview <content-dir>";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_reflection_onward_preview(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<ExitCode, String> {
+    use strawberry_parity::{
+        locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
+        vertical::NormalVertical,
+    };
+    let usage = || format!("usage: strawberry-parity {REFLECTION_ONWARD_USAGE}");
+    let content = args.next().ok_or_else(usage)?;
+    if args.next().is_some() {
+        return Err(usage());
+    }
+    let bytes = read_limit(
+        &Path::new(&content).join("Maps/6-Reflection.bin"),
+        strawberry_parity::map::MAX_MAP_BYTES,
+        "Reflection A map",
+    )?;
+    let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
+    if map.name != "6-Reflection" {
+        return Err("expected the Reflection A-side map".into());
+    }
+    const ROOM: &str = "lvl_00";
+    let [x, y] = RoomRun::spawn_at(&map, ROOM, 0).map_err(|e| e.to_string())?;
+    let actor = NormalLocomotion {
+        horizontal: PixelAxis::new(x),
+        horizontal_speed: 0.0,
+        vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+    };
+    play_viewport(
+        &map,
+        ROOM,
+        actor,
+        None,
+        None,
+        PreviewOptions {
+            follow: true,
+            ordinary_dash: true,
+            reflection: Some(ReflectionPreview::Onward),
             ..PreviewOptions::default()
         },
     )
@@ -1035,10 +1090,14 @@ fn play_viewport(
                 viewport
                     .enable_dash_blocks(map)
                     .map_err(|e| e.to_string())?;
-                if options.reflection_swim {
-                    viewport
+                match options.reflection {
+                    Some(ReflectionPreview::OpeningRoom) => viewport
                         .enable_reflection_swim(map)
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| e.to_string())?,
+                    Some(ReflectionPreview::Onward) => viewport
+                        .enable_reflection_onward_preview(map)
+                        .map_err(|e| e.to_string())?,
+                    None => {}
                 }
                 viewport
                     .enable_dash_refills(map)
@@ -1060,7 +1119,16 @@ fn play_viewport(
         },
         |room, side| {
             if options.follow {
+                let reflection_onward = options.reflection == Some(ReflectionPreview::Onward);
+                if reflection_onward
+                    && (room.name != "lvl_00" || side != strawberry_parity::room_run::SideExit::Up)
+                {
+                    return Ok(None);
+                }
                 let mut next = room.enter_side_room(map, side).map_err(|e| e.to_string())?;
+                if reflection_onward && next.name != "lvl_01" {
+                    return Err("unsupported Reflection receiving room".into());
+                }
                 if options.ordinary_dash {
                     next.enable_city_ending(map).map_err(|e| e.to_string())?;
                     next.enable_spike_respawn(map).map_err(|e| e.to_string())?;
@@ -1102,6 +1170,7 @@ fn run() -> Result<ExitCode, String> {
             {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-room <map.bin> lvl_00 spawn 0 --ordinary-dash --reflection-swim");
+                println!("usage: strawberry-parity {REFLECTION_ONWARD_USAGE}");
                 println!("usage: strawberry-parity play-core-closed-preview <content-dir>");
                 println!("usage: strawberry-parity play-old-site-heart-preview <content-dir> {GRAB_MODE_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
@@ -1145,6 +1214,8 @@ fn run() -> Result<ExitCode, String> {
         }
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-campaign-preview") => return play_campaign(args),
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-reflection-onward-preview") => return play_reflection_onward_preview(args),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-core-closed-preview") => return play_core_closed_preview(args),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]

@@ -425,6 +425,24 @@ progress, or write a save. The moving-block ride was checked in the Rust
 SDL preview, not against the original game. Maps and other game assets
 are not included.
 
+### Reflection onward preview
+
+Use a separate command to start at the same authored spawn and follow the
+first earned upper exit:
+
+```sh
+target/debug/strawberry-parity play-reflection-onward-preview "$CELESTE_CONTENT"
+```
+
+After the second swim exit, wait for the crush block to return before
+taking the dry western climb. Use the ordinary Jump, Dash and Grab
+controls. The qualified upper exit uses the normal timed handoff into
+`lvl_01`, where you can land and move on the receiving one-way platform.
+This preview does not follow another exit, enable flight, change the
+opening-room command, or change campaign progress or saves. The route
+and receiving movement were checked in Rust SDL, not against the
+original game.
+
 ## Summit opening preview
 
 Both Summit entrances play through the first two opening rooms by
