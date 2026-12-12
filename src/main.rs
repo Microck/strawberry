@@ -332,6 +332,32 @@ enum ReflectionPreview {
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+#[derive(Clone, Copy)]
+enum ReflectionOnwardPath {
+    Opening,
+    FirstArrival,
+    SecondArrival,
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+impl ReflectionOnwardPath {
+    fn next(
+        self,
+        room: &strawberry_parity::room_run::RoomRun,
+        side: strawberry_parity::room_run::SideExit,
+    ) -> Option<(&'static str, Self)> {
+        use strawberry_parity::room_run::SideExit;
+        match (self, room.name.as_str(), side) {
+            (Self::Opening, "lvl_00", SideExit::Up) => Some(("lvl_01", Self::FirstArrival)),
+            // The ordinary follower validates the genuine pending Up row,
+            // unique named neighbor, vertical gap and both swept hulls.
+            (Self::FirstArrival, "lvl_01", SideExit::Up) => Some(("lvl_02", Self::SecondArrival)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 #[derive(Default)]
 struct PreviewOptions<'a> {
     grab_mode: sdl_frontend::GrabMode,
@@ -983,7 +1009,10 @@ fn play_viewport(
     graphics: Option<&Path>,
     options: PreviewOptions<'_>,
 ) -> Result<sdl_frontend::PreviewExit, String> {
+    use std::cell::Cell;
     use strawberry_parity::room_run::RoomRun;
+    let reflection_path = (options.reflection == Some(ReflectionPreview::Onward))
+        .then(|| Cell::new(ReflectionOnwardPath::Opening));
     sdl_frontend::play(
         map,
         sdl_frontend::PlayConfig {
@@ -1115,18 +1144,23 @@ fn play_viewport(
                     .enable_bridge_collapse()
                     .map_err(|e| e.to_string())?;
             }
+            if let Some(path) = &reflection_path {
+                path.set(ReflectionOnwardPath::Opening);
+            }
             Ok(viewport)
         },
         |room, side| {
             if options.follow {
-                let reflection_onward = options.reflection == Some(ReflectionPreview::Onward);
-                if reflection_onward
-                    && (room.name != "lvl_00" || side != strawberry_parity::room_run::SideExit::Up)
-                {
-                    return Ok(None);
-                }
+                let reflection_step = if let Some(path) = &reflection_path {
+                    match path.get().next(room, side) {
+                        Some((name, state)) => Some((path, name, state)),
+                        None => return Ok(None),
+                    }
+                } else {
+                    None
+                };
                 let mut next = room.enter_side_room(map, side).map_err(|e| e.to_string())?;
-                if reflection_onward && next.name != "lvl_01" {
+                if reflection_step.is_some_and(|(_, name, _)| next.name != name) {
                     return Err("unsupported Reflection receiving room".into());
                 }
                 if options.ordinary_dash {
@@ -1138,6 +1172,9 @@ fn play_viewport(
                 }
                 if next.has_fall_lifecycle() {
                     next.enable_bridge_collapse().map_err(|e| e.to_string())?;
+                }
+                if let Some((path, _, state)) = reflection_step {
+                    path.set(state);
                 }
                 Ok(Some(next))
             } else {
