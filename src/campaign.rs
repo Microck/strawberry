@@ -244,7 +244,9 @@ impl CampaignProgress {
         // Keep a valid checkpoint intact when the merge adds nothing. An
         // absent file is still created, even for default progress.
         if existing == Some(merged) {
-            return Ok(());
+            // An earlier attempt may have renamed successfully but failed
+            // to sync the directory. A retry must still make it durable.
+            return locked_dir.sync_all();
         }
         let dest = path.file_name().ok_or_else(|| {
             io::Error::new(
