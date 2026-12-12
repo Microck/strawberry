@@ -370,6 +370,7 @@ enum SideContinuation {
     CityBFirst,
     ResortBFirst,
     CoreAFirst,
+    CoreAOnwardClosed,
     CoreBFirst,
     OldSiteCFirst,
     TempleBFirstRed,
@@ -386,7 +387,12 @@ impl SideContinuation {
         match (self, room, side) {
             (Self::RidgeBFirst, "lvl_a-00", SideExit::Right) => Some("lvl_a-01"),
             (Self::CityBFirst, "lvl_00", SideExit::Up) => Some("lvl_01"),
-            (Self::CoreAFirst | Self::CoreBFirst, "lvl_00", SideExit::Right) => Some("lvl_01"),
+            (
+                Self::CoreAFirst | Self::CoreAOnwardClosed | Self::CoreBFirst,
+                "lvl_00",
+                SideExit::Right,
+            ) => Some("lvl_01"),
+            (Self::CoreAOnwardClosed, "lvl_01", SideExit::Right) => Some("lvl_02"),
             _ => None,
         }
     }
@@ -852,7 +858,7 @@ fn play_side_preview(
         SideContinuation::TempleBFirstRed => {
             qualify_temple_b_first_red(&bytes, &map, room, [x, y])?
         }
-        SideContinuation::CoreAFirst => unreachable!(),
+        SideContinuation::CoreAFirst | SideContinuation::CoreAOnwardClosed => unreachable!(),
         SideContinuation::None => (),
     }
     let actor = NormalLocomotion {
@@ -1160,6 +1166,10 @@ fn play_reflection_onward_preview(
 const CORE_A_APPROACH_ROOM: &str = "lvl_00";
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+const CORE_A_APPROACH_USAGE: &str =
+    "usage: strawberry-parity play-core-approach-preview <content-dir> [--onward-closed]";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 const CORE_A_APPROACH_ERROR: &str =
     "play-core-approach-preview requires the supported local Core A map and authored entrance";
 
@@ -1193,11 +1203,15 @@ fn play_core_approach_preview(
         locomotion::NormalLocomotion, map, movement::PixelAxis, vertical::NormalVertical,
     };
 
-    let usage = || "usage: strawberry-parity play-core-approach-preview <content-dir>".to_owned();
+    let usage = || CORE_A_APPROACH_USAGE.to_owned();
     let content = args.next().ok_or_else(usage)?;
-    if args.next().is_some() {
-        return Err(usage());
-    }
+    let continuation = match args.next() {
+        None => SideContinuation::CoreAFirst,
+        Some(flag) if flag == "--onward-closed" && args.next().is_none() => {
+            SideContinuation::CoreAOnwardClosed
+        }
+        _ => return Err(usage()),
+    };
     let bytes = read_limit(
         &Path::new(&content).join("Maps/9-Core.bin"),
         map::MAX_MAP_BYTES,
@@ -1205,6 +1219,10 @@ fn play_core_approach_preview(
     )?;
     let map = map::decode(&bytes).map_err(|e| e.to_string())?;
     let [x, y] = core_a_approach_start(&bytes, &map)?;
+    if continuation == SideContinuation::CoreAOnwardClosed {
+        strawberry_parity::core_heart_gate::CoreGateRoom::from_map(&map, "lvl_02", None)
+            .ok_or("unsupported closed Core A receiving gate")?;
+    }
     let actor = NormalLocomotion {
         horizontal: PixelAxis::new(x),
         horizontal_speed: 0.0,
@@ -1219,7 +1237,7 @@ fn play_core_approach_preview(
         PreviewOptions {
             ordinary_dash: true,
             follow: true,
-            side_continuation: SideContinuation::CoreAFirst,
+            side_continuation: continuation,
             ..PreviewOptions::default()
         },
     )
@@ -1497,7 +1515,9 @@ fn play_viewport(
                         SideContinuation::CityBFirst => {
                             "unsupported Forsaken City B receiving room"
                         }
-                        SideContinuation::CoreAFirst => "unsupported Core A receiving room",
+                        SideContinuation::CoreAFirst | SideContinuation::CoreAOnwardClosed => {
+                            "unsupported Core A receiving room"
+                        }
                         SideContinuation::CoreBFirst => "unsupported Core B receiving room",
                         SideContinuation::ResortBFirst
                         | SideContinuation::RidgeCFirst
@@ -1509,6 +1529,12 @@ fn play_viewport(
                 }
                 if options.side_continuation == SideContinuation::CoreBFirst {
                     next.mount_core_b_closed_preview(map)
+                        .map_err(|e| e.to_string())?;
+                }
+                if options.side_continuation == SideContinuation::CoreAOnwardClosed
+                    && side_destination == Some("lvl_02")
+                {
+                    next.mount_core_a_onward_closed_preview(map)
                         .map_err(|e| e.to_string())?;
                 }
                 if reflection_step.is_some_and(|(_, name, _)| next.name != name) {
@@ -1559,7 +1585,7 @@ fn run() -> Result<ExitCode, String> {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-room <map.bin> lvl_00 spawn 0 --ordinary-dash --reflection-swim");
                 println!("usage: strawberry-parity {REFLECTION_ONWARD_USAGE}");
-                println!("usage: strawberry-parity play-core-approach-preview <content-dir>");
+                println!("{CORE_A_APPROACH_USAGE}");
                 println!("usage: strawberry-parity play-core-closed-preview <content-dir>");
                 println!("usage: strawberry-parity play-old-site-heart-preview <content-dir> {GRAB_MODE_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
@@ -1981,6 +2007,7 @@ mod side_preview_tests {
     fn core_a_approach_allows_only_the_first_right_handoff() {
         use strawberry_parity::room_run::SideExit;
         let mode = SideContinuation::CoreAFirst;
+        let onward = SideContinuation::CoreAOnwardClosed;
         for side in [
             SideExit::Right,
             SideExit::Left,
@@ -1993,11 +2020,20 @@ mod side_preview_tests {
             );
             assert_eq!(mode.destination("lvl_01", side), None);
             assert_eq!(mode.destination("lvl_02", side), None);
+            assert_eq!(
+                onward.destination("lvl_00", side),
+                mode.destination("lvl_00", side)
+            );
+            assert_eq!(
+                onward.destination("lvl_01", side),
+                (side == SideExit::Right).then_some("lvl_02")
+            );
+            assert_eq!(onward.destination("lvl_02", side), None);
         }
     }
 
     #[test]
-    fn core_a_approach_requires_the_local_map_and_no_extra_arguments() {
+    fn core_a_approach_requires_the_local_map_and_qualified_arguments() {
         let map = Map {
             name: "9-Core",
             root: node("root", vec![]),
@@ -2006,15 +2042,16 @@ mod side_preview_tests {
             core_a_approach_start(b"wrong map", &map),
             Err(CORE_A_APPROACH_ERROR.into())
         );
-        let usage = "usage: strawberry-parity play-core-approach-preview <content-dir>";
         for args in [
             &[][..],
             &["/unused", "--follow"],
             &["/unused", "--core-b-onward"],
+            &["/unused", "--onward-closed", "--follow"],
+            &["/unused", "--onward-closed", "--onward-closed"],
         ] {
             assert_eq!(
                 play_core_approach_preview(args.iter().map(std::ffi::OsString::from)),
-                Err(usage.into())
+                Err(CORE_A_APPROACH_USAGE.into())
             );
         }
     }
