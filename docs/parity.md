@@ -49,3 +49,13 @@ every known mismatch. See [contributor coordination](../CONTRIBUTING.md) for
 parallel work on independent scopes. Do not bring Releste source into the repository unless
 its license for the exact revision and any provenance concerns are resolved;
 design and published behavior can be assessed separately.
+
+
+### Core B closed-door preview
+
+The opt-in `9 B --core-b-onward` preview follows the ordinary first right
+handoff and mounts two joined stationary collision bodies. The supported
+authored map is validated before play. The actor stays on the closed side;
+the preview does not interpret heart count, Session flags or saves. The
+generic follower and the no-flag B selector do not opt in. Original collision
+timing remains unverified.

@@ -283,6 +283,7 @@ mod booster;
 pub mod bridge;
 pub mod climb;
 mod cloud;
+pub mod core_b_closed_preview;
 pub mod core_heart_gate;
 pub mod dialogue;
 pub mod font;

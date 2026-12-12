@@ -750,6 +750,27 @@ impl RoomRun {
         Ok(run)
     }
 
+    /// Mount qualified joined slabs only in the explicit receiving preview.
+    /// No inventory, session state, reset side effect or ordinary route capability.
+    pub fn mount_core_b_closed_preview(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        let bad = TerrainError(crate::core_b_closed_preview::ERROR);
+        if self.name != "lvl_01" || self.core_closed_gate_rectangles().next().is_some() {
+            return Err(bad);
+        }
+        let slabs = crate::core_b_closed_preview::geometry(map).ok_or(bad)?;
+        self.collision
+            .bind_core_closed_slabs(slabs, [self.bounds.left, self.bounds.top])
+    }
+
+    /// The closed preview must never progress east of the attached west face.
+    pub fn core_b_closed_preview_stays_west(&self) -> bool {
+        let mut slabs = self.core_closed_gate_rectangles();
+        let bound = i64::from(self.actor.horizontal.position()) + 4;
+        matches!( (slabs.next(),slabs.next(),slabs.next()),
+            (Some(up),Some(down),None)
+            if up[0] == down[0] && up[3] == down[1] && bound <= up[0])
+    }
+
     pub fn load(map: &Map<'_>, name: &str, actor: NormalLocomotion) -> Result<Self, TerrainError> {
         let levels = map
             .root
