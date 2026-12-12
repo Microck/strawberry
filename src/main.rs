@@ -342,6 +342,7 @@ struct PreviewOptions<'a> {
     ordinary_dash: bool,
     campaign: bool,
     summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
+    core_closed: bool,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -434,6 +435,7 @@ fn play_room(
             ordinary_dash,
             campaign: false,
             summit_intro: None,
+            core_closed: false,
         },
     )
     .map(|_| ExitCode::SUCCESS)
@@ -717,8 +719,52 @@ fn play_chapter(
             ordinary_dash: !prologue,
             campaign,
             summit_intro,
+            core_closed: false,
         },
     )
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_core_closed_preview(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<ExitCode, String> {
+    use strawberry_parity::{
+        locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
+        vertical::NormalVertical,
+    };
+    let usage = || "usage: strawberry-parity play-core-closed-preview <content-dir>".to_owned();
+    let content = args.next().ok_or_else(usage)?;
+    if args.next().is_some() {
+        return Err(usage());
+    }
+    let bytes = read_limit(
+        &Path::new(&content).join("Maps/9-Core.bin"),
+        strawberry_parity::map::MAX_MAP_BYTES,
+        "Core A map",
+    )?;
+    let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
+    const ROOM: &str = "lvl_02";
+    if map.name != "9-Core" {
+        return Err("expected the Core A-side map".into());
+    }
+    let [x, y] = RoomRun::spawn_at(&map, ROOM, 0).map_err(|e| e.to_string())?;
+    let actor = NormalLocomotion {
+        horizontal: PixelAxis::new(x),
+        horizontal_speed: 0.0,
+        vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+    };
+    play_viewport(
+        &map,
+        ROOM,
+        actor,
+        None,
+        None,
+        PreviewOptions {
+            core_closed: true,
+            ..PreviewOptions::default()
+        },
+    )
+    .map(|_| ExitCode::SUCCESS)
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -818,7 +864,12 @@ fn play_viewport(
             strawberry_parity::terrain::RoomTiles::background(level).map_err(|e| e.to_string())
         },
         || {
-            let mut viewport = RoomRun::load(map, room, actor).map_err(|e| e.to_string())?;
+            let mut viewport = if options.core_closed {
+                RoomRun::load_core_closed_unknown(map, room, actor)
+            } else {
+                RoomRun::load(map, room, actor)
+            }
+            .map_err(|e| e.to_string())?;
             viewport.enable_buffered_jump();
             if options.epilogue_intro.is_some() {
                 viewport
@@ -926,6 +977,7 @@ fn run() -> Result<ExitCode, String> {
             #[cfg(all(feature = "sdl2", target_os = "linux"))]
             {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
+                println!("usage: strawberry-parity play-core-closed-preview <content-dir>");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
                 println!("usage: strawberry-parity {SIDE_PREVIEW_USAGE} {GRAB_MODE_USAGE}");
                 println!("usage: strawberry-parity {CAMPAIGN_USAGE} {GRAB_MODE_USAGE}");
@@ -965,6 +1017,8 @@ fn run() -> Result<ExitCode, String> {
         }
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-campaign-preview") => return play_campaign(args),
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-core-closed-preview") => return play_core_closed_preview(args),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-old-site-preview") => {
             return play_chapter_preview(args, PreviewChapter::OldSite)

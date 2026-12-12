@@ -1073,6 +1073,20 @@ impl Renderer {
             }))
             .chain(room.spring_rectangles().map(|r| (r, (90, 225, 133))))
             .chain(room.ridge_gate_rectangles().map(|r| (r, (138, 150, 182))))
+            .chain(
+                room.core_closed_gate_rectangles()
+                    .enumerate()
+                    .map(|(i, r)| {
+                        (
+                            r,
+                            if i == 0 {
+                                (138, 119, 158)
+                            } else {
+                                (113, 95, 137)
+                            },
+                        )
+                    }),
+            )
             .chain(room.gondola_floor_marker().map(|r| (r, (138, 150, 182))))
             .chain(room.ridge_mover_rectangles().map(|r| (r, (93, 186, 132))))
             .chain(room.swap_block_rectangles().map(|(r, moving)| {
