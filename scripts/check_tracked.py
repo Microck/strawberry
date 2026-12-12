@@ -21,6 +21,7 @@ ALLOWED = {
     "src/room_strawberry.rs", "src/room_water.rs",
     "src/room_swap.rs", "src/swap_block.rs",
     "src/room_ordinary_dash.rs", "src/room_epilogue_intro.rs",
+    "src/room_farewell_intro.rs", "docs/farewell-preview.md",
     "src/core_heart_gate.rs",
     "src/room_temple_theo.rs",
     "src/room_summit_intro.rs",

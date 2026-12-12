@@ -54,6 +54,8 @@ pub use crate::{
 mod room_booster;
 #[path = "room_epilogue_intro.rs"]
 mod room_epilogue_intro;
+#[path = "room_farewell_intro.rs"]
+mod room_farewell_intro;
 #[path = "room_ordinary_dash.rs"]
 mod room_ordinary_dash;
 #[path = "room_swap.rs"]
@@ -507,6 +509,7 @@ pub struct RoomRun {
     bridge_simulation: Option<BridgeSimulation>,
     lifecycle_enabled: bool,
     fall_checkpoint: Option<FallCheckpoint>,
+    farewell_intro: Option<room_farewell_intro::Opening>,
     farewell_inlet_pit: bool,
     spike_checkpoint: Option<SpikeCheckpoint>,
     recovery: Recovery,
@@ -916,6 +919,7 @@ impl RoomRun {
             bridge_simulation: None,
             lifecycle_enabled: false,
             fall_checkpoint: None,
+            farewell_intro: None,
             farewell_inlet_pit: map.name == "LostLevels" && name == "lvl_intro-02-launch",
             spike_checkpoint: None,
             recovery: Recovery::Active,
@@ -4016,6 +4020,9 @@ impl RoomRun {
                         .ok_or(TerrainError("invalid Theo mirror motion"))?;
                     return Ok((row, LifecycleEvent::Active));
                 }
+                if self.farewell_intro.is_some() && self.farewell_scripted() {
+                    return Ok((self.step_farewell_visit(input)?, LifecycleEvent::Active));
+                }
                 if self.mirror_phone_facing().is_some() {
                     let row = self
                         .step_mirror_phone(input)
@@ -4408,6 +4415,9 @@ impl RoomRun {
                     }
                     self.sample_city_ending();
                     self.observe_mirror_theo();
+                    if self.farewell_intro.is_some() && !ordinary_dash_pressed {
+                        self.observe_farewell_crossing(before_clouds, input, grip, row);
+                    }
                     // The cue samples the preceding pose. This ordinary update
                     // still finishes before the queued scene takes control.
                     self.observe_temple_badeline_intro(before_clouds);
@@ -4486,6 +4496,7 @@ impl RoomRun {
                 }
                 fresh.restore_dash_blocks_from(self, map)?;
                 fresh.inherit_temple_gate(self);
+                fresh.inherit_farewell_intro(self);
                 if self.dash_refills.is_some() {
                     fresh.enable_dash_refills(map)?;
                 }

@@ -236,6 +236,7 @@ pub(super) enum DialogueKind {
     TempleBadelineThird,
     TempleBadelineFourth,
     EpilogueCabin,
+    Gravestone,
 }
 
 fn cabin_local_key(binding: &[u8]) -> Option<&str> {
@@ -404,6 +405,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::TempleBadelineThird => "CH5_SHADOW_MADDY_2",
             DialogueKind::TempleBadelineFourth => "CH5_SHADOW_MADDY_3",
             DialogueKind::EpilogueCabin => "EP_CABIN",
+            DialogueKind::Gravestone => "CH9_GRAVESTONE",
         };
         let plan = if kind == DialogueKind::ResortSuite {
             plan_portrait_dialogue_with_silent_cues(&text, key)
@@ -561,6 +563,14 @@ impl<'a> DialogueAssets<'a> {
                         | DialogueKind::EpilogueCabin => {
                             return Err("unexpected dialogue cue".into())
                         }
+                        DialogueKind::Gravestone => {
+                            if [(4, 0, true), (7, 1, false), (11, 2, false)].get(usize::from(moves))
+                                != Some(&(steps.len(), id, silent))
+                            {
+                                return Err("unsupported Farewell gravestone cue".into());
+                            }
+                            moves += 1;
+                        }
                         DialogueKind::ResortSuite => {
                             if [
                                 (3, false),
@@ -629,6 +639,7 @@ impl<'a> DialogueAssets<'a> {
             DialogueKind::EpilogueCabin => (CABIN_MARKERS.len() as u16, None),
             DialogueKind::HugeMess(0) => (3, None),
             DialogueKind::ResortSuite => (7, None),
+            DialogueKind::Gravestone => (3, None),
             DialogueKind::TempleBadelineFourth => (1, None),
             DialogueKind::HugeMess(_) => (0, None),
         };
@@ -662,6 +673,9 @@ impl<'a> DialogueAssets<'a> {
         }
         if kind == DialogueKind::EpilogueCabin && steps.len() != CABIN_LAST_PAGE + 1 {
             return Err("unsupported Epilogue cabin preview length".into());
+        }
+        if kind == DialogueKind::Gravestone && steps.len() != 18 {
+            return Err("unsupported Farewell gravestone page count".into());
         }
         if moves != expected_cues {
             return Err("missing authored dialogue cues".into());
@@ -1284,6 +1298,7 @@ impl<'a> DialogueScene<'a> {
             DialogueKind::TempleBadelineThird => room.temple_badeline_third_dialogue(),
             DialogueKind::TempleBadelineFourth => room.temple_badeline_fourth_dialogue(),
             DialogueKind::EpilogueCabin => room.epilogue_cabin_textbox_ready(),
+            DialogueKind::Gravestone => room.farewell_dialogue(),
         };
         if !active {
             return Ok(());
@@ -1744,6 +1759,13 @@ impl<'a> DialogueScene<'a> {
                         _ => Phase::CueWait(54),
                     });
                 }
+                Some(Step::Cue { id, .. }) if self.kind == DialogueKind::Gravestone => {
+                    if !room.farewell_cue(*id) {
+                        return Err("Farewell gravestone cue out of order".into());
+                    }
+                    self.index += 1;
+                    return Ok(Phase::Next);
+                }
                 Some(Step::Cue { id, .. }) if self.kind == DialogueKind::MirrorPhone => {
                     if !room.mirror_phone_cue(*id) {
                         return Err("Mirror Temple phone cue out of order".into());
@@ -1799,6 +1821,7 @@ impl<'a> DialogueScene<'a> {
                             finish_temple_badeline(room, self.kind)
                         }
                         DialogueKind::EpilogueCabin => false,
+                        DialogueKind::Gravestone => room.finish_farewell_visit(),
                         DialogueKind::DreamPhone | DialogueKind::AwakePhone => {
                             room.finish_old_site_phone()
                         }
