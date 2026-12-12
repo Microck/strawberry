@@ -62,6 +62,7 @@ pub(crate) struct GondolaScene {
     station: i32,
     path: Option<RailPath>,
     beat: Beat,
+    jump_held: bool,
     floor: SolidRect,
 }
 
@@ -112,6 +113,7 @@ impl GondolaScene {
             threshold: station.checked_sub(48).ok_or(BAD)?,
             destination: station.checked_add(16).ok_or(BAD)?,
             beat: Beat::Idle,
+            jump_held: false,
         }))
     }
 
@@ -233,6 +235,8 @@ impl GondolaScene {
         jump_held: bool,
         dt: f32,
     ) -> Option<()> {
+        let pressed = jump_held && !self.jump_held;
+        self.jump_held = jump_held;
         self.beat = match self.beat {
             Beat::Riding(mut ride) => {
                 if ride.advance(actor, origin, dt)? {
@@ -241,8 +245,14 @@ impl GondolaScene {
                     Beat::Riding(ride)
                 }
             }
+            Beat::Center(ride) if pressed => {
+                // Explicit preview handoff in place of earlier dialogue.
+                Beat::Breathing(ride, BreathTrial::lesson())
+            }
             Beat::Breathing(ride, mut trial) => {
-                trial.step(jump_held, dt);
+                if !(pressed && trial.confirm()) {
+                    trial.step(jump_held, dt);
+                }
                 Beat::Breathing(ride, trial)
             }
             Beat::RidingFar(mut ride, mut amount) => {
@@ -274,6 +284,7 @@ impl GondolaScene {
 
     pub(crate) fn reset(&mut self) {
         self.beat = Beat::Idle;
+        self.jump_held = false;
     }
 
     fn offset(actor: NormalLocomotion, at: i32) -> f32 {
@@ -566,5 +577,141 @@ impl Ride {
         actor.horizontal_speed = 0.0;
         actor.vertical.speed = 0.0;
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        map::Map,
+        room_run::{DashButtons, GripInput, LifecycleEvent, RoomInput, RoomRun},
+        vertical::NormalVertical,
+    };
+
+    // Synthetic flat platforms and a short horizontal rail. Exercise the
+    // real room input path without needing installed content or a save.
+    fn test_map() -> Map<'static> {
+        let node = |name, attributes, children| Node {
+            name,
+            attributes,
+            children,
+        };
+        let position = |x| vec![("x", Value::Short(x)), ("y", Value::Byte(120))];
+        let destination = node("node", position(448), vec![]);
+        let car = node("gondola", position(96), vec![destination]);
+        let mut rows = vec![String::new(); 16];
+        rows[15] = format!("{}{}{}", "1".repeat(8), "0".repeat(52), "1".repeat(20));
+        let ground = node(
+            "solids",
+            vec![("innerText", Value::Text(rows.join("\n").into()))],
+            vec![],
+        );
+        let level = node(
+            "level",
+            vec![
+                ("name", Value::Text("lvl_d-10".into())),
+                ("x", Value::Byte(0)),
+                ("y", Value::Byte(0)),
+                ("width", Value::Short(640)),
+                ("height", Value::Byte(160)),
+            ],
+            vec![node("entities", vec![], vec![car]), ground],
+        );
+        Map {
+            name: "4-GoldenRidge",
+            root: node("Map", vec![], vec![node("levels", vec![], vec![level])]),
+        }
+    }
+
+    #[test]
+    fn guided_ride_requires_fresh_presses_and_earned_progress_before_both_walks() {
+        use GondolaPhase::*;
+        let map = test_map();
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::new(50),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(120), 0.0),
+        };
+        let mut run = RoomRun::load(&map, "lvl_d-10", actor).unwrap();
+        run.enable_ordinary_dash();
+        let step = |r: &mut RoomRun, jump_held| {
+            let (row, event) = r
+                .step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction: crate::movement::Direction::Neutral,
+                        jump_held,
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+            assert!(!row.left_bounds && row.side_exit.is_none());
+        };
+        let until = |r: &mut RoomRun, phase| {
+            for _ in 0..500 {
+                if r.gondola_phase() == phase {
+                    return;
+                }
+                step(r, r.gondola_phase() == Riding);
+            }
+            panic!("expected {phase:?}, got {:?}", r.gondola_phase());
+        };
+        for phase in [Waiting, Aside, Departure] {
+            until(&mut run, phase);
+            assert!(run.gondola_cue());
+        }
+        until(&mut run, Center);
+        step(&mut run, true);
+        assert_eq!(run.gondola_phase(), Center, "carried rail hold");
+        let parked = run.actor;
+        let floor = run.gondola_floor_marker();
+        step(&mut run, false);
+        step(&mut run, true);
+        assert_eq!(run.gondola_phase(), Breathing);
+        assert!(!run.gondola_cue());
+        for age in 1..=90 {
+            // Press on the update that first shows the full guide, then hold.
+            step(&mut run, age >= 44);
+            let v = run.gondola_breath_view().unwrap();
+            assert_eq!(v.ready_for_jump, age >= 44);
+            assert_eq!(v.feather, 0.0);
+        }
+        step(&mut run, false);
+        step(&mut run, true);
+        for _ in 0..17 {
+            step(&mut run, false);
+            assert_eq!(run.gondola_breath_view().unwrap().feather, 0.0);
+        }
+        step(&mut run, true);
+        assert!(run.gondola_breath_view().unwrap().feather < 0.0);
+        let mut last = 0.0;
+        for _ in 0..6000 {
+            let view = run.gondola_breath_view().unwrap();
+            if run.gondola_phase() == BreathComplete {
+                break;
+            }
+            assert!(!run.gondola_cue());
+            let rise = view.feather + (view.feather - last) * 13.0 > view.target_center;
+            last = view.feather;
+            step(&mut run, rise);
+            assert_eq!(run.actor, parked);
+            assert_eq!(run.gondola_floor_marker(), floor);
+        }
+        assert_eq!(run.gondola_breath_view().unwrap().progress, 1.0);
+        for phase in [BreathComplete, FarDock, OnShore] {
+            until(&mut run, phase);
+            for _ in 0..15 {
+                step(&mut run, false);
+                assert_eq!(run.gondola_phase(), phase);
+            }
+            assert!(run.gondola_cue());
+            assert!(!run.gondola_cue());
+        }
+        until(&mut run, Finished);
+        assert!(run.gondola_breath_view().is_none());
+        assert!(!run.gondola_cue());
     }
 }
