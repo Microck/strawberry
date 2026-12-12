@@ -290,6 +290,11 @@ impl RoomRun {
         };
         let blocked = |probe, x, y| block_at(probe, x, y, crouched);
         let mut actor = self.actor;
+        let heart_start = self
+            .old_site_heart_cue
+            .as_ref()
+            .map(|_| [actor.horizontal.position(), actor.vertical.axis.position()]);
+        let mut heart_burst = false;
         let grounded = actor
             .vertical
             .is_grounded(|y| blocked(CollisionProbe::Ground, actor.horizontal.position(), y))?;
@@ -679,6 +684,7 @@ impl RoomRun {
                     }
                 }
             }
+            heart_burst = bursting && phase == DashTick::Burst && !crouched;
             let continuing_tile = roof
                 || temple_switch_roof
                 || tile_contact.get()
@@ -848,6 +854,9 @@ impl RoomRun {
         let left_bounds = !self.in_bounds();
         let side_exit = self.side_exit();
         self.ended = left_bounds || side_exit.is_some();
+        if let Some(before) = heart_start.filter(|_| heart_burst && !self.ended) {
+            self.observe_old_site_heart_motion(before);
+        }
         Some(RoomTick {
             motion,
             left_bounds,

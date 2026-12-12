@@ -455,3 +455,17 @@ controller starts a dash. Ground recharge, an actual empty-to-ready
 refill, a respawn, or the completed handoff restore it. This does not
 change the campaign, save files, or general room behavior, and does
 not establish original-game parity or a Summit chapter clear.
+
+### Old Site heart-room geometry preview
+
+`strawberry-parity play-old-site-heart-preview <content-dir> [--grab-mode <hold|invert|toggle>]`
+opens a separate geometry-only preview on Linux with SDL2. It reads
+`Maps/2-OldSite.bin` from your local installation and starts at Old Site A's
+first authored standalone spawn. The ordinary route includes the upper
+secret-room entrance. In that room, a committed ordinary dash through the
+marker opens an authored amber cue. Once the attack ends and you settle on
+solid ground, the cue turns green. R restarts; Escape quits.
+
+The cue is not a collected heart and does not change saves, campaign
+progress, or unlocks. It does not reproduce the original presentation, and
+`play-old-site-preview` is unchanged.
