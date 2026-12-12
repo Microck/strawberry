@@ -56,8 +56,11 @@ design and published behavior can be assessed separately.
 `play-core-approach-preview <content-dir>` starts at the validated authored
 entrance and follows only the first right handoff. Local Rust tests cover
 the pit jump, diagonal shaft dash, and Reset to the entrance. The later
-closed gate is a separate preview. The approach does not use saves or
-unlock progress, and does not establish an original-game match.
+closed gate also has a standalone preview. The optional `--onward-closed`
+flag follows the second earned right handoff to the third room, carrying the
+existing actor and mounting the stationary closed gate before play resumes.
+Without the flag, the approach still stops at the second room. Neither mode
+uses saves, unlocks progress, or establishes an original-game match.
 
 ### Core B closed-door preview
 

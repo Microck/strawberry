@@ -32,6 +32,7 @@ inside walk. The first cabin page renders and accepts confirmation; the
 rest of the dialogue and the Rust ending remain unfinished.
 Run `play-core-approach-preview <content-dir>` for Core A’s first two rooms.
 Use the ordinary controls to jump the pit and dash up the shaft; press R to restart.
+Add `--onward-closed` to follow the second earned right exit and reach the closed gate.
 The standalone `play-core-closed-preview <content-dir>` shows Core's
 entrance and closed gate as simple geometry. It does not open the gate,
 use or change saves, or unlock campaign progression.

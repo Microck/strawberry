@@ -605,6 +605,7 @@ pub struct RoomRun {
     dream_paths_started: bool,
     timed_side_handoffs: bool,
     horizontal_handoff: Option<HorizontalHandoff>,
+    core_a_onward_closed: bool,
     automatic_jump: bool,
     floor_springs: Option<Vec<FloorSpring>>,
     dash_refills: Option<Vec<DashRefill>>,
@@ -748,6 +749,39 @@ impl RoomRun {
         run.collision
             .bind_core_closed_slabs(gate.slabs(), [run.bounds.left, run.bounds.top])?;
         Ok(run)
+    }
+
+    /// Mount the static, unknown-inventory gate on a timed Core A arrival.
+    /// The caller still owns the earned actor and its room handoff.
+    pub fn mount_core_a_onward_closed_preview(
+        &mut self,
+        map: &Map<'_>,
+    ) -> Result<(), TerrainError> {
+        if self.horizontal_handoff.is_none() {
+            return Err(TerrainError(
+                "closed Core A preview requires a timed arrival",
+            ));
+        }
+        self.bind_core_a_onward_closed(map)
+    }
+
+    fn bind_core_a_onward_closed(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("unsupported closed Core A receiving gate");
+        if self.core_a_onward_closed || self.core_closed_gate_rectangles().next().is_some() {
+            return Err(BAD);
+        }
+        let slabs = crate::core_heart_gate::CoreGateRoom::from_map(map, &self.name, None)
+            .ok_or(BAD)?
+            .slabs();
+        if room_bounds(Self::find_room(map, &self.name)?)? != self.bounds
+            || i64::from(self.actor.horizontal.position()) + 4 > i64::from(slabs.upper[0])
+        {
+            return Err(BAD);
+        }
+        self.collision
+            .bind_core_closed_slabs(slabs, [self.bounds.left, self.bounds.top])?;
+        self.core_a_onward_closed = true;
+        Ok(())
     }
 
     /// Mount qualified joined slabs only in the explicit receiving preview.
@@ -1076,6 +1110,7 @@ impl RoomRun {
             }),
             timed_side_handoffs: false,
             horizontal_handoff: None,
+            core_a_onward_closed: false,
             automatic_jump: false,
             floor_springs: None,
             dash_refills: None,
@@ -4535,6 +4570,9 @@ impl RoomRun {
                     fresh.enable_ordinary_dash();
                 }
                 fresh.timed_side_handoffs = self.timed_side_handoffs;
+                if self.core_a_onward_closed {
+                    fresh.bind_core_a_onward_closed(map)?;
+                }
                 if self.spike_checkpoint.is_some() {
                     fresh.enable_spike_respawn(map)?;
                 }
@@ -6108,5 +6146,98 @@ mod fall_limit_tests {
             assert!(!pit.passed(safe, 11));
             assert!(pit.passed(lost, 11));
         }
+    }
+}
+
+#[cfg(test)]
+mod core_a_onward_tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    #[test]
+    fn core_a_gate_requires_arrival_and_survives_its_own_respawn() {
+        let node = |name, attributes, children| Node {
+            name,
+            attributes,
+            children,
+        };
+        let deck = node(
+            "node",
+            vec![("x", Value::Byte(40)), ("y", Value::Byte(144))],
+            vec![],
+        );
+        let door = node(
+            "heartGemDoor",
+            vec![
+                ("x", Value::Byte(40)),
+                ("y", Value::Byte(120)),
+                ("width", Value::Byte(40)),
+                ("height", Value::Byte(64)),
+                ("requires", Value::Byte(4)),
+            ],
+            vec![deck],
+        );
+        let room = node(
+            "level",
+            vec![
+                ("name", Value::Text(Cow::Borrowed("lvl_02"))),
+                ("x", Value::Int(560)),
+                ("y", Value::Int(-80)),
+                ("width", Value::Byte(128)),
+                ("height", Value::Byte(184)),
+            ],
+            vec![node("entities", vec![], vec![door])],
+        );
+        let mut map = Map {
+            name: "9-Core",
+            root: node("Map", vec![], vec![node("levels", vec![], vec![room])]),
+        };
+        let mut actor = NormalLocomotion {
+            horizontal: PixelAxis::new(572),
+            horizontal_speed: 90.,
+            vertical: NormalVertical::new(PixelAxis::new(-16), 0.),
+        };
+        actor.horizontal.advance(0.25).unwrap();
+        let mut receiver = RoomRun::load(&map, "lvl_02", actor).unwrap();
+        let expected = [[600, -112, 640, 40], [600, 40, 640, 132]];
+        assert!(!receiver.core_a_onward_closed);
+        assert!(receiver.mount_core_a_onward_closed_preview(&map).is_err());
+        receiver.horizontal_handoff = Some(HorizontalHandoff {
+            target_x: 576,
+            target_y: -16,
+            remaining: 40,
+        });
+        map.name = "another-chapter";
+        assert!(receiver.mount_core_a_onward_closed_preview(&map).is_err());
+        map.name = "9-Core";
+        receiver.mount_core_a_onward_closed_preview(&map).unwrap();
+        assert_eq!(receiver.actor, actor);
+        assert_eq!(receiver.horizontal_handoff.unwrap().remaining, 40);
+        assert_eq!(
+            receiver.core_closed_gate_rectangles().collect::<Vec<_>>(),
+            expected
+        );
+        assert!(receiver.mount_core_a_onward_closed_preview(&map).is_err());
+        receiver.recovery = Recovery::Absent {
+            ticks: 1,
+            spawn: [572, -16],
+            fell: true,
+        };
+        let (_, event) = receiver
+            .step_with_lifecycle(
+                &map,
+                RoomInput::from_code(b'0').unwrap(),
+                GripInput::default(),
+            )
+            .unwrap();
+        assert_eq!(event, LifecycleEvent::Spawned);
+        assert!(receiver.core_a_onward_closed);
+        assert_eq!(
+            receiver.core_closed_gate_rectangles().collect::<Vec<_>>(),
+            expected
+        );
+        assert!(receiver
+            .collision
+            .blocks_standing(CollisionProbe::Horizontal, 37, 64));
     }
 }
