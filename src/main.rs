@@ -346,6 +346,7 @@ struct PreviewOptions<'a> {
     summit_third_room: bool,
     summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
     core_closed: bool,
+    old_site_heart: sdl_frontend::OldSiteHeartPreview,
     farewell_intro: Option<&'a Path>,
 }
 
@@ -453,6 +454,7 @@ fn play_room(
             summit_third_room: false,
             summit_intro: None,
             core_closed: false,
+            old_site_heart: sdl_frontend::OldSiteHeartPreview::Disabled,
             farewell_intro: None,
         },
     )
@@ -776,8 +778,58 @@ fn play_chapter(
             summit_intro,
             summit_third_room,
             core_closed: false,
+            old_site_heart: sdl_frontend::OldSiteHeartPreview::Disabled,
         },
     )
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_old_site_heart_preview(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<ExitCode, String> {
+    use strawberry_parity::{
+        locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
+        vertical::NormalVertical,
+    };
+    let usage = || {
+        format!(
+            "usage: strawberry-parity play-old-site-heart-preview <content-dir> {GRAB_MODE_USAGE}"
+        )
+    };
+    let content = args.next().ok_or_else(usage)?;
+    let (grab_mode, _) = chapter_preview_flags(args, PreviewChapter::OldSite).ok_or_else(usage)?;
+    let bytes = read_limit(
+        &Path::new(&content).join("Maps/2-OldSite.bin"),
+        strawberry_parity::map::MAX_MAP_BYTES,
+        "Old Site A map",
+    )?;
+    let map = strawberry_parity::map::decode(&bytes).map_err(|e| e.to_string())?;
+    if map.name != "2-OldSite" {
+        return Err("expected the Old Site A-side map".into());
+    }
+    const ROOM: &str = "lvl_start";
+    let [x, y] = RoomRun::spawn_at(&map, ROOM, 0).map_err(|e| e.to_string())?;
+    let actor = NormalLocomotion {
+        horizontal: PixelAxis::new(x),
+        horizontal_speed: 0.0,
+        vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+    };
+    play_viewport(
+        &map,
+        ROOM,
+        actor,
+        None,
+        None,
+        PreviewOptions {
+            grab_mode,
+            dormant_dreams: true,
+            follow: true,
+            ordinary_dash: true,
+            old_site_heart: sdl_frontend::OldSiteHeartPreview::Standalone,
+            ..PreviewOptions::default()
+        },
+    )
+    .map(|_| ExitCode::SUCCESS)
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -881,6 +933,7 @@ fn play_viewport(
         map,
         sdl_frontend::PlayConfig {
             campaign: options.campaign,
+            old_site_heart: options.old_site_heart,
             grab_mode: options.grab_mode,
             atlas_dir: atlas,
             graphics_dir: graphics,
@@ -1050,6 +1103,7 @@ fn run() -> Result<ExitCode, String> {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-room <map.bin> lvl_00 spawn 0 --ordinary-dash --reflection-swim");
                 println!("usage: strawberry-parity play-core-closed-preview <content-dir>");
+                println!("usage: strawberry-parity play-old-site-heart-preview <content-dir> {GRAB_MODE_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
                 println!("usage: strawberry-parity {SIDE_PREVIEW_USAGE} {GRAB_MODE_USAGE}");
                 println!("usage: strawberry-parity {CAMPAIGN_USAGE} {GRAB_MODE_USAGE}");
@@ -1093,6 +1147,8 @@ fn run() -> Result<ExitCode, String> {
         Some("play-campaign-preview") => return play_campaign(args),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-core-closed-preview") => return play_core_closed_preview(args),
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-old-site-heart-preview") => return play_old_site_heart_preview(args),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-old-site-preview") => {
             return play_chapter_preview(args, PreviewChapter::OldSite)

@@ -1,5 +1,9 @@
 //! Linux-only SDL2 debug viewport; game mechanics remain in the Rust library.
 
+#[path = "old_site_heart_preview.rs"]
+mod old_site_heart_preview;
+pub(crate) use old_site_heart_preview::OldSiteHeartPreview;
+
 use std::cell::OnceCell;
 use std::{
     collections::{btree_map::Entry, BTreeMap},
@@ -1543,6 +1547,7 @@ pub(super) struct PreviewExit {
 
 pub(super) struct PlayConfig<'a> {
     pub(super) campaign: bool,
+    pub(super) old_site_heart: OldSiteHeartPreview,
     pub(super) grab_mode: GrabMode,
     pub(super) atlas_dir: Option<&'a Path>,
     pub(super) graphics_dir: Option<&'a Path>,
@@ -1561,6 +1566,7 @@ pub fn play(
 ) -> Result<PreviewExit, String> {
     let PlayConfig {
         campaign,
+        old_site_heart,
         grab_mode,
         atlas_dir,
         graphics_dir,
@@ -1575,6 +1581,13 @@ pub fn play(
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
     let mut room = load()?;
+    let mut heart_cue = old_site_heart_preview::Director::from_entry(
+        map,
+        &room,
+        campaign,
+        story_content.is_some(),
+        old_site_heart,
+    )?;
     let reflection_preview = room.reflection_crush_rectangle().is_some();
     use strawberry_parity::room_summit_intro::{
         SummitIntroEvent, SummitIntroPhase, SummitIntroPreview,
@@ -1803,6 +1816,7 @@ pub fn play(
                                 && bytes[13] == 0
                                 && !(campaign && exit.completed && ridge_results_age.is_some()) =>
                         {
+                            heart_cue.retire();
                             room = load()?;
                             passage = checkpoint(&mut room)?;
                             if let Some(rooms) = summit_rooms {
@@ -2082,6 +2096,9 @@ pub fn play(
                         LifecycleEvent::Active,
                     )
                 };
+                if phase != LifecycleEvent::Active {
+                    heart_cue.invalidate_live_contact(&mut room);
+                }
                 if dialogue_kind == DialogueKind::Gravestone {
                     if let Some(dialogue) = &mut scene {
                         dialogue.advance(&mut room, confirm)?;
@@ -3007,7 +3024,8 @@ pub fn play(
                             .map_err(|e| e.to_string())?,
                         None => follow(&room, side)?,
                     };
-                    if let Some(next_room) = destination {
+                    if let Some(mut next_room) = destination {
+                        heart_cue.follow(&room, &mut next_room, side, map)?;
                         room = next_room;
                         terrain = picture(&room)?;
                         ended = false;
@@ -3265,7 +3283,9 @@ pub fn play(
             if summit_locked.is_none() {
                 grab.finish_tick(raw_grab);
             }
+            let rendered_cue = heart_cue.draw(&renderer, &room, player_visible)?;
             unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
+            heart_cue.after_present(rendered_cue, &mut room)?;
             let audio_error = audio.as_mut().and_then(|audio| {
                 let ridge_track = ridge_music
                     .as_mut()

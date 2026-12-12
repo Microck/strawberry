@@ -56,6 +56,9 @@ mod room_booster;
 mod room_epilogue_intro;
 #[path = "room_farewell_intro.rs"]
 mod room_farewell_intro;
+#[path = "room_old_site_heart.rs"]
+mod room_old_site_heart;
+pub use room_old_site_heart::OldSiteCueTicket;
 #[path = "room_ordinary_dash.rs"]
 mod room_ordinary_dash;
 #[path = "room_reflection_swim.rs"]
@@ -523,6 +526,7 @@ pub struct RoomRun {
     bridge_rescue: Option<BridgeRescue>,
     bridge_dash: Option<BridgeTutorialDash>,
     ordinary_dash: Option<DashControl>,
+    old_site_heart_cue: Option<room_old_site_heart::ContactProbe>,
     reflection_swim: Option<room_reflection_swim::Swim>,
     broken_dash_blocks: BTreeMap<String, BTreeSet<i32>>,
     up_handoff: Option<UpHandoff>,
@@ -938,6 +942,7 @@ impl RoomRun {
             bridge_rescue: BridgeRescue::load(room, bounds.left, bounds.top),
             bridge_dash: None,
             ordinary_dash: None,
+            old_site_heart_cue: None,
             reflection_swim: None,
             broken_dash_blocks: BTreeMap::new(),
             up_handoff: None,
