@@ -1547,6 +1547,7 @@ pub(super) struct PlayConfig<'a> {
     pub(super) atlas_dir: Option<&'a Path>,
     pub(super) graphics_dir: Option<&'a Path>,
     pub(super) summit_checkpoint: bool,
+    pub(super) summit_third_room: bool,
     pub(super) summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
     pub(super) story_content: Option<SceneContent<'a>>,
 }
@@ -1565,8 +1566,12 @@ pub fn play(
         graphics_dir,
         summit_checkpoint,
         summit_intro: summit_rooms,
+        summit_third_room,
         story_content,
     } = config;
+    if summit_third_room && (campaign || !(summit_checkpoint || summit_rooms.is_some())) {
+        return Err("third room requires a standalone Summit preview".into());
+    }
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
     let mut room = load()?;
@@ -1576,12 +1581,15 @@ pub fn play(
     };
     let mut summit_intro = summit_rooms.map(SummitIntroPreview::new);
     use strawberry_parity::room_run::SummitPassage;
-    let checkpoint = |room: &mut RoomRun| {
-        summit_checkpoint
-            .then(|| SummitPassage::begin(map, room))
-            .transpose()
-            .map_err(|e| e.to_string())
+    let begin_summit = |room: &mut RoomRun| {
+        if summit_third_room {
+            SummitPassage::begin_onward(map, room)
+        } else {
+            SummitPassage::begin(map, room)
+        }
+        .map_err(|e| e.to_string())
     };
+    let checkpoint = |room: &mut RoomRun| summit_checkpoint.then(|| begin_summit(room)).transpose();
     let mut passage = checkpoint(&mut room)?;
     let title = if summit_intro.is_some() {
         c"Strawberry debug | Summit intro, R reset, Esc quit"
@@ -1882,8 +1890,7 @@ pub fn play(
                         Some(c"Strawberry debug | Summit checkpoint landed")
                     }
                     Some(SummitIntroEvent::Unlock) => {
-                        passage =
-                            Some(SummitPassage::begin(map, &mut room).map_err(|e| e.to_string())?);
+                        passage = Some(begin_summit(&mut room)?);
                         Some(c"Strawberry debug | Summit checkpoint ready")
                     }
                     None => None,

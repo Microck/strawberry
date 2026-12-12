@@ -343,6 +343,7 @@ struct PreviewOptions<'a> {
     reflection_swim: bool,
     campaign: bool,
     summit_checkpoint: bool,
+    summit_third_room: bool,
     summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
     core_closed: bool,
     farewell_intro: Option<&'a Path>,
@@ -449,6 +450,7 @@ fn play_room(
             reflection_swim,
             campaign: false,
             summit_checkpoint: false,
+            summit_third_room: false,
             summit_intro: None,
             core_closed: false,
             farewell_intro: None,
@@ -625,6 +627,18 @@ impl PreviewChapter {
         }
     }
 
+    fn is_summit(self) -> bool {
+        matches!(self, Self::SummitCheckpoint | Self::SummitIntro)
+    }
+
+    fn third_room_usage(self) -> &'static str {
+        if self.is_summit() {
+            " [--third-room]"
+        } else {
+            ""
+        }
+    }
+
     fn arrival(self) -> (&'static str, &'static str) {
         match self {
             Self::Prologue => ("Maps/0-Intro.bin", "lvl_-1"),
@@ -652,20 +666,34 @@ fn play_chapter_preview(
     let mut args = args;
     let usage = || {
         format!(
-            "usage: strawberry-parity {} <content-dir> {GRAB_MODE_USAGE}",
-            chapter.command()
+            "usage: strawberry-parity {} <content-dir> {GRAB_MODE_USAGE}{}",
+            chapter.command(),
+            chapter.third_room_usage()
         )
     };
     let content = args.next().ok_or_else(usage)?;
-    let grab_mode = match args.next() {
-        None => sdl_frontend::GrabMode::default(),
-        Some(flag) if flag == "--grab-mode" => read_grab_mode(&mut args).ok_or_else(usage)?,
-        _ => return Err(usage()),
-    };
-    if args.next().is_some() {
-        return Err(usage());
+    let (grab_mode, third_room) = chapter_preview_flags(args, chapter).ok_or_else(usage)?;
+    play_chapter(Path::new(&content), chapter, false, grab_mode, third_room)
+        .map(|_| ExitCode::SUCCESS)
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn chapter_preview_flags(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+    chapter: PreviewChapter,
+) -> Option<(sdl_frontend::GrabMode, bool)> {
+    let mut grab_mode = None;
+    let mut third_room = false;
+    while let Some(flag) = args.next() {
+        if flag == "--grab-mode" && grab_mode.is_none() {
+            grab_mode = Some(read_grab_mode(&mut args)?);
+        } else if flag == "--third-room" && chapter.is_summit() && !third_room {
+            third_room = true;
+        } else {
+            return None;
+        }
     }
-    play_chapter(Path::new(&content), chapter, false, grab_mode).map(|_| ExitCode::SUCCESS)
+    Some((grab_mode.unwrap_or_default(), third_room))
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -674,11 +702,15 @@ fn play_chapter(
     chapter: PreviewChapter,
     campaign: bool,
     grab_mode: sdl_frontend::GrabMode,
+    summit_third_room: bool,
 ) -> Result<sdl_frontend::PreviewExit, String> {
     use strawberry_parity::{
         locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
         vertical::NormalVertical,
     };
+    if summit_third_room && (campaign || !chapter.is_summit()) {
+        return Err("third room requires a standalone Summit preview".into());
+    }
     let (map_file, room) = chapter.arrival();
     let bytes = read_limit(
         &content.join(map_file),
@@ -742,6 +774,7 @@ fn play_chapter(
             campaign,
             summit_checkpoint,
             summit_intro,
+            summit_third_room,
             core_closed: false,
         },
     )
@@ -818,7 +851,7 @@ fn play_campaign(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitC
     };
     while let Some(index) = next {
         let chapter = PreviewChapter::ALL[usize::from(index)];
-        let result = play_chapter(content, chapter, true, grab_mode)?;
+        let result = play_chapter(content, chapter, true, grab_mode, false)?;
         let new_clear = result.completed && progress.record(index);
         if new_clear {
             progress
@@ -853,6 +886,7 @@ fn play_viewport(
             graphics_dir: graphics,
             summit_checkpoint: options.summit_checkpoint,
             summit_intro: options.summit_intro,
+            summit_third_room: options.summit_third_room,
             story_content: options
                 .story
                 .map(sdl_frontend::SceneContent::Prologue)
@@ -1026,8 +1060,9 @@ fn run() -> Result<ExitCode, String> {
                     PreviewChapter::SummitIntro,
                 ]) {
                     println!(
-                        "usage: strawberry-parity {} <content-dir> {GRAB_MODE_USAGE}",
-                        chapter.command()
+                        "usage: strawberry-parity {} <content-dir> {GRAB_MODE_USAGE}{}",
+                        chapter.command(),
+                        chapter.third_room_usage()
                     );
                 }
             }
@@ -1250,5 +1285,48 @@ mod side_preview_tests {
             vec![invalid, level("later", true)]
         )]))
         .is_err());
+    }
+}
+
+#[cfg(all(test, feature = "sdl2", target_os = "linux"))]
+mod chapter_preview_arguments {
+    use super::*;
+
+    #[test]
+    fn third_room_is_explicit_and_summit_only() {
+        let flags = |chapter, tokens: &[&str]| {
+            chapter_preview_flags(tokens.iter().map(std::ffi::OsString::from), chapter)
+                .map(|(_, third)| third)
+        };
+        for chapter in [
+            PreviewChapter::SummitCheckpoint,
+            PreviewChapter::SummitIntro,
+        ] {
+            assert_eq!(flags(chapter, &[]), Some(false));
+            assert_eq!(flags(chapter, &["--grab-mode", "invert"]), Some(false));
+            for args in [
+                &["--third-room"][..],
+                &["--third-room", "--grab-mode", "toggle"],
+                &["--grab-mode", "hold", "--third-room"],
+            ] {
+                assert_eq!(flags(chapter, args), Some(true));
+            }
+            for args in [
+                &["--third-room", "true"][..],
+                &["--third-room", "--third-room"],
+                &["--grab-mode"],
+                &["--grab-mode", "invalid"],
+                &["--grab-mode", "hold", "--grab-mode", "toggle"],
+            ] {
+                assert_eq!(flags(chapter, args), None);
+            }
+        }
+        for chapter in PreviewChapter::ALL
+            .into_iter()
+            .chain([PreviewChapter::Epilogue, PreviewChapter::Farewell])
+        {
+            assert_eq!(flags(chapter, &["--third-room"]), None);
+            assert_eq!(flags(chapter, &["--grab-mode", "toggle"]), Some(false));
+        }
     }
 }
