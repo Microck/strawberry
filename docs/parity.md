@@ -59,3 +59,11 @@ authored map is validated before play. The actor stays on the closed side;
 the preview does not interpret heart count, Session flags or saves. The
 generic follower and the no-flag B selector do not opt in. Original collision
 timing remains unverified.
+
+### Resort B first crossing
+
+The opt-in `3 B --resort-b-first-crossing` preview enables ordinary Dash
+in the checked first room. Matched local Rust runs reach full support on
+the far floor only with the Dash input. The no-flag selector remains a
+geometry preview. No later room, save, unlock or original-game match was
+verified.
