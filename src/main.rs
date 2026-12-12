@@ -358,6 +358,30 @@ impl ReflectionOnwardPath {
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SideContinuation {
+    #[default]
+    None,
+    RidgeBFirst,
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+impl SideContinuation {
+    fn ridge_b_destination(
+        self,
+        room: &str,
+        side: strawberry_parity::room_run::SideExit,
+    ) -> Option<&'static str> {
+        use strawberry_parity::room_run::SideExit;
+        matches!(
+            (self, room, side),
+            (Self::RidgeBFirst, "lvl_a-00", SideExit::Right)
+        )
+        .then_some("lvl_a-01")
+    }
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 #[derive(Default)]
 struct PreviewOptions<'a> {
     grab_mode: sdl_frontend::GrabMode,
@@ -373,6 +397,7 @@ struct PreviewOptions<'a> {
     dream_dash: bool,
     follow: bool,
     ordinary_dash: bool,
+    side_continuation: SideContinuation,
     reflection: Option<ReflectionPreview>,
     campaign: bool,
     summit_checkpoint: bool,
@@ -481,6 +506,7 @@ fn play_room(
             dream_dash,
             follow,
             ordinary_dash,
+            side_continuation: SideContinuation::None,
             reflection: reflection_swim.then_some(ReflectionPreview::OpeningRoom),
             campaign: false,
             summit_checkpoint: false,
@@ -495,8 +521,10 @@ fn play_room(
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
-const SIDE_PREVIEW_USAGE: &str =
-    "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C> [--city-c-actors (1 C only)]";
+const SIDE_PREVIEW_USAGE: &str = concat!(
+    "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>",
+    " [--city-c-actors (1 C only) | --ridge-b-onward (4 B only)]"
+);
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -593,6 +621,11 @@ fn side_preview_options(
             Some("--city-c-actors") if !options.ordinary_dash && selection.0 == *b"1X-" => {
                 options.ordinary_dash = true;
             }
+            Some("--ridge-b-onward") if !options.ordinary_dash && selection.0 == *b"4H-" => {
+                options.ordinary_dash = true;
+                options.follow = true;
+                options.side_continuation = SideContinuation::RidgeBFirst;
+            }
             _ => return Err(usage()),
         }
     }
@@ -605,8 +638,30 @@ fn qualify_side_actor_entry(
     map: &str,
     room: &str,
 ) -> Result<(), String> {
-    if options.ordinary_dash && (map != "1X-ForsakenCity" || room != "lvl_00") {
-        return Err("--city-c-actors requires the authored Forsaken City C starting room".into());
+    match options.side_continuation {
+        SideContinuation::RidgeBFirst if (map, room) != ("4H-GoldenRidge", "lvl_a-00") => {
+            Err("--ridge-b-onward requires the authored Golden Ridge B starting room".into())
+        }
+        SideContinuation::None
+            if options.ordinary_dash && (map, room) != ("1X-ForsakenCity", "lvl_00") =>
+        {
+            Err("--city-c-actors requires the authored Forsaken City C starting room".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn qualify_ridge_b_west_start(
+    map: &strawberry_parity::map::Map<'_>,
+    room: &str,
+    west: [i32; 2],
+) -> Result<(), String> {
+    use strawberry_parity::room_run::RoomRun;
+    let [east, _] = RoomRun::spawn_at(map, room, 1)
+        .map_err(|_| "--ridge-b-onward needs distinct authored west and east starts")?;
+    if west[0] >= east || RoomRun::spawn_at(map, room, 2).is_ok() {
+        return Err("--ridge-b-onward needs the first of two authored starts to be west".into());
     }
     Ok(())
 }
@@ -632,6 +687,9 @@ fn play_side_preview(
     }
     let (room, [x, y]) = side_preview_spawn(&map)?;
     qualify_side_actor_entry(&options, map.name, room)?;
+    if options.side_continuation == SideContinuation::RidgeBFirst {
+        qualify_ridge_b_west_start(&map, room, [x, y])?;
+    }
     let actor = NormalLocomotion {
         horizontal: PixelAxis::new(x),
         horizontal_speed: 0.0,
@@ -824,6 +882,7 @@ fn play_chapter(
             farewell_intro: matches!(chapter, PreviewChapter::Farewell).then_some(content),
             follow: !summit_geometry && !matches!(chapter, PreviewChapter::Farewell),
             ordinary_dash: !prologue,
+            side_continuation: SideContinuation::None,
             reflection: None,
             campaign,
             summit_checkpoint,
@@ -1170,6 +1229,18 @@ fn play_viewport(
         },
         |room, side| {
             if options.follow {
+                let ridge_b_destination = match options.side_continuation {
+                    SideContinuation::RidgeBFirst => {
+                        match options
+                            .side_continuation
+                            .ridge_b_destination(&room.name, side)
+                        {
+                            Some(name) => Some(name),
+                            None => return Ok(None),
+                        }
+                    }
+                    SideContinuation::None => None,
+                };
                 let reflection_step = if let Some(path) = &reflection_path {
                     match path.get().next(room, side) {
                         Some((name, state)) => Some((path, name, state)),
@@ -1179,6 +1250,9 @@ fn play_viewport(
                     None
                 };
                 let mut next = room.enter_side_room(map, side).map_err(|e| e.to_string())?;
+                if ridge_b_destination.is_some_and(|name| next.name != name) {
+                    return Err("unsupported Golden Ridge B receiving room".into());
+                }
                 if reflection_step.is_some_and(|(_, name, _)| next.name != name) {
                     return Err("unsupported Reflection receiving room".into());
                 }
@@ -1432,6 +1506,86 @@ mod side_preview_tests {
         assert!(qualify_side_actor_entry(&mounted, "1X-fixture", "lvl_00").is_err());
         assert!(qualify_side_actor_entry(&mounted, "1X-ForsakenCity", "lvl_01").is_err());
         assert!(qualify_side_actor_entry(&staged, "1X-fixture", "lvl_01").is_ok());
+    }
+
+    #[test]
+    fn ridge_b_onward_is_opt_in_and_confines_the_first_seam() {
+        use strawberry_parity::room_run::SideExit;
+        let options = |chapter, side, flags: &[&str]| {
+            let selection = SidePreview::parse(OsStr::new(chapter), OsStr::new(side)).unwrap();
+            side_preview_options(
+                selection,
+                &mut flags.iter().copied().map(std::ffi::OsString::from),
+            )
+        };
+        let plain = options("4", "B", &[]).unwrap();
+        assert_eq!(plain.side_continuation, SideContinuation::None);
+        assert!(!plain.follow && !plain.ordinary_dash);
+        let mode = options("4", "b", &["--ridge-b-onward", "--grab-mode", "hold"]).unwrap();
+        assert_eq!(mode.side_continuation, SideContinuation::RidgeBFirst);
+        assert!(mode.follow && mode.ordinary_dash && !mode.campaign);
+        assert!(qualify_side_actor_entry(&mode, "4H-GoldenRidge", "lvl_a-00").is_ok());
+        assert!(qualify_side_actor_entry(&mode, "4H-GoldenRidge", "lvl_a-01").is_err());
+        assert!(qualify_side_actor_entry(&mode, "4X-GoldenRidge", "lvl_a-00").is_err());
+        for side in [
+            SideExit::Right,
+            SideExit::Left,
+            SideExit::Up,
+            SideExit::Down,
+        ] {
+            assert_eq!(
+                mode.side_continuation.ridge_b_destination("lvl_a-00", side),
+                (side == SideExit::Right).then_some("lvl_a-01")
+            );
+            assert_eq!(
+                mode.side_continuation.ridge_b_destination("lvl_a-01", side),
+                None
+            );
+        }
+        for (c, s) in [("4", "C"), ("1", "C"), ("1", "B"), ("5", "B")] {
+            assert!(options(c, s, &["--ridge-b-onward"]).is_err());
+        }
+        for flags in [
+            &["--ridge-b-onward", "--ridge-b-onward"][..],
+            &["--ridge-b-onward", "--city-c-actors"][..],
+            &["--ridge-b-onward", "--follow"][..],
+        ] {
+            assert!(options("4", "B", flags).is_err());
+        }
+    }
+
+    #[test]
+    fn ridge_b_start_rejects_reversed_mismatched_and_extra_spawns() {
+        let map = |players: usize, reversed| {
+            let mut first = level("lvl_a-00", true);
+            let entities = &mut first.children[0].children;
+            match players {
+                1 => {
+                    entities.pop();
+                }
+                2 => {}
+                3 => {
+                    let mut third = node("player", vec![]);
+                    third.attributes = vec![("x", Value::Int(76)), ("y", Value::Int(90))];
+                    entities.push(third);
+                }
+                _ => panic!("test input"),
+            }
+            if reversed {
+                entities.swap(0, 1);
+            }
+            Map {
+                name: "4H-GoldenRidge",
+                root: node("root", vec![node("levels", vec![first])]),
+            }
+        };
+        let correct = map(2, false);
+        let (room, start) = side_preview_spawn(&correct).unwrap();
+        assert!(qualify_ridge_b_west_start(&correct, room, start).is_ok());
+        for bad in [map(2, true), map(3, false), map(1, false)] {
+            let (room, start) = side_preview_spawn(&bad).unwrap();
+            assert!(qualify_ridge_b_west_start(&bad, room, start).is_err());
+        }
     }
 
     fn node<'a>(name: &'a str, children: Vec<Node<'a>>) -> Node<'a> {
