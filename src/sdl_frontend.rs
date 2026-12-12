@@ -1089,6 +1089,11 @@ impl Renderer {
             .dormant_dream_rectangles()
             .map(|r| (r, (73, 79, 105)))
             .chain(room.spike_rectangles().map(|r| (r, (244, 98, 91))))
+            .chain(
+                room.resort_c_dust_markers()
+                    .filter(|_| stage.resort_dust.is_none())
+                    .map(|r| (r, (222, 129, 158))),
+            )
             .chain(room.resort_tendril_markers().map(|(r, stage)| {
                 let color = match stage {
                     0 => (63, 49, 65),
@@ -1832,6 +1837,7 @@ pub fn play(
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     loop {
         let mut input_restarted = false;
+        let mut resort_c_reset = false;
         let mut event = Event { pad: [0; 7] };
         while unsafe { SDL_PollEvent(&mut event) } == 1 {
             // SDL always writes the event type at offset zero. SDL_KeyboardEvent stores
@@ -1843,12 +1849,16 @@ pub fn play(
                     let bytes = unsafe { event.bytes };
                     let scancode = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
                     let held = kind == EVENT_KEY_DOWN;
-                    if (summit_intro.is_some() || reflection_preview) && held && bytes[13] != 0 {
+                    if held
+                        && bytes[13] != 0
+                        && (summit_intro.is_some()
+                            || reflection_preview
+                            || (room.has_resort_c_preview_dust() && scancode != SCAN_ESCAPE))
+                    {
                         continue;
                     }
-                    // A Reflection reset starts from all controls released. Do
-                    // not admit events in the restart's current poll batch;
-                    // a later non-repeat press is a new deliberate input.
+                    // These scoped resets start from all controls released.
+                    // A later non-repeat press is the next deliberate input.
                     if input_restarted && scancode != SCAN_ESCAPE {
                         continue;
                     }
@@ -1876,7 +1886,8 @@ pub fn play(
                                 summit_intro = Some(SummitIntroPreview::new(rooms));
                                 keys = Keys::default();
                             }
-                            if reflection_preview || temple_b_first_red {
+                            resort_c_reset = room.has_resort_c_preview_dust();
+                            if reflection_preview || temple_b_first_red || resort_c_reset {
                                 keys = Keys::default();
                                 input_restarted = true;
                             }
@@ -2036,7 +2047,7 @@ pub fn play(
                         );
                     }
                 }
-            } else if !ended {
+            } else if !ended && !resort_c_reset {
                 let waking_before = room.old_site_wake_frame().is_some();
                 let farewell_ready = room.farewell_talk_ready();
                 let launching = room.farewell_launching();
