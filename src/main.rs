@@ -495,7 +495,8 @@ fn play_room(
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
-const SIDE_PREVIEW_USAGE: &str = "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>";
+const SIDE_PREVIEW_USAGE: &str =
+    "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C> [--city-c-actors (1 C only)]";
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -576,6 +577,41 @@ fn side_preview_spawn<'m>(
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn side_preview_options(
+    selection: SidePreview,
+    args: &mut impl Iterator<Item = std::ffi::OsString>,
+) -> Result<PreviewOptions<'static>, String> {
+    let usage = || format!("usage: strawberry-parity {SIDE_PREVIEW_USAGE} {GRAB_MODE_USAGE}");
+    let mut options = PreviewOptions::default();
+    let mut grab_seen = false;
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--grab-mode") if !grab_seen => {
+                options.grab_mode = read_grab_mode(args).ok_or_else(usage)?;
+                grab_seen = true;
+            }
+            Some("--city-c-actors") if !options.ordinary_dash && selection.0 == *b"1X-" => {
+                options.ordinary_dash = true;
+            }
+            _ => return Err(usage()),
+        }
+    }
+    Ok(options)
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn qualify_side_actor_entry(
+    options: &PreviewOptions<'_>,
+    map: &str,
+    room: &str,
+) -> Result<(), String> {
+    if options.ordinary_dash && (map != "1X-ForsakenCity" || room != "lvl_00") {
+        return Err("--city-c-actors requires the authored Forsaken City C starting room".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn play_side_preview(
     mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<ExitCode, String> {
@@ -587,14 +623,7 @@ fn play_side_preview(
         return Err(usage());
     };
     let selection = SidePreview::parse(&chapter, &side).ok_or_else(usage)?;
-    let grab_mode = match args.next() {
-        None => sdl_frontend::GrabMode::default(),
-        Some(flag) if flag == "--grab-mode" => read_grab_mode(&mut args).ok_or_else(usage)?,
-        _ => return Err(usage()),
-    };
-    if args.next().is_some() {
-        return Err(usage());
-    }
+    let options = side_preview_options(selection, &mut args)?;
     let path = selection.installed_map(Path::new(&content))?;
     let bytes = read_limit(&path, map::MAX_MAP_BYTES, "side map")?;
     let map = map::decode(&bytes).map_err(|e| e.to_string())?;
@@ -602,23 +631,13 @@ fn play_side_preview(
         return Err("installed side map header does not match its filename".into());
     }
     let (room, [x, y]) = side_preview_spawn(&map)?;
+    qualify_side_actor_entry(&options, map.name, room)?;
     let actor = NormalLocomotion {
         horizontal: PixelAxis::new(x),
         horizontal_speed: 0.0,
         vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
     };
-    play_viewport(
-        &map,
-        room,
-        actor,
-        None,
-        None,
-        PreviewOptions {
-            grab_mode,
-            ..PreviewOptions::default()
-        },
-    )
-    .map(|_| ExitCode::SUCCESS)
+    play_viewport(&map, room, actor, None, None, options).map(|_| ExitCode::SUCCESS)
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -1373,6 +1392,46 @@ mod side_preview_tests {
         for side in ["", "A", "H", "X", "side-c", "../C"] {
             assert!(SidePreview::parse(OsStr::new("1"), OsStr::new(side)).is_none());
         }
+    }
+
+    #[test]
+    fn side_actor_mount_is_narrow_explicit_and_never_follows_or_credits() {
+        let options = |chapter, side, flags: &[&str]| {
+            let selection = SidePreview::parse(OsStr::new(chapter), OsStr::new(side)).unwrap();
+            side_preview_options(
+                selection,
+                &mut flags.iter().copied().map(std::ffi::OsString::from),
+            )
+        };
+        let staged = options("1", "C", &[]).unwrap();
+        assert!(!staged.ordinary_dash && !staged.follow && !staged.campaign);
+        assert!(options("1", "C", &["--grab-mode", "hold"]).is_ok());
+
+        let flags = ["--city-c-actors", "--grab-mode", "toggle"];
+        let mounted = options("1", "c", &flags).unwrap();
+        assert!(mounted.ordinary_dash && !mounted.follow && !mounted.campaign);
+        assert!(matches!(mounted.grab_mode, sdl_frontend::GrabMode::Toggle));
+        assert!(options("1", "C", &["--grab-mode", "hold", "--city-c-actors"]).is_ok());
+
+        for (chapter, side) in [("1", "B"), ("2", "C"), ("9", "C")] {
+            assert!(options(chapter, side, &["--city-c-actors"]).is_err());
+            assert!(options(chapter, side, &[]).is_ok());
+        }
+        for flags in [
+            &["--city-c-actors", "--city-c-actors"][..],
+            &["--grab-mode"][..],
+            &["--grab-mode", "odd"][..],
+            &["--grab-mode", "hold", "--grab-mode", "toggle"][..],
+            &["--ordinary-dash"][..],
+            &["--city-c-actors", "--follow"][..],
+        ] {
+            assert!(options("1", "C", flags).is_err());
+        }
+
+        assert!(qualify_side_actor_entry(&mounted, "1X-ForsakenCity", "lvl_00").is_ok());
+        assert!(qualify_side_actor_entry(&mounted, "1X-fixture", "lvl_00").is_err());
+        assert!(qualify_side_actor_entry(&mounted, "1X-ForsakenCity", "lvl_01").is_err());
+        assert!(qualify_side_actor_entry(&staged, "1X-fixture", "lvl_01").is_ok());
     }
 
     fn node<'a>(name: &'a str, children: Vec<Node<'a>>) -> Node<'a> {
