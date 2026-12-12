@@ -99,3 +99,16 @@ booster's capture and release, a dash back to the starting shelf, and
 Reset. The no-flag selector remains a geometry preview. This option does
 not follow later rooms, use saves, unlock progress, or establish an
 original-game match.
+
+
+### Mirror Temple B first red return
+
+The opt-in `5 B --temple-b-red-return` preview shares the checked opening
+map and unique red actor with `--temple-b-first-red`, which still ends at
+the first hold. The return option requires physical upward flight,
+ceiling impact, actual release, then stable full west footing after the
+same actor becomes ready. A fresh ordinary Dash must spend charge and
+resolve into continuous straight-right flight before it can count as a recapture. Matched local Rust runs
+verified the recapture, missed Dash, bounded falls, and fresh Reset in
+flight and after recapture. This does not open another room, use saves,
+clear the side, or establish original-game equivalence.

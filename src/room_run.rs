@@ -52,6 +52,7 @@ pub use crate::{
 
 #[path = "room_booster.rs"]
 mod room_booster;
+pub use room_booster::{TempleBFirstRedDash, TempleBFirstRedPhase, TempleBFirstRedStatus};
 #[path = "room_epilogue_intro.rs"]
 mod room_epilogue_intro;
 #[path = "room_farewell_intro.rs"]
