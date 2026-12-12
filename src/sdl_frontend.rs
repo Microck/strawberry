@@ -1545,9 +1545,43 @@ pub(super) struct PreviewExit {
     pub(super) advance: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TempleBRedStop {
+    Continue,
+    Held,
+    WestBoundary,
+}
+
+fn temple_b_red_stop(
+    spawn: [i32; 2],
+    anchor_x: i32,
+    position: [i32; 2],
+    phase: LifecycleEvent,
+    first_hold: bool,
+) -> Result<TempleBRedStop, &'static str> {
+    if phase != LifecycleEvent::Active {
+        return Err("Mirror Temple B preview encountered an out-of-scope lifecycle");
+    }
+    let [x, y] = position.map(i64::from);
+    let [west, floor] = spawn.map(i64::from);
+    let anchor = i64::from(anchor_x);
+    // Relative limits of the independently verified west sweep, not collision.
+    if !(west - 42..=anchor + 12).contains(&x) || !(floor - 106..=floor + 48).contains(&y) {
+        return Err("Mirror Temple B preview exceeded its west approach");
+    }
+    if first_hold {
+        Ok(TempleBRedStop::Held)
+    } else if !(west - 31..anchor - 7).contains(&x) || !(floor - 96..floor + 36).contains(&y) {
+        Ok(TempleBRedStop::WestBoundary)
+    } else {
+        Ok(TempleBRedStop::Continue)
+    }
+}
+
 pub(super) struct PlayConfig<'a> {
     pub(super) campaign: bool,
     pub(super) core_b_first: bool,
+    pub(super) temple_b_first_red: bool,
     pub(super) old_site_c_first: bool,
     pub(super) old_site_heart: OldSiteHeartPreview,
     pub(super) grab_mode: GrabMode,
@@ -1569,6 +1603,7 @@ pub fn play(
     let PlayConfig {
         campaign,
         core_b_first,
+        temple_b_first_red,
         old_site_c_first,
         old_site_heart,
         grab_mode,
@@ -1582,6 +1617,14 @@ pub fn play(
     if summit_third_room && (campaign || !(summit_checkpoint || summit_rooms.is_some())) {
         return Err("third room requires a standalone Summit preview".into());
     }
+    let temple_b_west = if temple_b_first_red {
+        if campaign || map.name != "5H-MirrorTemple" {
+            return Err("Mirror Temple B red endpoint requires the standalone B preview".into());
+        }
+        Some(RoomRun::spawn_at(map, "lvl_a-00", 0).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     if core_b_first && (campaign || map.name != "9H-Core") {
         return Err("Core B endpoint requires the standalone B preview".into());
     }
@@ -1788,7 +1831,7 @@ pub fn play(
     }
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     loop {
-        let mut reflection_restarted = false;
+        let mut input_restarted = false;
         let mut event = Event { pad: [0; 7] };
         while unsafe { SDL_PollEvent(&mut event) } == 1 {
             // SDL always writes the event type at offset zero. SDL_KeyboardEvent stores
@@ -1806,7 +1849,7 @@ pub fn play(
                     // A Reflection reset starts from all controls released. Do
                     // not admit events in the restart's current poll batch;
                     // a later non-repeat press is a new deliberate input.
-                    if reflection_restarted && scancode != SCAN_ESCAPE {
+                    if input_restarted && scancode != SCAN_ESCAPE {
                         continue;
                     }
                     match scancode {
@@ -1833,9 +1876,9 @@ pub fn play(
                                 summit_intro = Some(SummitIntroPreview::new(rooms));
                                 keys = Keys::default();
                             }
-                            if reflection_preview {
+                            if reflection_preview || temple_b_first_red {
                                 keys = Keys::default();
-                                reflection_restarted = true;
+                                input_restarted = true;
                             }
                             grab.reset();
                             terrain = picture(&room)?;
@@ -2105,6 +2148,26 @@ pub fn play(
                             .ok_or("invalid room motion")?,
                         LifecycleEvent::Active,
                     )
+                };
+                let temple_b_stop = if let Some([west, floor]) = temple_b_west {
+                    if room.name != "lvl_a-00" || row.left_bounds || row.side_exit.is_some() {
+                        return Err("Mirror Temple B preview crossed its supported room".into());
+                    }
+                    let [anchor, _] = room
+                        .temple_b_first_red_anchor()
+                        .ok_or("Mirror Temple B preview lost its first actor")?;
+                    Some(temple_b_red_stop(
+                        [west, floor],
+                        anchor,
+                        [
+                            room.actor.horizontal.position(),
+                            room.actor.vertical.axis.position(),
+                        ],
+                        phase,
+                        room.temple_b_first_red_held(),
+                    )?)
+                } else {
+                    None
                 };
                 if phase != LifecycleEvent::Active {
                     heart_cue.invalidate_live_contact(&mut room);
@@ -3047,7 +3110,20 @@ pub fn play(
                         unsafe { SDL_SetWindowTitle(window.0.as_ptr(), status.as_ptr()) };
                     }
                 }
-                if old_site_c_first {
+                if let Some(stop) = temple_b_stop {
+                    if ended || exit.completed {
+                        return Err("Mirror Temple B preview crossed its supported room".into());
+                    }
+                    let title = match stop {
+                        TempleBRedStop::Continue => None,
+                        TempleBRedStop::Held => Some(c"Strawberry debug | First red booster held: preview ends here, R to reset"),
+                        TempleBRedStop::WestBoundary => Some(c"Strawberry debug | Mirror Temple B west preview boundary, R to reset"),
+                    };
+                    if let Some(title) = title {
+                        ended = true;
+                        unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
+                    }
+                } else if old_site_c_first {
                     if room.name != "lvl_00" || ended || exit.completed {
                         return Err("Old Site C preview crossed its supported room".into());
                     }
@@ -3546,5 +3622,46 @@ mod tests {
         a.update(Direction::Right, true, 1.0, 0.0);
         assert!(!a.left);
         assert_eq!(a.pose.frame(a.ticks), 9);
+    }
+}
+
+#[cfg(test)]
+mod temple_b_red_stop_tests {
+    use super::*;
+    #[test]
+    fn endpoint_separates_progress_hold_soft_miss_and_hard_rejection() {
+        let gate = |x, y, phase, hold| temple_b_red_stop([200, 140], 249, [x, y], phase, hold);
+        assert_eq!(
+            gate(200, 140, LifecycleEvent::Active, false),
+            Ok(TempleBRedStop::Continue)
+        );
+        assert_eq!(
+            gate(241, 140, LifecycleEvent::Active, false),
+            Ok(TempleBRedStop::Continue)
+        );
+        assert_eq!(
+            gate(242, 140, LifecycleEvent::Active, false),
+            Ok(TempleBRedStop::WestBoundary)
+        );
+        assert_eq!(
+            gate(242, 140, LifecycleEvent::Active, true),
+            Ok(TempleBRedStop::Held)
+        );
+        assert_eq!(
+            gate(261, 188, LifecycleEvent::Active, false),
+            Ok(TempleBRedStop::WestBoundary)
+        );
+        assert!(gate(262, 140, LifecycleEvent::Active, true).is_err());
+        assert!(gate(200, 189, LifecycleEvent::Active, false).is_err());
+        assert!(gate(157, 140, LifecycleEvent::Active, false).is_err());
+        for phase in [
+            LifecycleEvent::Died,
+            LifecycleEvent::Absent,
+            LifecycleEvent::Spawned,
+            LifecycleEvent::Recovering,
+            LifecycleEvent::ControlsReady,
+        ] {
+            assert!(gate(200, 140, phase, false).is_err());
+        }
     }
 }

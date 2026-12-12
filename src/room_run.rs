@@ -3000,6 +3000,31 @@ impl RoomRun {
         )
     }
 
+    /// Load only the first west red actor for the explicitly qualified B preview.
+    pub fn enable_temple_b_first_red(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("unsupported Mirror Temple B first red preview");
+        if (map.name, self.name.as_str()) != ("5H-MirrorTemple", "lvl_a-00")
+            || self.ordinary_dash.is_none()
+            || !self.red_boosters.is_empty()
+            || self.active_red_booster.is_some()
+            || self.carried_red_booster.is_some()
+        {
+            return Err(BAD);
+        }
+        let spawn = Self::spawn_at(map, &self.name, 0)?;
+        if [
+            self.actor.horizontal.position(),
+            self.actor.vertical.axis.position(),
+        ] != spawn
+        {
+            return Err(BAD);
+        }
+        let room = Self::find_room(map, &self.name)?;
+        self.red_boosters
+            .push(room_booster::RedBooster::load_first_temple_b(room, spawn)?);
+        Ok(())
+    }
+
     /// Enable the outside entrance only for a fresh standalone Epilogue run.
     pub fn enable_epilogue_intro(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
         const BAD: TerrainError = TerrainError("unsupported Epilogue entrance");

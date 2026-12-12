@@ -29,6 +29,127 @@ pub(super) struct RedBooster {
 }
 
 impl RedBooster {
+    pub(super) fn load_first_temple_b(
+        room: &Node<'_>,
+        spawn: [i32; 2],
+    ) -> Result<Self, TerrainError> {
+        const BAD: TerrainError = TerrainError("unsupported Mirror Temple B first red actor");
+        let integer = |n: &Node<'_>, k| {
+            Self::unique_attribute(n, k).and_then(|v| match v {
+                Value::Byte(n) => Some(i32::from(*n)),
+                Value::Short(n) => Some(i32::from(*n)),
+                Value::Int(n) => Some(*n),
+                _ => None,
+            })
+        };
+        let single_group = |name| {
+            let mut groups = room.children.iter().filter(|node| node.name == name);
+            let one = groups.next().ok_or(BAD)?;
+            if groups.next().is_some() {
+                return Err(BAD);
+            }
+            Ok(one)
+        };
+        let ox = integer(room, "x").ok_or(BAD)?;
+        let oy = integer(room, "y").ok_or(BAD)?;
+        let width = integer(room, "width").ok_or(BAD)?;
+        let height = integer(room, "height").ok_or(BAD)?;
+        if !single_group("triggers")?.children.is_empty() {
+            return Err(BAD);
+        }
+        let world_x = |x: i32| ox.checked_add(x).ok_or(BAD);
+        let world_y = |y: i32| oy.checked_add(y).ok_or(BAD);
+        let entities = &single_group("entities")?.children;
+        let mut ids = Vec::new();
+        let mut reds = Vec::new();
+        let mut hazards = Vec::new();
+        let mut other = Vec::new();
+        for entity in entities {
+            let id = integer(entity, "id").ok_or(BAD)?;
+            let x = integer(entity, "x").ok_or(BAD)?;
+            let y = integer(entity, "y").ok_or(BAD)?;
+            if ids.contains(&id)
+                || !entity.children.is_empty()
+                || !(0..width).contains(&x)
+                || !(0..height).contains(&y)
+            {
+                return Err(BAD);
+            }
+            ids.push(id);
+            match entity.name {
+                "player" => (),
+                "booster" => {
+                    if !matches!(
+                        Self::unique_attribute(entity, "red"),
+                        Some(Value::Bool(true))
+                    ) {
+                        return Err(BAD);
+                    }
+                    reds.push([world_x(x)?, world_y(y)?]);
+                }
+                "spikesUp" | "spikesDown"
+                    if integer(entity, "width").is_some_and(|n| n > 0 && n <= width - x) =>
+                {
+                    hazards.push(world_x(x)?)
+                }
+                "spikesLeft" | "spikesRight"
+                    if integer(entity, "height").is_some_and(|n| n > 0 && n <= height - y) =>
+                {
+                    hazards.push(world_x(x)?)
+                }
+                "dashSwitchV"
+                    if matches!(
+                        Self::unique_attribute(entity, "ceiling"),
+                        Some(Value::Bool(true))
+                    ) =>
+                {
+                    other.push(world_x(x)?)
+                }
+                "templeGate" if matches!(Self::unique_attribute(entity, "type"), Some(Value::Text(t)) if t == "NearestSwitch") => {
+                    other.push(world_x(x)?)
+                }
+                _ => return Err(BAD),
+            }
+        }
+        reds.sort_unstable_by_key(|r| r[0]);
+        let (&first, remaining) = reds.split_first().ok_or(BAD)?;
+        // The private proven sweep starts at the real west spawn. Ensure
+        // there is room for its entire fail-closed envelope, bolstered by
+        // explicit clearance from every remaining gameplay actor.
+        let dx = first[0].checked_sub(spawn[0]).ok_or(BAD)?;
+        let dy = first[1].checked_sub(spawn[1]).ok_or(BAD)?;
+        let limit = first[0].checked_add(12).ok_or(BAD)?;
+        if !(40..=55).contains(&dx)
+            || !(-25..=-5).contains(&dy)
+            || hazards.is_empty()
+            || i64::from(spawn[0]) - 47 < i64::from(ox)
+            || i64::from(limit) + 5 >= i64::from(world_x(width)?)
+            || i64::from(spawn[1]) - 118 < i64::from(oy)
+            || i64::from(spawn[1]) + 49 >= i64::from(world_y(height)?)
+            || hazards
+                .into_iter()
+                .any(|x| i64::from(x) - i64::from(limit) < 16)
+            || other
+                .into_iter()
+                .any(|x| i64::from(x) - i64::from(limit) < 24)
+            || remaining
+                .iter()
+                .any(|r| i64::from(r[0]) - i64::from(limit) < 17)
+        {
+            return Err(BAD);
+        }
+        Ok(Self {
+            anchor: first,
+            phase: RedPhase::Ready,
+        })
+    }
+
+    fn unique_attribute<'a, 'n>(node: &'n Node<'a>, key: &str) -> Option<&'n Value<'a>> {
+        let mut fields = node.attributes.iter().filter(|(k, _)| *k == key);
+        let value = &fields.next()?.1;
+        fields.next().is_none().then_some(value)
+    }
+
     pub(super) fn load(room: &Node<'_>, name: &str) -> Result<Vec<Self>, TerrainError> {
         const BAD: TerrainError = TerrainError("invalid red booster");
         room.children
@@ -299,6 +420,26 @@ impl RoomRun {
             control.button_buffer = 0.0;
         }
         true
+    }
+
+    fn single_red_actor(&self) -> Option<&RedBooster> {
+        match self.red_boosters.as_slice() {
+            [actor] => Some(actor),
+            _ => None,
+        }
+    }
+
+    /// The one actor of the opted-in, independently qualified preview.
+    pub fn temple_b_first_red_anchor(&self) -> Option<[i32; 2]> {
+        self.single_red_actor().map(|actor| actor.anchor)
+    }
+
+    /// First true hold, without advancing this actor to launch.
+    pub fn temple_b_first_red_held(&self) -> bool {
+        self.active_red_booster == Some(0)
+            && self
+                .single_red_actor()
+                .is_some_and(|actor| actor.phase == RedPhase::Holding(0))
     }
 
     pub(super) fn red_booster_driving(&self) -> bool {
@@ -1145,6 +1286,124 @@ mod tests {
                 }
                 assert_eq!(exited, switch_at);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod temple_b_first_red_tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    const SPAWN: [i32; 2] = [1060, -88];
+    fn node(
+        name: &'static str,
+        attrs: Vec<(&'static str, Value<'static>)>,
+        children: Vec<Node<'static>>,
+    ) -> Node<'static> {
+        Node {
+            name,
+            attributes: attrs,
+            children,
+        }
+    }
+    fn entity(
+        name: &'static str,
+        id: i32,
+        x: i32,
+        y: i32,
+        mut attrs: Vec<(&'static str, Value<'static>)>,
+    ) -> Node<'static> {
+        attrs.extend([
+            ("id", Value::Int(id)),
+            ("x", Value::Int(x)),
+            ("y", Value::Int(y)),
+        ]);
+        node(name, attrs, vec![])
+    }
+    fn room() -> Node<'static> {
+        node(
+            "level",
+            vec![
+                ("x", Value::Int(1000)),
+                ("y", Value::Int(-220)),
+                ("width", Value::Int(400)),
+                ("height", Value::Int(240)),
+            ],
+            vec![
+                node(
+                    "entities",
+                    vec![],
+                    vec![
+                        entity("booster", 7, 188, 144, vec![("red", Value::Bool(true))]),
+                        entity("spikesLeft", 5, 210, 120, vec![("height", Value::Int(8))]),
+                        entity("booster", 3, 108, 116, vec![("red", Value::Bool(true))]),
+                        entity(
+                            "dashSwitchV",
+                            6,
+                            220,
+                            16,
+                            vec![("ceiling", Value::Bool(true))],
+                        ),
+                        entity(
+                            "templeGate",
+                            9,
+                            260,
+                            16,
+                            vec![("type", Value::Text(Cow::Borrowed("NearestSwitch")))],
+                        ),
+                    ],
+                ),
+                node("triggers", vec![], vec![]),
+            ],
+        )
+    }
+    fn set(node: &mut Node<'static>, key: &str, value: Value<'static>) {
+        node.attributes
+            .iter_mut()
+            .find(|(k, _)| *k == key)
+            .unwrap()
+            .1 = value;
+    }
+    #[test]
+    fn westmost_typed_red_becomes_one_ready_actor_independent_of_order() {
+        let mut r = room();
+        for _ in 0..2 {
+            let actor = RedBooster::load_first_temple_b(&r, SPAWN).unwrap();
+            assert_eq!(actor.anchor, [1108, -104]);
+            assert!(actor.phase == RedPhase::Ready);
+            r.children[0].children.reverse();
+        }
+    }
+    #[test]
+    fn rejects_ties_malformed_roles_duplicate_fields_and_unsafe_overlaps() {
+        for case in 0..13 {
+            let mut r = room();
+            let nodes = &mut r.children[0].children;
+            match case {
+                0 => set(&mut nodes[0], "x", Value::Int(108)),
+                1 => set(&mut nodes[0], "x", Value::Int(135)),
+                2 => nodes[1].name = "unknown_actor",
+                3 => set(&mut nodes[2], "red", Value::Bool(false)),
+                4 => nodes[2].attributes.push(("red", Value::Bool(true))),
+                5 => nodes[3].attributes.push(("ceiling", Value::Bool(true))),
+                6 => nodes[4]
+                    .attributes
+                    .push(("type", Value::Text(Cow::Borrowed("NearestSwitch")))),
+                7 => set(&mut nodes[1], "height", Value::Int(-1)),
+                8 => set(&mut nodes[1], "x", Value::Int(130)),
+                9 => set(&mut nodes[3], "x", Value::Int(140)),
+                10 => set(&mut nodes[1], "id", Value::Int(7)),
+                11 => nodes[2].attributes.push(("x", Value::Int(108))),
+                12 => r.children[1]
+                    .children
+                    .push(node("unknown_trigger", vec![], vec![])),
+                _ => unreachable!(),
+            }
+            assert!(
+                RedBooster::load_first_temple_b(&r, SPAWN).is_err(),
+                "accepted {case}"
+            );
         }
     }
 }
