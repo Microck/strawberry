@@ -247,6 +247,14 @@ and saved its fifth preview clear. Two chapter-entry replays also reached
 results. This is a Strawberry preview save, not an original save or
 full chapter parity.
 
+## Forsaken City B opening
+
+`play-side-preview <content-dir> 1 B --city-b-onward` starts at the
+authored City B entry with ordinary movement and dash. Take the first
+upward exit to reach the next room and regain ordinary control there.
+The preview does not follow another exit, unlock the side, or change
+campaign progress. The side preview without this flag is unchanged.
+
 ## Golden Ridge B opening
 
 `play-side-preview <content-dir> 4 B --ridge-b-onward` starts at the
