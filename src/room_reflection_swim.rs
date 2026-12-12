@@ -42,6 +42,12 @@ enum Leg {
 
 // Only the first westbound attack. Continuous motion and the rounded
 // collision body are distinct, including on the turn against the wall.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SwimMode {
+    OpeningRoom,
+    OnwardPreview,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Travel {
     home: i32,
@@ -289,9 +295,11 @@ impl Travel {
 }
 
 pub(super) struct Swim {
+    mode: SwimMode,
     travel: Option<Travel>,
     bank: [i32; 2],
     first_entry: Option<(i32, PixelAxis)>,
+    west_route: bool,
     bank_jump: BankJump,
     water: RoomWater,
     surface: i32,
@@ -316,6 +324,19 @@ impl RoomRun {
     /// Opt in on a new standalone room before its first dash-button lifecycle update.
     /// Unsupported water contacts stop the preview. There is no save or transfer.
     pub fn enable_reflection_swim(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        self.enable_reflection_mode(map, SwimMode::OpeningRoom)
+    }
+
+    /// Opt in to the bounded dry-bank climb and first ordinary upper exit.
+    pub fn enable_reflection_onward_preview(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        self.enable_reflection_mode(map, SwimMode::OnwardPreview)
+    }
+
+    fn enable_reflection_mode(
+        &mut self,
+        map: &Map<'_>,
+        mode: SwimMode,
+    ) -> Result<(), TerrainError> {
         if (map.name, self.name.as_str()) != ("6-Reflection", "lvl_00")
             || self.reflection_swim.is_some()
             || self.ordinary_dash.is_none_or(|dash| {
@@ -360,12 +381,14 @@ impl RoomRun {
             return Err(UNSUPPORTED);
         }
         self.reflection_swim = Some(Swim {
+            mode,
             travel: None,
             water,
             surface,
             phase: Phase::Bank,
             bank: [x, y],
             first_entry: None,
+            west_route: false,
             bank_jump: BankJump::Waiting,
         });
         Ok(())
@@ -406,7 +429,8 @@ impl RoomRun {
         let result = match (error, result) {
             (Some(reason), _) | (_, Err(reason)) => Err(reason),
             (None, Ok((row, LifecycleEvent::Active)))
-                if !row.left_bounds && row.side_exit.is_none() =>
+                if !row.left_bounds
+                    && (row.side_exit.is_none() || swim.qualified_up(self, row)) =>
             {
                 Ok((row, LifecycleEvent::Active))
             }
@@ -428,6 +452,20 @@ fn blocked(run: &RoomRun, probe: CollisionProbe, x: i32, y: i32) -> bool {
 }
 
 impl Swim {
+    fn qualified_up(&self, run: &RoomRun, row: RoomTick) -> bool {
+        self.mode == SwimMode::OnwardPreview
+            && self.west_route
+            && self.phase == Phase::Ordinary
+            && self.travel.as_ref().is_some_and(|t| t.leg == Leg::Home)
+            && !row.left_bounds
+            && row.side_exit == Some(super::SideExit::Up)
+            && run.actor.horizontal.position().checked_sub(run.bounds.left) == Some(164)
+            && run
+                .side_neighbor(super::SideExit::Up)
+                .is_some_and(|(name, _)| name == "lvl_01")
+            && self.probe(run.actor) == Ok(StandingWaterProbe::ShiftedMiss)
+    }
+
     fn probe(&self, actor: NormalLocomotion) -> Result<StandingWaterProbe, TerrainError> {
         self.water
             .probe_standing(actor.horizontal.position(), actor.vertical.axis.position())
@@ -440,6 +478,51 @@ impl Swim {
         grip: GripInput,
         buttons: DashButtons,
     ) -> Result<RoomTick, TerrainError> {
+        // The separate onward preview uses ordinary movement only on the
+        // dry western approach after the crusher has returned Home.
+        let x = run.actor.horizontal.position();
+        let y = run.actor.vertical.axis.position();
+        let shaft_departure = self.west_route
+            && buttons.crouch == Default::default()
+            && y <= run.bounds.top + 112
+            && x - run.bounds.left <= 181;
+        if self.mode == SwimMode::OnwardPreview
+            && self.phase == Phase::Ordinary
+            && self.travel.as_ref().is_some_and(|t| t.leg == Leg::Home)
+            && (buttons == DashButtons::default() || shaft_departure)
+        {
+            if !self.west_route
+                && grip.held
+                && grip.motion == super::ClimbMotion::Up
+                && input.direction == Direction::Left
+                && !input.jump_held
+                && x - run.bounds.left <= 132
+                && full_terrain_support(run)
+                && blocked(run, CollisionProbe::Horizontal, x - 1, y)
+            {
+                self.west_route = true;
+            }
+
+            if self.west_route {
+                if x - run.bounds.left > 200
+                    || run.collider_height() != 11
+                    || !run.in_bounds()
+                    || run.ended
+                {
+                    return Err(TRAVEL);
+                }
+                let row = run
+                    .step_dash_button(input, grip, false, Some(buttons))
+                    .ok_or(TRAVEL)?;
+                if row.left_bounds
+                    || (row.side_exit.is_some() && !self.qualified_up(run, row))
+                    || self.probe(run.actor)? != StandingWaterProbe::ShiftedMiss
+                {
+                    return Err(TRAVEL);
+                }
+                return Ok(row);
+            }
+        }
         if self.phase == Phase::Stopped
             || run.attached()
             || run.collider_height() != 11
