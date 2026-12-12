@@ -376,6 +376,51 @@ impl RoomCollision {
         Ok(())
     }
 
+    // The standalone Reflection preview moves the very same body that
+    // accepted the attack. All other uses keep the staged face stationary.
+    pub(crate) fn reflection_body(&self) -> Option<(SolidRect, bool)> {
+        let block = self.reflection_crush.as_ref()?;
+        Some((block.rect, block.struck.get()))
+    }
+
+    pub(crate) fn reflection_barriers(&self) -> Option<&[DashBlock; 2]> {
+        let blocks: &[DashBlock; 2] = self.dash_blocks.as_deref()?.try_into().ok()?;
+        blocks
+            .iter()
+            .all(|b| !b.can_dash && b.persistent_id.is_none())
+            .then_some(blocks)
+    }
+
+    pub(crate) fn reflection_wall(&self, body: SolidRect) -> bool {
+        self.other_solid_at(body.left, body.top, body.right, body.bottom)
+    }
+
+    pub(crate) fn commit_reflection_travel(
+        &mut self,
+        body: SolidRect,
+        broken: Option<usize>,
+    ) -> Option<()> {
+        let block = self.reflection_crush.as_mut()?;
+        if !block.struck.get() {
+            return None;
+        }
+        if let Some(index) = broken {
+            let barrier = self.dash_blocks.as_mut()?.get_mut(index)?;
+            if !barrier.intact
+                || barrier.can_dash
+                || barrier.persistent_id.is_some()
+                || !barrier
+                    .rect
+                    .overlaps(body.left, body.top, body.right, body.bottom)
+            {
+                return None;
+            }
+            barrier.intact = false;
+        }
+        block.rect = body;
+        Some(())
+    }
+
     pub(crate) fn arm_reflection_attack(&self, right: bool) {
         if let Some(block) = &self.reflection_crush {
             // Fixed-step staging: the distinct 0.3s attack survives

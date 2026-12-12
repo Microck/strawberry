@@ -340,6 +340,7 @@ struct PreviewOptions<'a> {
     dream_dash: bool,
     follow: bool,
     ordinary_dash: bool,
+    reflection_swim: bool,
     campaign: bool,
     summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
     core_closed: bool,
@@ -365,6 +366,7 @@ fn play_room(
     }
     let (mut atlas, mut graphics, mut story, mut city_story, mut ordinary_dash) =
         (None, None, None, None, false);
+    let mut reflection_swim = false;
     let mut dormant_dreams = false;
     let mut dream_dash = false;
     let mut grab_mode = None;
@@ -379,6 +381,7 @@ fn play_room(
             Some("--story-content") if story.is_none() && !ordinary_dash => {
                 story = Some(args.next().ok_or_else(usage)?)
             }
+            Some("--reflection-swim") if !follow && !reflection_swim => reflection_swim = true,
             Some("--ordinary-dash") if !ordinary_dash && story.is_none() => ordinary_dash = true,
             Some("--city-content") if city_story.is_none() && story.is_none() => {
                 city_story = Some(args.next().ok_or_else(usage)?)
@@ -392,6 +395,9 @@ fn play_room(
             }
             _ => return Err(usage()),
         }
+    }
+    if reflection_swim && (!ordinary_dash || city_story.is_some() || dormant_dreams || dream_dash) {
+        return Err(usage());
     }
     if (city_story.is_some() || dormant_dreams || dream_dash) && !ordinary_dash {
         return Err(usage());
@@ -409,10 +415,15 @@ fn play_room(
             .and_then(|v| v.parse::<i32>().ok())
             .ok_or("invalid position")
     };
+    let [x, y] = if reflection_swim && required[2] == "spawn" && required[3] == "0" {
+        strawberry_parity::room_run::RoomRun::spawn_at(&map, room, 0).map_err(|e| e.to_string())?
+    } else {
+        [coord(2)?, coord(3)?]
+    };
     let actor = NormalLocomotion {
-        horizontal: PixelAxis::new(coord(2)?),
+        horizontal: PixelAxis::new(x),
         horizontal_speed: 0.0,
-        vertical: NormalVertical::new(PixelAxis::new(coord(3)?), 0.0),
+        vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
     };
     play_viewport(
         &map,
@@ -434,6 +445,7 @@ fn play_room(
             dream_dash,
             follow,
             ordinary_dash,
+            reflection_swim,
             campaign: false,
             summit_intro: None,
             core_closed: false,
@@ -724,6 +736,7 @@ fn play_chapter(
             farewell_intro: matches!(chapter, PreviewChapter::Farewell).then_some(content),
             follow: !summit_geometry && !matches!(chapter, PreviewChapter::Farewell),
             ordinary_dash: !prologue,
+            reflection_swim: false,
             campaign,
             summit_intro,
             core_closed: false,
@@ -931,6 +944,11 @@ fn play_viewport(
                 viewport
                     .enable_dash_blocks(map)
                     .map_err(|e| e.to_string())?;
+                if options.reflection_swim {
+                    viewport
+                        .enable_reflection_swim(map)
+                        .map_err(|e| e.to_string())?;
+                }
                 viewport
                     .enable_dash_refills(map)
                     .map_err(|e| e.to_string())?;
@@ -992,6 +1010,7 @@ fn run() -> Result<ExitCode, String> {
             #[cfg(all(feature = "sdl2", target_os = "linux"))]
             {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
+                println!("usage: strawberry-parity play-room <map.bin> lvl_00 spawn 0 --ordinary-dash --reflection-swim");
                 println!("usage: strawberry-parity play-core-closed-preview <content-dir>");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
                 println!("usage: strawberry-parity {SIDE_PREVIEW_USAGE} {GRAB_MODE_USAGE}");

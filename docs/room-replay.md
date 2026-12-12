@@ -400,3 +400,27 @@ The next ordinary confirmation reaches the second page boundary without
 releasing the player. The remainder of the dialogue, the later walk, and
 the ending are not implemented. The original follow-on motion comparison
 is a separate reference, not a Rust acceptance result.
+
+## Reflection opening room preview
+
+Build the Linux CLI with SDL2, then pass the map from your own local
+Celeste installation. The command starts from the authored first spawn:
+
+```sh
+cargo build --locked --features sdl2
+target/debug/strawberry-parity play-room "$CELESTE_CONTENT/Maps/6-Reflection.bin" \
+  lvl_00 spawn 0 --ordinary-dash --reflection-swim
+```
+
+Arrows steer and aim, Space jumps, and X dashes. Press R to restart and
+release and press any held controls again after restart. Esc exits.
+The gray-blue rectangle is the moving collider; the brown rectangles
+are the breakable barriers.
+
+This is an opt-in preview of one route through Reflection's opening
+room, including the swim, first crush-block movement, and supported ride
+or dismount. Unsupported inputs or contacts stop the preview. It does
+not reach the upper exit or continue to the next room, change campaign
+progress, or write a save. The moving-block ride was checked in the Rust
+SDL preview, not against the original game. Maps and other game assets
+are not included.

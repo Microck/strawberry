@@ -1164,6 +1164,10 @@ impl Renderer {
             )
             .chain(room.dash_refill_markers().map(|r| (r, (98, 228, 213))))
             .chain(room.dash_block_rectangles().map(|r| (r, (188, 144, 110))))
+            .chain(
+                room.reflection_crush_rectangle()
+                    .map(|r| (r, (143, 163, 186))),
+            )
             .chain(room.crumble_rectangles().map(|(r, warning)| {
                 (
                     r,
@@ -1564,6 +1568,7 @@ pub fn play(
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
     let mut room = load()?;
+    let reflection_preview = room.reflection_crush_rectangle().is_some();
     use strawberry_parity::room_summit_intro::{
         SummitIntroEvent, SummitIntroPhase, SummitIntroPreview,
     };
@@ -1742,6 +1747,7 @@ pub fn play(
     }
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     loop {
+        let mut reflection_restarted = false;
         let mut event = Event { pad: [0; 7] };
         while unsafe { SDL_PollEvent(&mut event) } == 1 {
             // SDL always writes the event type at offset zero. SDL_KeyboardEvent stores
@@ -1753,7 +1759,13 @@ pub fn play(
                     let bytes = unsafe { event.bytes };
                     let scancode = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
                     let held = kind == EVENT_KEY_DOWN;
-                    if summit_intro.is_some() && held && bytes[13] != 0 {
+                    if (summit_intro.is_some() || reflection_preview) && held && bytes[13] != 0 {
+                        continue;
+                    }
+                    // A Reflection reset starts from all controls released. Do
+                    // not admit events in the restart's current poll batch;
+                    // a later non-repeat press is a new deliberate input.
+                    if reflection_restarted && scancode != SCAN_ESCAPE {
                         continue;
                     }
                     match scancode {
@@ -1777,6 +1789,10 @@ pub fn play(
                             if let Some(rooms) = summit_rooms {
                                 summit_intro = Some(SummitIntroPreview::new(rooms));
                                 keys = Keys::default();
+                            }
+                            if reflection_preview {
+                                keys = Keys::default();
+                                reflection_restarted = true;
                             }
                             grab.reset();
                             terrain = picture(&room)?;

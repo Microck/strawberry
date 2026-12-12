@@ -58,6 +58,8 @@ mod room_epilogue_intro;
 mod room_farewell_intro;
 #[path = "room_ordinary_dash.rs"]
 mod room_ordinary_dash;
+#[path = "room_reflection_swim.rs"]
+mod room_reflection_swim;
 #[path = "room_swap.rs"]
 mod room_swap;
 #[path = "room_temple_crystal.rs"]
@@ -518,6 +520,7 @@ pub struct RoomRun {
     bridge_rescue: Option<BridgeRescue>,
     bridge_dash: Option<BridgeTutorialDash>,
     ordinary_dash: Option<DashControl>,
+    reflection_swim: Option<room_reflection_swim::Swim>,
     broken_dash_blocks: BTreeMap<String, BTreeSet<i32>>,
     up_handoff: Option<UpHandoff>,
     down_handoff: Option<DownHandoff>,
@@ -932,6 +935,7 @@ impl RoomRun {
             bridge_rescue: BridgeRescue::load(room, bounds.left, bounds.top),
             bridge_dash: None,
             ordinary_dash: None,
+            reflection_swim: None,
             broken_dash_blocks: BTreeMap::new(),
             up_handoff: None,
             down_handoff: None,
@@ -2976,6 +2980,9 @@ impl RoomRun {
         grip: GripInput,
         buttons: DashButtons,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
+        if self.reflection_swim.is_some() {
+            return self.step_reflection_swim(map, input, grip, buttons);
+        }
         self.advance_lifecycle(
             map,
             input,
