@@ -150,17 +150,38 @@ they do not verify the c-09 exit.
 
 ## Golden Ridge gondola
 
-The Linux preview loads the stationary gondola floor in the last room. The
-first scripted walk takes control beyond the station's approach threshold
-and stops on the car. Three Enter cues stand in for the unported dialogue
-and play the step aside, boarding, and first ride. The midpoint comes from
-the authored rail. A fourth Enter cue at midspan starts the active breathing
-preview with a centered feather. Hold Space to rise, release to fall, and
-keep the feather in the moving band until the meter is full. The car and
-passenger stay parked during the trial, and Enter cannot skip it. Afterward,
-another Enter cue resumes the ride to the far dock. Enter there walks onto
-land, and Enter again plays the short step back before the preview wipe and
-results. The original dialogue, tutorial, and fade remain unported.
+Run `cargo run --locked --offline --features sdl2 -- play-ridge-preview <content-dir>`
+on Linux. The walk starts as you cross the approach threshold in the
+last room and stops on the car. Press Enter at each of the three stops to
+step aside, board and start the first ride. When the car stops midway,
+choose one of two paths.
+
+- **Space starts the guided preview.** Release Space. Watch the short
+  center band shrink and the taller band grow. Once it stops growing,
+  press Space again. If you pressed early, release and press again.
+  The feather starts moving as the wide practice band appears. Hold
+  Space to rise and release to fall. Keep the feather near the middle.
+  After about five seconds, the scoring target opens when the feather
+  is inside the practice band. If you drift out, steer back in.
+- **Enter starts the existing active-only preview.** The window title
+  still advertises this shortcut. It starts the moving target immediately.
+
+Keep the feather in the moving band until the meter fills. Enter cannot
+skip an unfinished trial. Press Enter to resume the ride, again at the
+far dock to walk ashore and once more on shore for the final step, wipe
+and results. The preview keeps the passenger parked during the trial.
+The bands are geometric cues. Earlier dialogue, tutorial delivery, the
+original text and fades, and the passenger's idle motion remain unported.
+
+The guided entrance explicitly supplies the preceding confirmation at
+midpoint. The final guide begins growing 31 updates later and finishes
+at +44. Only a fresh Jump after that update confirms. Steering begins
+18 updates after confirmation, with its direction sampled at first motion.
+The first eligibility check is 302 updates after first motion and uses
+the post-motion position. The preview includes both edges of the
+300-pixel half-height practice band and carries continuous centering into
+the first scoring update. The exact inclusive edges and how the original
+retains centering are model assumptions.
 
 Six controlled original Linux 1.4.0.0 and Rust cases matched rounded player
 position, movement speed within 0.001 pixels per second, and entry control
@@ -177,9 +198,24 @@ after each cue, not original dialogue timing or the complete chapter.
 An ordinary blank-save Linux campaign reached the midpoint with four prior
 preview clears, as did two separate Golden Ridge chapter-entry replays.
 
-With one observed initial active-state snapshot per run, the Rust trial
-matched 5,025 active updates across a staged original success and a separate
-extended miss and recovery. Feather position and speed, thrust, target
+The guided Rust route was also checked against earlier staged Linux
+measurements using the same steering inputs after the preview handoff.
+With centered input the panel opened on the first eligible update and
+progress began one update later ([#808](https://github.com/Microck/strawberry/issues/808)).
+A sustained miss kept the panel closed. Recovery opened it on reentry
+and first earned progress 147 updates later. Releasing after that same
+opening earned none through the end of the comparison
+([#676](https://github.com/Microck/strawberry/issues/676)).
+A reversal on the exact update that ends a coast now leaves the feather
+stopped until the next update. This reproduced both outside positions
+at the first eligibility check when the final confirmation moved by six
+updates ([#767](https://github.com/Microck/strawberry/issues/767)).
+These checks cover selected milestones after the handoff.
+
+Before the coast correction, an earlier comparison seeded the Rust trial
+from one observed active-state snapshot per run. It matched 5,025 updates
+across a staged original success and a separate extended miss and recovery.
+Feather position and speed, thrust, target
 height, dwell, and score matched exactly; target center differed by at most
 0.000031 pixels. Subsequent inputs were just the held button and update step.
 That comparison does not include the tutorial, fade, or starting the Rust
