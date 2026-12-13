@@ -43,7 +43,7 @@ ALLOWED = {
     "src/dash.rs", "tests/dash.rs", "docs/ordinary-dash.md",
     "src/spikes.rs", "tests/spikes.rs", "src/spring.rs", "src/zip_mover.rs", "tests/zip_mover.rs", "src/crumble.rs", "src/refill.rs",
     "src/falling.rs", "docs/falling-blocks.md",
-    "src/campaign.rs", "src/dream_path.rs", "src/pursuit.rs",
+    "src/campaign.rs", "tests/campaign_cold_cli.rs", "src/dream_path.rs", "src/pursuit.rs",
     "src/sdl_audio.rs", "src/sdl_menu.rs", "src/sdl_gameplay_pad.rs", "src/switch_gate.rs",
     "src/phone_scene.rs",
     "src/room_lock.rs",
