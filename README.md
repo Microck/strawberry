@@ -21,11 +21,11 @@ Other verified routes catch all three `b-03` boosters and reach the optional
 Other replays reach the lower a-05 passage and activate the three swap blocks
 in a-02.
 The staged Old Site route also matches the post-wake handoff into `end_1`.
-To save Old Site A’s earned heart in the linked Rust preview, launch
-`play-campaign-preview <content-dir> <new.strawberry> --old-site-save-quit`
-on Linux x86-64. Start with a new save path. After earning the heart, press
-P, select **Save & Quit**, and press Enter. Pressing Esc or closing the
-window does not save the heart. Reopen the saved slot without the flag.
+To save Old Site A’s earned heart in the linked Rust preview, run
+`cargo run --features sdl2 -- play-campaign-preview <content-dir> <new.strawberry> --old-site-save-quit`
+on Linux x86-64 with a new save path. Dash through the marked heart, press
+P, select **Save & Quit**, and press Enter. Esc cancels the pause; closing
+the window does not save the heart. Reopen the slot without the flag.
 In Golden Ridge, Enter stands in for gondola dialogue. Hold Space to rise
 and release to fall during the breathing trial; the original tutorial is
 not implemented. Run either chapter on its own with

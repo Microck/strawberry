@@ -875,6 +875,62 @@ impl Renderer {
         check(unsafe { SDL_RenderFillRect(self.0.as_ptr(), &rect) })
     }
 
+    fn draw_old_site_target(
+        &self,
+        bounds: [i32; 4],
+        [origin_x, origin_y]: [i64; 2],
+    ) -> Result<(), String> {
+        let [l, t, r, b] = bounds.map(i64::from);
+        let put = |x: i64, y: i64, w: i64, h: i64| {
+            let left = (x - origin_x).max(0);
+            let top = (y - origin_y).max(0);
+            let right = (x + w - origin_x).min(i64::from(WIDTH));
+            let bottom = (y + h - origin_y).min(i64::from(HEIGHT));
+            if left < right && top < bottom {
+                self.fill(
+                    left as i32,
+                    top as i32,
+                    (right - left) as i32,
+                    (bottom - top) as i32,
+                )?;
+            }
+            Ok::<(), String>(())
+        };
+        self.color((237, 172, 226))?;
+        for x in [l, r - 5] {
+            for y in [t, b - 1] {
+                put(x, y, 5, 1)?;
+            }
+        }
+        for x in [l, r - 1] {
+            for y in [t + 1, b - 5] {
+                put(x, y, 1, 4)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_old_site_earned(&self) -> Result<(), String> {
+        let x = WIDTH / 2 - 9;
+        self.color((31, 41, 57))?;
+        self.fill(x, 6, 18, 12)?;
+        self.color((105, 223, 186))?;
+        for (dx, dy) in [
+            (0, 2),
+            (1, 3),
+            (2, 4),
+            (3, 5),
+            (4, 4),
+            (5, 3),
+            (6, 2),
+            (7, 1),
+            (8, 0),
+        ] {
+            self.fill(x + 4 + dx, 9 + dy, 1, 2)?;
+        }
+        Ok(())
+    }
+
     fn draw_gondola_breath(&self, view: BreathView) -> Result<(), String> {
         let middle = WIDTH / 2;
         let y = |offset: f32| HEIGHT / 2 - 7 + (offset * 0.145).round() as i32;
@@ -1210,6 +1266,9 @@ impl Renderer {
                     (bottom - top) as i32,
                 )?;
             }
+        }
+        if let Some(bounds) = room.old_site_registration_bounds() {
+            self.draw_old_site_target(bounds, [origin_x, origin_y])?;
         }
         let local = |x: i64, y: i64| {
             (
@@ -2037,6 +2096,7 @@ pub fn play(
     }
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     let mut pause = None::<preview_pause_save::Pause<'_>>;
+    let mut resume_escape = preview_pause_save::ResumeEscape::default();
     let mut earned = None;
     let mut registration = old_site_save;
     let mut pause_focused = true;
@@ -2054,12 +2114,13 @@ pub fn play(
                     ridge_space_edge = false;
                     ridge_focused = false;
                     pause_focused = false;
+                    resume_escape.focus_lost();
                     if let Some(p) = pause.as_mut() {
                         p.focus(false);
                     }
                 }
                 EVENT_WINDOW
-                    if (ridge_first || registration.is_some())
+                    if (ridge_first || old_site_save.is_some())
                         && unsafe { event.bytes[12] } == FOCUS_GAINED =>
                 {
                     // SDL_WINDOWEVENT_FOCUS_GAINED starts a new eligible edge.
@@ -2074,12 +2135,18 @@ pub fn play(
                     let scancode = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
                     let held = kind == EVENT_KEY_DOWN;
                     let repeat = bytes[13] != 0;
+                    if old_site_save.is_some()
+                        && resume_escape.consumes(scancode, held, repeat, pause_focused)
+                    {
+                        continue;
+                    }
                     if let Some(p) = pause.as_mut() {
                         if scancode == SCAN_R && held && !repeat && pause_focused {
                             pause = None; // Fall through to the same ordinary reset.
                         } else {
                             match p.event(scancode, held, repeat, earned.is_some()) {
                                 Some(preview_pause_save::Decision::Resume) => {
+                                    resume_escape.resumed_with(scancode);
                                     pause = None;
                                     keys = Keys::default();
                                     input_restarted = true;
@@ -3793,6 +3860,9 @@ pub fn play(
                 if let Some(title) = title {
                     unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
                 }
+            }
+            if earned.is_some() && player_visible {
+                renderer.draw_old_site_earned()?;
             }
             let rendered_cue = heart_cue.draw(&renderer, &room, player_visible)?;
             unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };

@@ -68,6 +68,27 @@ fn single<'n, T>(mut rows: impl Iterator<Item = &'n T>) -> Option<&'n T> {
     let v = rows.next()?;
     rows.next().is_none().then_some(v)
 }
+fn unique_gem_id(list: &Node<'_>, gem: &Node<'_>) -> Option<i32> {
+    let id = coord(gem, "id").filter(|id| *id >= 0)?;
+    for other in list
+        .children
+        .iter()
+        .filter(|other| !std::ptr::eq(*other, gem))
+    {
+        if other
+            .attributes
+            .iter()
+            .filter(|(key, _)| *key == "id")
+            .count()
+            > 1
+            || coord(other, "id") == Some(id)
+        {
+            return None;
+        }
+    }
+    Some(id)
+}
+
 impl RoomRun {
     pub fn attach_old_site_registration(
         &mut self,
@@ -104,16 +125,7 @@ impl RoomRun {
                 return Err(BAD);
             }
         }
-        let id = coord(gem, "id").filter(|i| *i >= 0).ok_or(BAD)?;
-        if entities
-            .children
-            .iter()
-            .filter(|e| coord(e, "id") == Some(id))
-            .count()
-            != 1
-        {
-            return Err(BAD);
-        }
+        let id = unique_gem_id(entities, gem).ok_or(BAD)?;
         let x = coord(gem, "x")
             .and_then(|i| self.bounds.left.checked_add(i))
             .ok_or(BAD)?;
@@ -149,6 +161,14 @@ impl RoomRun {
         });
         Ok(())
     }
+    /// Marker bounds for the current unearned, qualified visit only.
+    pub fn old_site_registration_bounds(&self) -> Option<[i32; 4]> {
+        self.old_site_registration
+            .as_ref()
+            .filter(|producer| !producer.receipt)
+            .map(|producer| producer.gem)
+    }
+
     pub fn finish_old_site_registration(&mut self, actor: &RunSeal) -> Option<Earned> {
         let p = self.old_site_registration.as_mut()?;
         let t = p.pending.take()?;
@@ -166,6 +186,29 @@ impl RoomRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registration_refuses_any_ambiguous_sibling_id() {
+        let entity = |name, ids: &[i32]| Node {
+            name,
+            attributes: ids.iter().map(|id| ("id", Value::Int(*id))).collect(),
+            children: Vec::new(),
+        };
+        for (sibling_ids, expected) in [
+            (&[][..], Some(7)),
+            (&[8][..], Some(7)),
+            (&[7][..], None),
+            (&[8, 7][..], None),
+            (&[8, 9][..], None),
+        ] {
+            let list = Node {
+                name: "entities",
+                attributes: Vec::new(),
+                children: vec![entity("blackGem", &[7]), entity("decor", sibling_ids)],
+            };
+            assert_eq!(unique_gem_id(&list, &list.children[0]), expected);
+        }
+    }
+
     #[test]
     fn seal_rejects_duplicate_wrong_visit_wrong_actor_wrong_gem_and_stale() {
         let a = RunSeal::fresh();
