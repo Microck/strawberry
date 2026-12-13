@@ -91,6 +91,16 @@ Dust recovery and R restart the relevant room and opening respectively.
 Without the flag, Resort C is unchanged, as is Resort B. No later room, save,
 unlock, side clear or original-game match was verified.
 
+### Golden Ridge A first installed gondola page
+
+On Linux x86-64, `play-ridge-first-page-preview <content-dir>` starts at
+the authored standalone first station. Only the real supported arrival opens
+the first page from the local English export. The normal Rust reveal must
+reach its waiting state before a fresh Space closes it. R restores the
+entrance. The provider does not read a profile, invoke a dialogue callback
+or expose a later page. The default preview is unchanged. This tests the
+local Rust dialogue path, not original portrait/layout or callback parity.
+
 ### Golden Ridge C opening-room booster
 
 The opt-in `4 C --ridge-c-first-booster` preview enables ordinary Dash in

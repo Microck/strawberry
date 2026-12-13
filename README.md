@@ -48,6 +48,11 @@ use Dash and the first green booster in Golden Ridge C's opening room.
 The Ridge preview can play its main and heavy-wind themes and background
 ambience with `STRAWBERRY_AUDIO_GAME=/path/to/celeste` (the folder containing
 `Content`). Room-specific layers, the mix, and ending audio remain unverified.
+On Linux x86-64, run `play-ridge-first-page-preview <content-dir>` to
+approach the first Golden Ridge gondola and read its first local English page. Press Space
+after it is ready to close it. R restarts and Esc quits; this mode has no save
+and stops before the next scene event.
+
 Run `play-side-preview <content-dir> 5 B --temple-b-red-return` to
 launch the first red booster upward, land on the west floor, and Dash
 back to recapture it. This preview stays in the opening room. Press R to restart.

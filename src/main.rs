@@ -409,6 +409,7 @@ struct PreviewOptions<'a> {
     old_site_story: Option<&'a Path>,
     resort_intro: Option<&'a Path>,
     ridge_story: Option<&'a Path>,
+    ridge_first_page: Option<&'a sdl_frontend::RidgeFirstContent>,
     mirror_intro: Option<&'a Path>,
     old_site_wake: bool,
     epilogue_intro: Option<&'a Path>,
@@ -518,6 +519,7 @@ fn play_room(
             old_site_story: None,
             resort_intro: None,
             ridge_story: None,
+            ridge_first_page: None,
             mirror_intro: None,
             old_site_wake: false,
             epilogue_intro: None,
@@ -1085,6 +1087,7 @@ fn play_chapter(
             epilogue_intro: matches!(chapter, PreviewChapter::Epilogue).then_some(content),
             resort_intro: matches!(chapter, PreviewChapter::CelestialResort).then_some(content),
             ridge_story: matches!(chapter, PreviewChapter::GoldenRidge).then_some(content),
+            ridge_first_page: None,
             mirror_intro: matches!(chapter, PreviewChapter::MirrorTemple).then_some(content),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
             dream_dash: false,
@@ -1101,6 +1104,52 @@ fn play_chapter(
             old_site_heart: sdl_frontend::OldSiteHeartPreview::Disabled,
         },
     )
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+const RIDGE_FIRST_PAGE_USAGE: &str = "play-ridge-first-page-preview <content-dir>";
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_ridge_first_page_preview(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<ExitCode, String> {
+    use strawberry_parity::{
+        locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
+        vertical::NormalVertical,
+    };
+    let usage = || format!("usage: strawberry-parity {RIDGE_FIRST_PAGE_USAGE}");
+    let directory = args.next().ok_or_else(usage)?;
+    if args.next().is_some() {
+        return Err(usage());
+    }
+    let content = sdl_frontend::RidgeFirstContent::open(Path::new(&directory))?;
+    let bytes = content.map_bytes()?;
+    let map = strawberry_parity::map::decode(&bytes)
+        .map_err(|_| "unsupported Golden Ridge first-station map")?;
+    const ROOM: &str = "lvl_d-10";
+    if map.name != "4-GoldenRidge" {
+        return Err("unsupported Golden Ridge first-station map".into());
+    }
+    let [x, y] = RoomRun::single_spawn(&map, ROOM)
+        .map_err(|_| "unsupported Golden Ridge first-station entrance")?;
+    let actor = NormalLocomotion {
+        horizontal: PixelAxis::new(x),
+        horizontal_speed: 0.0,
+        vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+    };
+    play_viewport(
+        &map,
+        ROOM,
+        actor,
+        None,
+        None,
+        PreviewOptions {
+            ordinary_dash: true,
+            ridge_first_page: Some(&content),
+            ..PreviewOptions::default()
+        },
+    )
+    .map(|_| ExitCode::SUCCESS)
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -1380,6 +1429,11 @@ fn play_viewport(
 ) -> Result<sdl_frontend::PreviewExit, String> {
     use std::cell::Cell;
     use strawberry_parity::room_run::RoomRun;
+    if options.ridge_first_page.is_some()
+        && (options.campaign || options.follow || !options.ordinary_dash)
+    {
+        return Err("first station requires an isolated standalone preview".into());
+    }
     let reflection_path = (options.reflection == Some(ReflectionPreview::Onward))
         .then(|| Cell::new(ReflectionOnwardPath::Opening));
     sdl_frontend::play(
@@ -1387,6 +1441,7 @@ fn play_viewport(
         sdl_frontend::PlayConfig {
             campaign: options.campaign,
             old_site_heart: options.old_site_heart,
+            ridge_first_page: options.ridge_first_page,
             grab_mode: options.grab_mode,
             atlas_dir: atlas,
             graphics_dir: graphics,
@@ -1643,6 +1698,7 @@ fn run() -> Result<ExitCode, String> {
                 println!("usage: strawberry-parity play-room {PLAY_USAGE}");
                 println!("usage: strawberry-parity play-room <map.bin> lvl_00 spawn 0 --ordinary-dash --reflection-swim");
                 println!("usage: strawberry-parity {REFLECTION_ONWARD_USAGE}");
+                println!("usage: strawberry-parity {RIDGE_FIRST_PAGE_USAGE}");
                 println!("{CORE_A_APPROACH_USAGE}");
                 println!("usage: strawberry-parity play-core-closed-preview <content-dir>");
                 println!("usage: strawberry-parity play-old-site-heart-preview <content-dir> {GRAB_MODE_USAGE}");
@@ -1703,6 +1759,8 @@ fn run() -> Result<ExitCode, String> {
         Some("play-resort-preview") => {
             return play_chapter_preview(args, PreviewChapter::CelestialResort)
         }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-ridge-first-page-preview") => return play_ridge_first_page_preview(args),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-ridge-preview") => {
             return play_chapter_preview(args, PreviewChapter::GoldenRidge)
