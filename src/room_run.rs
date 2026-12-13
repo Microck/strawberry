@@ -544,6 +544,7 @@ pub struct RoomRun {
     dead_end_down_portals: Vec<SolidRect>,
     dust_spinners: Vec<DustSpinner>,
     resort_c_preview_dust: bool,
+    resort_c_first_shelf: bool,
     dust_death: bool,
     temple_crystals: Vec<room_temple_crystal::TempleCrystal>,
     temple_crystal_death: bool,
@@ -1016,6 +1017,7 @@ impl RoomRun {
             dead_end_down_portals: Vec::new(),
             dust_spinners: Vec::new(),
             resort_c_preview_dust: false,
+            resort_c_first_shelf: false,
             dust_death: false,
             rooftop_death: false,
             lobby: None,
@@ -1680,6 +1682,78 @@ impl RoomRun {
         let dust = DustSpinner::from_room(room, [self.bounds.left, self.bounds.top])?;
         self.dust_spinners = dust;
         self.resort_c_preview_dust = true;
+        Ok(())
+    }
+
+    /// Mount the preview's first shelf only on the earned Resort C north handoff.
+    pub fn mount_resort_c_first_shelf(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        if self.up_handoff.is_none() {
+            return Err(TerrainError("missing Resort C north handoff"));
+        }
+        self.load_resort_c_first_shelf(map)
+    }
+
+    fn load_resort_c_first_shelf(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("invalid first Resort C sinking shelf owner");
+        if !self.resort_c_preview_dust
+            || self.resort_c_first_shelf
+            || self.resort_locks.is_some()
+            || !self.resort_shelves.is_empty()
+            || map.name != "3X-CelestialResort"
+            || self.name != "lvl_01"
+        {
+            return Err(BAD);
+        }
+        let room = Self::find_room(map, &self.name)?;
+        if room_bounds(room)? != self.bounds {
+            return Err(BAD);
+        }
+        let mut groups = room.children.iter().filter(|n| n.name == "entities");
+        let entities = groups.next().ok_or(BAD)?;
+        if groups.next().is_some() {
+            return Err(BAD);
+        }
+        let id = |n: &Node<'_>| {
+            n.attributes.iter().filter(|(k, _)| *k == "id").count() == 1
+                && coord(n, "id") == Some(24)
+        };
+        let mut indexed = entities.children.iter().filter(|n| id(n));
+        let shelf = indexed.next().ok_or(BAD)?;
+        if indexed.next().is_some()
+            || shelf.name != "sinkingPlatform"
+            || !shelf.children.is_empty()
+            || entities
+                .children
+                .iter()
+                .any(|n| n.attributes.iter().filter(|(k, _)| *k == "id").count() > 1)
+        {
+            return Err(BAD);
+        }
+        let number = |name| {
+            (shelf.attributes.iter().filter(|(k, _)| *k == name).count() == 1)
+                .then(|| coord(shelf, name))
+                .flatten()
+                .ok_or(BAD)
+        };
+        let span = [number("x")?, number("y")?, number("width")?];
+        if span != [88, 64, 32]
+            || self.bounds.right.checked_sub(self.bounds.left).ok_or(BAD)? < span[0] + span[2]
+            || self.bounds.bottom.checked_sub(self.bounds.top).ok_or(BAD)? <= span[1]
+        {
+            return Err(BAD);
+        }
+        for other in entities
+            .children
+            .iter()
+            .filter(|n| n.name == "sinkingPlatform" && !std::ptr::eq(*n, shelf))
+        {
+            if coord(other, "x").is_none_or(|left| left < span[0] + span[2]) {
+                return Err(BAD);
+            }
+        }
+        self.resort_shelves
+            .push(self.collision.mount_resort_c_first_shelf(span)?);
+        self.resort_c_first_shelf = true;
         Ok(())
     }
 
@@ -4664,6 +4738,9 @@ impl RoomRun {
                 }
                 if self.resort_c_preview_dust {
                     fresh.load_resort_c_preview_dust(map)?;
+                    if self.resort_c_first_shelf {
+                        fresh.load_resort_c_first_shelf(map)?;
+                    }
                 }
                 fresh.timed_side_handoffs = self.timed_side_handoffs;
                 if self.core_a_onward_closed {
@@ -6455,5 +6532,55 @@ mod resort_c_preview_tests {
             [[20., -46.]]
         );
         assert_eq!(receiver.up_handoff.unwrap().remaining, 40);
+        assert!(receiver.mount_resort_c_first_shelf(&map).is_err());
+        assert!(!receiver.resort_c_first_shelf);
+        let room = &mut map.root.children[0].children[1];
+        room.attributes
+            .iter_mut()
+            .find(|(k, _)| *k == "width")
+            .unwrap()
+            .1 = Value::Byte(160);
+        let mut receiver = RoomRun::load(
+            &map,
+            "lvl_01",
+            NormalLocomotion {
+                vertical: NormalVertical::new(PixelAxis::new(-10), 0.0),
+                ..actor
+            },
+        )
+        .unwrap();
+        receiver.enable_ordinary_dash();
+        receiver.up_handoff = Some(UpHandoff {
+            target_y: -5,
+            remaining: 40,
+        });
+        receiver.mount_resort_c_preview_dust(&map).unwrap();
+        let shelf = |x| {
+            node(
+                "sinkingPlatform",
+                vec![
+                    ("id", Value::Byte(24)),
+                    ("x", Value::Byte(x)),
+                    ("y", Value::Byte(64)),
+                    ("width", Value::Byte(32)),
+                ],
+                vec![],
+            )
+        };
+        map.root.children[0].children[1].children[0]
+            .children
+            .push(shelf(87));
+        assert!(receiver.mount_resort_c_first_shelf(&map).is_err());
+        let entities = &mut map.root.children[0].children[1].children[0].children;
+        *entities.last_mut().unwrap() = shelf(88);
+        entities.push(shelf(130));
+        assert!(receiver.mount_resort_c_first_shelf(&map).is_err());
+        map.root.children[0].children[1].children[0].children.pop();
+        assert!(!receiver.resort_c_first_shelf);
+        assert!(receiver.resort_shelves.is_empty());
+        receiver.mount_resort_c_first_shelf(&map).unwrap();
+        assert!(receiver.resort_c_first_shelf);
+        assert_eq!(receiver.resort_shelves.len(), 1);
+        assert!(receiver.mount_resort_c_first_shelf(&map).is_err());
     }
 }
