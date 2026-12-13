@@ -61,6 +61,7 @@ after it is ready to close it. R restarts and Esc quits; this mode has no save
 and stops before the next scene event.
 Add `--first-camera` to see the first camera pan after closing that page,
 or use `--first-guide-arrival` instead to see the guide marker walk into view.
+Use `--first-guide-second-stop` to see the guide wait and take a second walk.
 
 Run `play-side-preview <content-dir> 5 B --temple-b-red-return` to
 launch the first red booster upward, land on the west floor, and Dash

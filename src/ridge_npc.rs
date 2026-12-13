@@ -59,11 +59,47 @@ struct GuideWalk {
     speed: f32,
 }
 
+impl GuideWalk {
+    fn advance(&mut self, dt: f32) -> bool {
+        self.speed = (self.speed + 160.0 * dt).min(48.0);
+        self.x = (self.x + self.speed * dt).min(self.target);
+        self.x >= self.target
+    }
+}
+
 enum GuideEntry {
     Waiting,
     Walking(GuideWalk),
     Arrived(GuideWalk),
+    FirstChildReturned(GuideWalk),
+    Holding { walk: GuideWalk, remaining: f32 },
+    SecondWalking(GuideWalk),
+    SecondArrived(GuideWalk),
     Retired,
+}
+
+impl GuideEntry {
+    fn visible(&self) -> Option<&GuideWalk> {
+        match self {
+            Self::Walking(walk)
+            | Self::Arrived(walk)
+            | Self::FirstChildReturned(walk)
+            | Self::Holding { walk, .. }
+            | Self::SecondWalking(walk)
+            | Self::SecondArrived(walk) => Some(walk),
+            Self::Waiting | Self::Retired => None,
+        }
+    }
+}
+
+/// Visible edges from the bounded first guide scene.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RidgeGuideStep {
+    None,
+    FirstArrival,
+    HoldStarted,
+    SecondWalkStarted,
+    SecondArrival,
 }
 
 /// One optional visit owns the live NPC, its registration and the Level camera.
@@ -276,18 +312,28 @@ impl RoomRun {
     /// Advance the first visible guide walk, returning a single owned arrival edge.
     /// The caller ticks this before advancing the camera so the yield is distinct.
     pub fn advance_ridge_first_guide(&mut self, dt: f32) -> bool {
+        self.advance_ridge_first_guide_scene(dt, false) == RidgeGuideStep::FirstArrival
+    }
+
+    /// Keep the same child through its first held pause and one further walk.
+    /// This does not start another page, load a profile, or finish the scene.
+    pub fn advance_ridge_first_guide_scene(
+        &mut self,
+        dt: f32,
+        continue_guide: bool,
+    ) -> RidgeGuideStep {
         let waiting = self.gondola_phase() == GondolaPhase::Waiting;
         let Some(p) = self.ridge_camera.as_mut() else {
-            return false;
+            return RidgeGuideStep::None;
         };
         if !waiting || !p.camera_completed() || !dt.is_finite() || dt < 0.0 {
-            if matches!(p.guide, GuideEntry::Walking(_) | GuideEntry::Arrived(_)) {
+            if p.guide.visible().is_some() {
                 p.guide = GuideEntry::Retired;
             }
-            return false;
+            return RidgeGuideStep::None;
         }
         if dt == 0.0 {
-            return false;
+            return RidgeGuideStep::None;
         }
         match std::mem::replace(&mut p.guide, GuideEntry::Retired) {
             GuideEntry::Waiting => {
@@ -303,24 +349,72 @@ impl RoomRun {
                         speed: 0.0,
                     });
                 }
-                false
+                RidgeGuideStep::None
             }
             GuideEntry::Walking(mut walk) if p.owns_guide(&walk) => {
-                walk.speed = (walk.speed + 160.0 * dt).min(48.0);
-                walk.x = (walk.x + walk.speed * dt).min(walk.target);
-                if walk.x >= walk.target {
+                if walk.advance(dt) {
                     p.guide = GuideEntry::Arrived(walk);
-                    true
+                    RidgeGuideStep::FirstArrival
                 } else {
                     p.guide = GuideEntry::Walking(walk);
-                    false
+                    RidgeGuideStep::None
                 }
             }
             GuideEntry::Arrived(walk) if p.owns_guide(&walk) => {
-                p.guide = GuideEntry::Arrived(walk);
-                false
+                // Reaching the point still yielded a frame. Finish the child on
+                // this update, before allowing its parent to install the timer.
+                p.guide = if continue_guide {
+                    GuideEntry::FirstChildReturned(walk)
+                } else {
+                    GuideEntry::Arrived(walk)
+                };
+                RidgeGuideStep::None
             }
-            _ => false,
+            GuideEntry::FirstChildReturned(walk) if continue_guide && p.owns_guide(&walk) => {
+                p.guide = GuideEntry::Holding {
+                    walk,
+                    remaining: 0.6,
+                };
+                RidgeGuideStep::HoldStarted
+            }
+            GuideEntry::Holding {
+                mut walk,
+                remaining,
+            } if continue_guide && p.owns_guide(&walk) => {
+                if remaining > 0.0 {
+                    // The timer owns this entire update, even if it runs out.
+                    p.guide = GuideEntry::Holding {
+                        walk,
+                        remaining: remaining - dt,
+                    };
+                    RidgeGuideStep::None
+                } else {
+                    // This destination is relative to the retained start, not
+                    // the first stopping point. A new child starts at rest.
+                    walk.target = p.npc_position[0] as f32 + 60.0;
+                    if walk.target > walk.x {
+                        walk.speed = 0.0;
+                        p.guide = GuideEntry::SecondWalking(walk);
+                        RidgeGuideStep::SecondWalkStarted
+                    } else {
+                        RidgeGuideStep::None
+                    }
+                }
+            }
+            GuideEntry::SecondWalking(mut walk) if continue_guide && p.owns_guide(&walk) => {
+                if walk.advance(dt) {
+                    p.guide = GuideEntry::SecondArrived(walk);
+                    RidgeGuideStep::SecondArrival
+                } else {
+                    p.guide = GuideEntry::SecondWalking(walk);
+                    RidgeGuideStep::None
+                }
+            }
+            GuideEntry::SecondArrived(walk) if continue_guide && p.owns_guide(&walk) => {
+                p.guide = GuideEntry::SecondArrived(walk);
+                RidgeGuideStep::None
+            }
+            _ => RidgeGuideStep::None,
         }
     }
 
@@ -329,9 +423,7 @@ impl RoomRun {
             return None;
         }
         let p = self.ridge_camera.as_ref()?;
-        let (GuideEntry::Walking(walk) | GuideEntry::Arrived(walk)) = &p.guide else {
-            return None;
-        };
+        let walk = p.guide.visible()?;
         p.owns_guide(walk)
             .then(|| [walk.x.round() as i64, p.npc_position[1]])
     }
@@ -500,6 +592,52 @@ mod tests {
         assert_eq!(run.ridge_visible_guide_position(), Some([27, 114]));
         assert!(!run.advance_ridge_first_guide(0.5));
         assert_eq!(run.ridge_visible_guide_position(), Some([27, 114]));
+        // The child's return, the parent's timer installation, and the next
+        // child's first movement own distinct simulation updates.
+        assert_eq!(
+            run.advance_ridge_first_guide_scene(0.25, true),
+            RidgeGuideStep::None
+        );
+        assert_eq!(
+            run.advance_ridge_first_guide_scene(0.25, true),
+            RidgeGuideStep::HoldStarted
+        );
+        assert_eq!(
+            run.advance_ridge_first_guide_scene(0.0, true),
+            RidgeGuideStep::None
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                run.advance_ridge_first_guide_scene(0.25, true),
+                RidgeGuideStep::None
+            );
+            assert_eq!(run.ridge_visible_guide_position(), Some([27, 114]));
+        }
+        assert_eq!(
+            run.advance_ridge_first_guide_scene(0.25, true),
+            RidgeGuideStep::SecondWalkStarted
+        );
+        assert_eq!(run.ridge_visible_guide_position(), Some([27, 114]));
+        assert_eq!(
+            run.advance_ridge_first_guide_scene(0.25, true),
+            RidgeGuideStep::None
+        );
+        assert_eq!(run.ridge_visible_guide_position(), Some([37, 114]));
+        assert_eq!(
+            run.advance_ridge_first_guide_scene(0.25, true),
+            RidgeGuideStep::None
+        );
+        assert_eq!(run.ridge_visible_guide_position(), Some([49, 114]));
+        assert_eq!(
+            run.advance_ridge_first_guide_scene(0.25, true),
+            RidgeGuideStep::SecondArrival
+        );
+        assert_eq!(run.ridge_visible_guide_position(), Some([52, 114]));
+        assert_eq!(
+            run.advance_ridge_first_guide_scene(0.25, true),
+            RidgeGuideStep::None
+        );
+        assert_eq!(run.ridge_visible_guide_position(), Some([52, 114]));
         let level = Arc::clone(&run.ridge_camera.as_ref().unwrap().camera_level);
         run.ridge_camera.as_mut().unwrap().camera_level = Arc::new(());
         assert_eq!(run.ridge_viewport_camera(), None);

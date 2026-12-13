@@ -160,6 +160,16 @@ camera-only and legacy previews stay unchanged. This option displays a
 debug marker, not sprites. It stops before any further scene action and
 does not verify a save, unlock or original-game match.
 
+### Golden Ridge A second guide stop
+
+Use `play-ridge-first-page-preview <content-dir> --first-guide-second-stop`
+to continue from the same first guide arrival. The guide stays still for
+the first 0.6-second simulation wait, then walks to the second point,
+60 pixels right of its retained start. Losing focus pauses the scene;
+R restarts the approach and discards the old guide. The earlier options
+are unchanged. This standalone debug preview stops there: no later
+dialogue, save, chapter clear, or original-game frame match was verified.
+
 ### Golden Ridge C opening-room booster
 
 The opt-in `4 C --ridge-c-first-booster` preview enables ordinary Dash in

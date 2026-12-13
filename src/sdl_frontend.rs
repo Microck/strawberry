@@ -1837,6 +1837,7 @@ fn temple_b_return_sample(
 pub(super) enum RidgeFirstContinuation {
     Camera,
     GuideArrival,
+    GuideSecondStop,
 }
 
 pub(super) struct PlayConfig<'a> {
@@ -1912,7 +1913,12 @@ pub fn play(
     let mut room = load()?;
     let ridge_first = ridge_first_page.is_some();
     let ridge_first_camera = ridge_first_continuation.is_some();
-    let ridge_first_guide = ridge_first_continuation == Some(RidgeFirstContinuation::GuideArrival);
+    let ridge_first_guide = matches!(
+        ridge_first_continuation,
+        Some(RidgeFirstContinuation::GuideArrival | RidgeFirstContinuation::GuideSecondStop)
+    );
+    let ridge_guide_second_stop =
+        ridge_first_continuation == Some(RidgeFirstContinuation::GuideSecondStop);
     if ridge_first
         && (campaign
             || story_content.is_some()
@@ -2333,14 +2339,28 @@ pub fn play(
             }
             if ridge_first_camera && ridge_focused {
                 // Consume only an already completed camera child, never the tick that ends it.
-                if ridge_first_guide && room.advance_ridge_first_guide(REFERENCE_DT) {
-                    unsafe {
-                        SDL_SetWindowTitle(
-                            window.0.as_ptr(),
-                            c"Strawberry preview | Cliffside guide arrived, R reset, Esc quit"
-                                .as_ptr(),
-                        )
+                if ridge_first_guide {
+                    use strawberry_parity::room_run::RidgeGuideStep;
+                    let edge =
+                        room.advance_ridge_first_guide_scene(REFERENCE_DT, ridge_guide_second_stop);
+                    let title = match edge {
+                        RidgeGuideStep::FirstArrival => Some(
+                            c"Strawberry preview | Cliffside guide arrived, R reset, Esc quit",
+                        ),
+                        RidgeGuideStep::HoldStarted => Some(
+                            c"Strawberry preview | Cliffside guide waiting, R reset, Esc quit",
+                        ),
+                        RidgeGuideStep::SecondWalkStarted => Some(
+                            c"Strawberry preview | Cliffside guide continuing, R reset, Esc quit",
+                        ),
+                        RidgeGuideStep::SecondArrival => Some(
+                            c"Strawberry preview | Cliffside guide reached second stop, R reset, Esc quit",
+                        ),
+                        RidgeGuideStep::None => None,
                     };
+                    if let Some(title) = title {
+                        unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
+                    }
                 }
                 room.tick_ridge_level_camera(REFERENCE_DT);
                 if ridge_station.continue_owned(&mut room, REFERENCE_DT)

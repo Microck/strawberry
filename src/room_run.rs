@@ -507,7 +507,7 @@ pub mod old_site_registration;
 
 #[path = "ridge_npc.rs"]
 mod ridge_npc;
-pub use ridge_npc::RidgeContinuationOwner;
+pub use ridge_npc::{RidgeContinuationOwner, RidgeGuideStep};
 
 pub struct RoomRun {
     pub name: String,
