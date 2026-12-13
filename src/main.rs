@@ -310,6 +310,8 @@ mod sdl_frontend;
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphics-dir <dir>] [--story-content <content-dir> | --ordinary-dash [--city-content <content-dir>] [--dormant-dream-blocks | --dream-dash]] [--grab-mode <hold|invert|toggle>]";
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+const LATERAL_RETRY_USAGE: &str = " [--lateral-retry-preview]";
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const GRAB_MODE_USAGE: &str = "[--grab-mode <hold|invert|toggle>]";
@@ -423,6 +425,7 @@ struct PreviewOptions<'a> {
     dormant_dreams: bool,
     dream_dash: bool,
     follow: bool,
+    lateral_retry_preview: bool,
     ordinary_dash: bool,
     side_continuation: SideContinuation,
     reflection: Option<ReflectionPreview>,
@@ -449,7 +452,8 @@ fn play_room(
     let required: Vec<_> = args.by_ref().take(4).collect();
     let usage = || {
         let mode = if follow { "play-route" } else { "play-room" };
-        format!("usage: strawberry-parity {mode} {PLAY_USAGE}")
+        let retry = if follow { LATERAL_RETRY_USAGE } else { "" };
+        format!("usage: strawberry-parity {mode} {PLAY_USAGE}{retry}")
     };
     if required.len() != 4 {
         return Err(usage());
@@ -457,6 +461,7 @@ fn play_room(
     let (mut atlas, mut graphics, mut story, mut city_story, mut ordinary_dash) =
         (None, None, None, None, false);
     let mut reflection_swim = false;
+    let mut lateral_retry_preview = false;
     let mut dormant_dreams = false;
     let mut dream_dash = false;
     let mut grab_mode = None;
@@ -473,6 +478,9 @@ fn play_room(
             }
             Some("--reflection-swim") if !follow && !reflection_swim => reflection_swim = true,
             Some("--ordinary-dash") if !ordinary_dash && story.is_none() => ordinary_dash = true,
+            Some("--lateral-retry-preview") if follow && !lateral_retry_preview => {
+                lateral_retry_preview = true;
+            }
             Some("--city-content") if city_story.is_none() && story.is_none() => {
                 city_story = Some(args.next().ok_or_else(usage)?)
             }
@@ -485,6 +493,11 @@ fn play_room(
             }
             _ => return Err(usage()),
         }
+    }
+    if lateral_retry_preview
+        && (!ordinary_dash || city_story.is_some() || dormant_dreams || dream_dash)
+    {
+        return Err(usage());
     }
     if reflection_swim && (!ordinary_dash || city_story.is_some() || dormant_dreams || dream_dash) {
         return Err(usage());
@@ -536,6 +549,7 @@ fn play_room(
             dormant_dreams,
             dream_dash,
             follow,
+            lateral_retry_preview,
             ordinary_dash,
             side_continuation: SideContinuation::None,
             reflection: reflection_swim.then_some(ReflectionPreview::OpeningRoom),
@@ -1117,6 +1131,7 @@ fn play_chapter(
         // The isolated Summit previews are geometry-only.
         (!summit_geometry).then_some(graphics.as_path()),
         PreviewOptions {
+            lateral_retry_preview: false,
             grab_mode,
             story: prologue.then_some(content),
             city_story: matches!(chapter, PreviewChapter::ForsakenCity).then_some(content),
@@ -1805,6 +1820,9 @@ fn play_viewport(
                 if options.ordinary_dash {
                     next.enable_city_ending(map).map_err(|e| e.to_string())?;
                     next.enable_spike_respawn(map).map_err(|e| e.to_string())?;
+                    if options.lateral_retry_preview {
+                        next.stage_lateral_retry_target(map);
+                    }
                     next.enable_floor_springs(map).map_err(|e| e.to_string())?;
                     next.enable_zip_movers(map).map_err(|e| e.to_string())?;
                     next.enable_crumble_blocks(map).map_err(|e| e.to_string())?;
@@ -1852,7 +1870,7 @@ fn run() -> Result<ExitCode, String> {
                 println!("usage: strawberry-parity play-core-session-preview <content-dir> <standard|invincible>");
                 println!("usage: strawberry-parity play-core-closed-preview <content-dir>");
                 println!("usage: strawberry-parity play-old-site-heart-preview <content-dir> {GRAB_MODE_USAGE}");
-                println!("usage: strawberry-parity play-route {PLAY_USAGE}");
+                println!("usage: strawberry-parity play-route {PLAY_USAGE}{LATERAL_RETRY_USAGE}");
                 println!("usage: strawberry-parity {SIDE_PREVIEW_USAGE} {GRAB_MODE_USAGE}");
                 println!("usage: strawberry-parity {CAMPAIGN_USAGE} {GRAB_MODE_USAGE}");
                 for chapter in PreviewChapter::ALL.into_iter().chain([
