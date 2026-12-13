@@ -375,6 +375,7 @@ enum SideContinuation {
     CoreBFirst,
     OldSiteCFirst,
     TempleBFirstRed,
+    TempleBRedReturn,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -541,7 +542,7 @@ fn play_room(
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const SIDE_PREVIEW_USAGE: &str = concat!(
     "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>",
-    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --resort-b-first-crossing (3 B only) | --resort-c-north (3 C only) | --ridge-b-onward (4 B only) | --ridge-c-first-booster (4 C only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only)]"
+    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --resort-b-first-crossing (3 B only) | --resort-c-north (3 C only) | --ridge-b-onward (4 B only) | --ridge-c-first-booster (4 C only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only) | --temple-b-red-return (5 B only)]"
 );
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -673,6 +674,10 @@ fn side_preview_options(
                 options.ordinary_dash = true;
                 options.side_continuation = SideContinuation::TempleBFirstRed;
             }
+            Some("--temple-b-red-return") if !options.ordinary_dash && selection.0 == *b"5H-" => {
+                options.ordinary_dash = true;
+                options.side_continuation = SideContinuation::TempleBRedReturn;
+            }
             Some("--core-b-onward") if !options.ordinary_dash && selection.0 == *b"9H-" => {
                 options.ordinary_dash = true;
                 options.follow = true;
@@ -711,6 +716,9 @@ fn qualify_side_actor_entry(
         }
         SideContinuation::TempleBFirstRed if (map, room) != ("5H-MirrorTemple", "lvl_a-00") => {
             Err("--temple-b-first-red requires the authored Mirror Temple B entrance".into())
+        }
+        SideContinuation::TempleBRedReturn if (map, room) != ("5H-MirrorTemple", "lvl_a-00") => {
+            Err("--temple-b-red-return requires the authored Mirror Temple B entrance".into())
         }
         SideContinuation::CoreBFirst if (map, room) != ("9H-Core", "lvl_00") => {
             Err("--core-b-onward requires the authored Core B starting room".into())
@@ -883,6 +891,10 @@ fn play_side_preview(
         SideContinuation::OldSiteCFirst => old_site_c_preview::qualify(&bytes, &map, room, [x, y])?,
         SideContinuation::TempleBFirstRed => {
             qualify_temple_b_first_red(&bytes, &map, room, [x, y])?
+        }
+        SideContinuation::TempleBRedReturn => {
+            qualify_temple_b_first_red(&bytes, &map, room, [x, y])
+                .map_err(|error| error.replace("--temple-b-first-red", "--temple-b-red-return"))?
         }
         SideContinuation::CoreAFirst | SideContinuation::CoreAOnwardClosed => unreachable!(),
         SideContinuation::None => (),
@@ -1379,7 +1391,13 @@ fn play_viewport(
             atlas_dir: atlas,
             graphics_dir: graphics,
             core_b_first: options.side_continuation == SideContinuation::CoreBFirst,
-            temple_b_first_red: options.side_continuation == SideContinuation::TempleBFirstRed,
+            temple_b_red: match options.side_continuation {
+                SideContinuation::TempleBFirstRed => {
+                    Some(sdl_frontend::TempleBRedPreview::FirstHold)
+                }
+                SideContinuation::TempleBRedReturn => Some(sdl_frontend::TempleBRedPreview::Return),
+                _ => None,
+            },
             old_site_c_first: options.side_continuation == SideContinuation::OldSiteCFirst,
             summit_checkpoint: options.summit_checkpoint,
             summit_intro: options.summit_intro,
@@ -1437,7 +1455,10 @@ fn play_viewport(
             if options.ordinary_dash {
                 viewport.enable_ordinary_dash();
                 viewport.enable_timed_side_handoffs();
-                if options.side_continuation == SideContinuation::TempleBFirstRed {
+                if matches!(
+                    options.side_continuation,
+                    SideContinuation::TempleBFirstRed | SideContinuation::TempleBRedReturn
+                ) {
                     viewport
                         .enable_temple_b_first_red(map)
                         .map_err(|e| e.to_string())?;
@@ -1555,6 +1576,7 @@ fn play_viewport(
                         | SideContinuation::RidgeCFirst
                         | SideContinuation::OldSiteCFirst
                         | SideContinuation::TempleBFirstRed
+                        | SideContinuation::TempleBRedReturn
                         | SideContinuation::None => unreachable!(),
                     }
                     .into());
@@ -1771,6 +1793,36 @@ mod side_preview_tests {
     use super::*;
     use std::{borrow::Cow, ffi::OsStr};
     use strawberry_parity::map::{Map, Node, Value};
+
+    #[test]
+    fn temple_b_return_selector_is_mutually_exclusive_and_room_scoped() {
+        let options = |chapter, side, flags: &[&str]| {
+            let selection = SidePreview::parse(OsStr::new(chapter), OsStr::new(side)).unwrap();
+            side_preview_options(
+                selection,
+                &mut flags.iter().copied().map(std::ffi::OsString::from),
+            )
+        };
+        let flag = "--temple-b-red-return";
+        let hold = "--temple-b-first-red";
+        let new = options("5", "B", &[flag]).unwrap();
+        let old = options("5", "B", &[hold]).unwrap();
+        assert_eq!(new.side_continuation, SideContinuation::TempleBRedReturn);
+        assert_eq!(old.side_continuation, SideContinuation::TempleBFirstRed);
+        assert!(new.ordinary_dash && !new.follow && !new.campaign);
+        assert!(qualify_side_actor_entry(&new, "5H-MirrorTemple", "lvl_a-00").is_ok());
+        assert!(qualify_side_actor_entry(&new, "5H-MirrorTemple", "lvl_a-01").is_err());
+        assert!(options("5", "C", &[flag]).is_err());
+        assert!(options("4", "B", &[flag]).is_err());
+        for flags in [
+            [flag, flag],
+            [flag, hold],
+            [hold, flag],
+            [flag, "--city-c-actors"],
+        ] {
+            assert!(options("5", "B", &flags).is_err());
+        }
+    }
 
     #[test]
     fn side_selection_uses_a_bounded_chapter_and_file_prefix() {

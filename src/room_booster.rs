@@ -23,6 +23,33 @@ pub(super) enum RedPhase {
     Returning(u8),
 }
 
+/// Read-only state of the sole, non-carried actor in Temple B's opening preview.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TempleBFirstRedPhase {
+    Ready,
+    InitialHold,
+    Held,
+    Startup,
+    Flight,
+    Impact,
+    Returning,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TempleBFirstRedDash {
+    Inactive,
+    Windup,
+    Right,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TempleBFirstRedStatus {
+    pub phase: TempleBFirstRedPhase,
+    pub dash_charged: bool,
+    pub dash: TempleBFirstRedDash,
+}
+
 pub(super) struct RedBooster {
     anchor: [i32; 2],
     phase: RedPhase,
@@ -440,6 +467,37 @@ impl RoomRun {
             && self
                 .single_red_actor()
                 .is_some_and(|actor| actor.phase == RedPhase::Holding(0))
+    }
+
+    /// Reject a missing, duplicated, foreign, or carried actor instead of
+    /// inferring release or recapture from a draw marker or player position.
+    pub fn temple_b_first_red_status(&self) -> Option<TempleBFirstRedStatus> {
+        use TempleBFirstRedPhase as Phase;
+        if self.name != "lvl_a-00" || self.carried_red_booster.is_some() {
+            return None;
+        }
+        let phase = match (self.active_red_booster, self.single_red_actor()?.phase) {
+            (None, RedPhase::Ready) => Phase::Ready,
+            (Some(0), RedPhase::Holding(0)) => Phase::InitialHold,
+            (Some(0), RedPhase::Holding(_)) => Phase::Held,
+            (Some(0), RedPhase::Startup(_)) => Phase::Startup,
+            (Some(0), RedPhase::Flight { .. }) => Phase::Flight,
+            (Some(0), RedPhase::Impact(_)) => Phase::Impact,
+            (None, RedPhase::Returning(_)) => Phase::Returning,
+            _ => return None,
+        };
+        let ordinary = self.ordinary_dash.as_ref()?;
+        let dash = match ordinary.active.as_ref().map(|attack| attack.resolved_aim()) {
+            None => TempleBFirstRedDash::Inactive,
+            Some([0.0, 0.0]) => TempleBFirstRedDash::Windup,
+            Some([1.0, 0.0]) => TempleBFirstRedDash::Right,
+            Some(_) => TempleBFirstRedDash::Other,
+        };
+        Some(TempleBFirstRedStatus {
+            phase,
+            dash_charged: ordinary.charged,
+            dash,
+        })
     }
 
     pub(super) fn red_booster_driving(&self) -> bool {

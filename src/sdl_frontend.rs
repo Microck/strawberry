@@ -22,7 +22,7 @@ use strawberry_parity::{
     movement::Direction,
     room_run::{
         DashButtons, DashInput, GripInput, LifecycleEvent, RoomInput, RoomRun, SideExit,
-        REFERENCE_DT,
+        TempleBFirstRedDash, TempleBFirstRedPhase, TempleBFirstRedStatus, REFERENCE_DT,
     },
     terrain::RoomTiles,
 };
@@ -1555,6 +1555,8 @@ enum TempleBRedStop {
     Continue,
     Held,
     WestBoundary,
+    Recaptured,
+    ReturnBoundary,
 }
 
 fn temple_b_red_stop(
@@ -1564,6 +1566,25 @@ fn temple_b_red_stop(
     phase: LifecycleEvent,
     first_hold: bool,
 ) -> Result<TempleBRedStop, &'static str> {
+    temple_b_red_hard_bounds(spawn, anchor_x, position, phase)?;
+    let [x, y] = position.map(i64::from);
+    let [west, floor] = spawn.map(i64::from);
+    let anchor = i64::from(anchor_x);
+    if first_hold {
+        Ok(TempleBRedStop::Held)
+    } else if !(west - 31..anchor - 7).contains(&x) || !(floor - 96..floor + 36).contains(&y) {
+        Ok(TempleBRedStop::WestBoundary)
+    } else {
+        Ok(TempleBRedStop::Continue)
+    }
+}
+
+fn temple_b_red_hard_bounds(
+    spawn: [i32; 2],
+    anchor_x: i32,
+    position: [i32; 2],
+    phase: LifecycleEvent,
+) -> Result<(), &'static str> {
     if phase != LifecycleEvent::Active {
         return Err("Mirror Temple B preview encountered an out-of-scope lifecycle");
     }
@@ -1574,19 +1595,155 @@ fn temple_b_red_stop(
     if !(west - 42..=anchor + 12).contains(&x) || !(floor - 106..=floor + 48).contains(&y) {
         return Err("Mirror Temple B preview exceeded its west approach");
     }
-    if first_hold {
-        Ok(TempleBRedStop::Held)
-    } else if !(west - 31..anchor - 7).contains(&x) || !(floor - 96..floor + 36).contains(&y) {
-        Ok(TempleBRedStop::WestBoundary)
-    } else {
-        Ok(TempleBRedStop::Continue)
+    Ok(())
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum TempleBRedPreview {
+    FirstHold,
+    Return,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TempleBReturnCourse {
+    #[default]
+    Approach,
+    WaitingForFlight,
+    Rising,
+    Ceiling,
+    Returning {
+        rest: u8,
+    },
+    Aiming {
+        remaining: u8,
+    },
+    Catching {
+        remaining: u8,
+    },
+}
+
+impl TempleBReturnCourse {
+    fn observe(
+        &mut self,
+        before_dash: TempleBFirstRedDash,
+        status: TempleBFirstRedStatus,
+        rising: bool,
+        blocked_y: bool,
+        supported_west: bool,
+        spent_fresh_right_dash: bool,
+    ) -> TempleBRedStop {
+        use TempleBFirstRedDash as Dash;
+        use TempleBFirstRedPhase as Red;
+        use TempleBReturnCourse as Course;
+        *self = match (*self, status.phase) {
+            (Course::Approach, Red::InitialHold) => Course::WaitingForFlight,
+            (Course::Approach, Red::Ready) => Course::Approach,
+            (Course::WaitingForFlight, Red::InitialHold | Red::Held | Red::Startup) => {
+                Course::WaitingForFlight
+            }
+            (Course::WaitingForFlight, Red::Flight) if rising => Course::Rising,
+            (Course::WaitingForFlight, Red::Flight) => Course::WaitingForFlight,
+            (Course::Rising, Red::Flight) => Course::Rising,
+            (Course::Rising, Red::Impact) if blocked_y => Course::Ceiling,
+            (Course::Ceiling, Red::Impact) => Course::Ceiling,
+            (Course::Ceiling | Course::Returning { .. }, Red::Returning) => {
+                Course::Returning { rest: 0 }
+            }
+            (Course::Returning { rest: 2 }, Red::Ready)
+                if spent_fresh_right_dash
+                    && before_dash == Dash::Inactive
+                    && status.dash == Dash::Windup =>
+            {
+                Course::Aiming { remaining: 24 }
+            }
+            (Course::Returning { rest }, Red::Ready) => Course::Returning {
+                rest: if supported_west { (rest + 1).min(2) } else { 0 },
+            },
+            // The input at charge spend is not necessarily the launch aim.
+            // Observe resolution and keep the same attack continuously active.
+            (Course::Aiming { remaining }, Red::Ready)
+                if remaining > 1 && before_dash == Dash::Windup =>
+            {
+                match status.dash {
+                    Dash::Windup => Course::Aiming {
+                        remaining: remaining - 1,
+                    },
+                    Dash::Right => Course::Catching {
+                        remaining: remaining - 1,
+                    },
+                    _ => return TempleBRedStop::ReturnBoundary,
+                }
+            }
+            (Course::Catching { remaining }, Red::Ready)
+                if remaining > 1 && before_dash == Dash::Right && status.dash == Dash::Right =>
+            {
+                Course::Catching {
+                    remaining: remaining - 1,
+                }
+            }
+            (Course::Catching { .. }, Red::InitialHold)
+                if before_dash == Dash::Right && status.dash_charged =>
+            {
+                return TempleBRedStop::Recaptured;
+            }
+            _ => return TempleBRedStop::ReturnBoundary,
+        };
+        TempleBRedStop::Continue
     }
+}
+
+fn temple_b_has_west_support(room: &RoomRun, floor: i32, anchor: i32) -> bool {
+    let [x, y] = temple_b_position(room);
+    if y != floor
+        || x >= anchor
+        || room.collider_height() != 11
+        || room.actor.horizontal_speed != 0.0
+        || room.actor.vertical.speed != 0.0
+    {
+        return false;
+    }
+    let (Some(x), Some(y)) = (
+        x.checked_sub(room.bounds.left),
+        y.checked_sub(room.bounds.top),
+    ) else {
+        return false;
+    };
+    (x - 4..x + 4).all(|column| {
+        room.collision
+            .terrain
+            .overlaps(column, y, column + 1, y + 1)
+    })
+}
+
+fn temple_b_position(room: &RoomRun) -> [i32; 2] {
+    [
+        room.actor.horizontal.position(),
+        room.actor.vertical.axis.position(),
+    ]
+}
+
+fn temple_b_return_sample(
+    room: &RoomRun,
+    spawn: [i32; 2],
+    phase: LifecycleEvent,
+) -> Result<(i32, TempleBFirstRedStatus), &'static str> {
+    if room.name != "lvl_a-00" {
+        return Err("Mirror Temple B preview crossed its supported room");
+    }
+    let [anchor, _] = room
+        .temple_b_first_red_anchor()
+        .ok_or("Mirror Temple B preview lost its first actor")?;
+    temple_b_red_hard_bounds(spawn, anchor, temple_b_position(room), phase)?;
+    let status = room
+        .temple_b_first_red_status()
+        .ok_or("Mirror Temple B preview lost its first actor")?;
+    Ok((anchor, status))
 }
 
 pub(super) struct PlayConfig<'a> {
     pub(super) campaign: bool,
     pub(super) core_b_first: bool,
-    pub(super) temple_b_first_red: bool,
+    pub(super) temple_b_red: Option<TempleBRedPreview>,
     pub(super) old_site_c_first: bool,
     pub(super) old_site_heart: OldSiteHeartPreview,
     pub(super) grab_mode: GrabMode,
@@ -1608,7 +1765,7 @@ pub fn play(
     let PlayConfig {
         campaign,
         core_b_first,
-        temple_b_first_red,
+        temple_b_red,
         old_site_c_first,
         old_site_heart,
         grab_mode,
@@ -1622,7 +1779,7 @@ pub fn play(
     if summit_third_room && (campaign || !(summit_checkpoint || summit_rooms.is_some())) {
         return Err("third room requires a standalone Summit preview".into());
     }
-    let temple_b_west = if temple_b_first_red {
+    let temple_b_west = if temple_b_red.is_some() {
         if campaign || map.name != "5H-MirrorTemple" {
             return Err("Mirror Temple B red endpoint requires the standalone B preview".into());
         }
@@ -1630,6 +1787,8 @@ pub fn play(
     } else {
         None
     };
+    let temple_b_return = temple_b_red == Some(TempleBRedPreview::Return);
+    let mut temple_b_course = TempleBReturnCourse::default();
     if core_b_first && (campaign || map.name != "9H-Core") {
         return Err("Core B endpoint requires the standalone B preview".into());
     }
@@ -1837,7 +1996,7 @@ pub fn play(
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     loop {
         let mut input_restarted = false;
-        let mut resort_c_reset = false;
+        let mut reset_without_tick = false;
         let mut event = Event { pad: [0; 7] };
         while unsafe { SDL_PollEvent(&mut event) } == 1 {
             // SDL always writes the event type at offset zero. SDL_KeyboardEvent stores
@@ -1853,7 +2012,8 @@ pub fn play(
                         && bytes[13] != 0
                         && (summit_intro.is_some()
                             || reflection_preview
-                            || (room.has_resort_c_preview_dust() && scancode != SCAN_ESCAPE))
+                            || ((room.has_resort_c_preview_dust() || temple_b_return)
+                                && scancode != SCAN_ESCAPE))
                     {
                         continue;
                     }
@@ -1886,8 +2046,10 @@ pub fn play(
                                 summit_intro = Some(SummitIntroPreview::new(rooms));
                                 keys = Keys::default();
                             }
-                            resort_c_reset = room.has_resort_c_preview_dust();
-                            if reflection_preview || temple_b_first_red || resort_c_reset {
+                            reset_without_tick =
+                                room.has_resort_c_preview_dust() || temple_b_return;
+                            temple_b_course = TempleBReturnCourse::default();
+                            if reflection_preview || temple_b_red.is_some() || reset_without_tick {
                                 keys = Keys::default();
                                 input_restarted = true;
                             }
@@ -2047,7 +2209,19 @@ pub fn play(
                         );
                     }
                 }
-            } else if !ended && !resort_c_reset {
+            } else if !ended && !reset_without_tick {
+                let temple_b_before = temple_b_west
+                    .filter(|_| temple_b_return)
+                    .map(|spawn| {
+                        let (anchor, status) =
+                            temple_b_return_sample(&room, spawn, LifecycleEvent::Active)?;
+                        Ok::<_, &'static str>((
+                            status,
+                            temple_b_position(&room)[1],
+                            temple_b_has_west_support(&room, spawn[1], anchor),
+                        ))
+                    })
+                    .transpose()?;
                 let waking_before = room.old_site_wake_frame().is_some();
                 let farewell_ready = room.farewell_talk_ready();
                 let launching = room.farewell_launching();
@@ -2164,19 +2338,50 @@ pub fn play(
                     if room.name != "lvl_a-00" || row.left_bounds || row.side_exit.is_some() {
                         return Err("Mirror Temple B preview crossed its supported room".into());
                     }
-                    let [anchor, _] = room
-                        .temple_b_first_red_anchor()
-                        .ok_or("Mirror Temple B preview lost its first actor")?;
-                    Some(temple_b_red_stop(
-                        [west, floor],
-                        anchor,
-                        [
-                            room.actor.horizontal.position(),
-                            room.actor.vertical.axis.position(),
-                        ],
-                        phase,
-                        room.temple_b_first_red_held(),
-                    )?)
+                    let spawn = [west, floor];
+                    let position = temple_b_position(&room);
+                    if let Some((before, previous_y, previously_supported)) = temple_b_before {
+                        let (anchor, status) = temple_b_return_sample(&room, spawn, phase)?;
+                        let mut stop = temple_b_course.observe(
+                            before.dash,
+                            status,
+                            position[1] < previous_y,
+                            row.motion.blocked_y,
+                            temple_b_has_west_support(&room, floor, anchor),
+                            dash_edge
+                                && !crouch_dash_edge
+                                && input.direction == Direction::Right
+                                && previously_supported
+                                && before.phase == TempleBFirstRedPhase::Ready
+                                && before.dash_charged
+                                && !status.dash_charged,
+                        );
+                        if stop == TempleBRedStop::Continue {
+                            if temple_b_course == TempleBReturnCourse::Approach {
+                                stop = temple_b_red_stop(spawn, anchor, position, phase, false)?;
+                            } else {
+                                let [x, y] = position.map(i64::from);
+                                let [west, floor] = spawn.map(i64::from);
+                                if !(west - 34..=i64::from(anchor) + 4).contains(&x)
+                                    || !(floor - 98..=floor + 40).contains(&y)
+                                {
+                                    stop = TempleBRedStop::ReturnBoundary;
+                                }
+                            }
+                        }
+                        Some(stop)
+                    } else {
+                        let [anchor, _] = room
+                            .temple_b_first_red_anchor()
+                            .ok_or("Mirror Temple B preview lost its first actor")?;
+                        Some(temple_b_red_stop(
+                            spawn,
+                            anchor,
+                            position,
+                            phase,
+                            room.temple_b_first_red_held(),
+                        )?)
+                    }
                 } else {
                     None
                 };
@@ -3129,6 +3334,8 @@ pub fn play(
                         TempleBRedStop::Continue => None,
                         TempleBRedStop::Held => Some(c"Strawberry debug | First red booster held: preview ends here, R to reset"),
                         TempleBRedStop::WestBoundary => Some(c"Strawberry debug | Mirror Temple B west preview boundary, R to reset"),
+                        TempleBRedStop::Recaptured => Some(c"Strawberry debug | Same red booster recaptured: preview ends here, R to reset"),
+                        TempleBRedStop::ReturnBoundary => Some(c"Strawberry debug | Mirror Temple B return preview boundary, R to reset"),
                     };
                     if let Some(title) = title {
                         ended = true;
@@ -3656,6 +3863,160 @@ mod tests {
 #[cfg(test)]
 mod temple_b_red_stop_tests {
     use super::*;
+    #[test]
+    fn return_requires_physical_flight_release_and_steady_supported_dash() {
+        use TempleBFirstRedDash as Dash;
+        use TempleBFirstRedPhase as Red;
+        let observe = |course: &mut TempleBReturnCourse, phase, rising, blocked, support| {
+            course.observe(
+                Dash::Inactive,
+                TempleBFirstRedStatus {
+                    phase,
+                    dash: Dash::Inactive,
+                    dash_charged: phase == Red::InitialHold,
+                },
+                rising,
+                blocked,
+                support,
+                false,
+            )
+        };
+        let mut course = TempleBReturnCourse::default();
+        for (phase, rising, blocked, support) in [
+            (Red::Ready, false, false, false),
+            (Red::InitialHold, false, false, false),
+            (Red::Startup, false, false, false),
+            (Red::Flight, true, false, false),
+            (Red::Impact, false, true, false),
+            (Red::Returning, false, false, true),
+            (Red::Ready, false, false, true),
+            (Red::Ready, false, false, true),
+        ] {
+            assert_eq!(
+                observe(&mut course, phase, rising, blocked, support),
+                TempleBRedStop::Continue
+            );
+        }
+        let mut omitted = course;
+        assert_eq!(
+            observe(&mut omitted, Red::InitialHold, false, false, false),
+            TempleBRedStop::ReturnBoundary
+        );
+        let mut lost_support = course;
+        observe(&mut lost_support, Red::Ready, false, false, false);
+        assert_eq!(
+            observe(&mut lost_support, Red::InitialHold, false, false, false),
+            TempleBRedStop::ReturnBoundary
+        );
+        let status = |phase, dash, dash_charged| TempleBFirstRedStatus {
+            phase,
+            dash,
+            dash_charged,
+        };
+        assert_eq!(
+            course.observe(
+                Dash::Inactive,
+                status(Red::Ready, Dash::Windup, false),
+                false,
+                false,
+                false,
+                true
+            ),
+            TempleBRedStop::Continue
+        );
+        for (before, phase, dash) in [
+            (Dash::Windup, Red::Ready, Dash::Other),
+            (Dash::Windup, Red::InitialHold, Dash::Inactive),
+            (Dash::Inactive, Red::Ready, Dash::Right),
+        ] {
+            let mut disqualified = course;
+            assert_eq!(
+                disqualified.observe(
+                    before,
+                    status(phase, dash, true),
+                    false,
+                    false,
+                    false,
+                    false
+                ),
+                TempleBRedStop::ReturnBoundary
+            );
+        }
+        assert_eq!(
+            course.observe(
+                Dash::Windup,
+                status(Red::Ready, Dash::Right, false),
+                false,
+                false,
+                false,
+                false
+            ),
+            TempleBRedStop::Continue
+        );
+        let mut stale_dash = course;
+        assert_eq!(
+            stale_dash.observe(
+                Dash::Inactive,
+                status(Red::InitialHold, Dash::Inactive, true),
+                false,
+                false,
+                false,
+                false
+            ),
+            TempleBRedStop::ReturnBoundary
+        );
+        assert_eq!(
+            course.observe(
+                Dash::Right,
+                status(Red::InitialHold, Dash::Inactive, true),
+                false,
+                false,
+                false,
+                false
+            ),
+            TempleBRedStop::Recaptured
+        );
+        course = TempleBReturnCourse::default();
+        assert_eq!(
+            observe(&mut course, Red::InitialHold, false, false, false),
+            TempleBRedStop::Continue
+        );
+    }
+
+    #[test]
+    fn return_does_not_infer_flight_or_impact_from_a_holder() {
+        use TempleBFirstRedDash as Dash;
+        use TempleBFirstRedPhase as Red;
+        let status = |phase| TempleBFirstRedStatus {
+            phase,
+            dash: Dash::Inactive,
+            dash_charged: true,
+        };
+        for phase in [Red::Impact, Red::Returning, Red::Ready] {
+            let mut course = TempleBReturnCourse::default();
+            course.observe(
+                Dash::Inactive,
+                status(Red::InitialHold),
+                false,
+                false,
+                false,
+                false,
+            );
+            course.observe(
+                Dash::Inactive,
+                status(Red::Flight),
+                false,
+                false,
+                false,
+                false,
+            );
+            assert_eq!(
+                course.observe(Dash::Inactive, status(phase), false, true, false, false),
+                TempleBRedStop::ReturnBoundary
+            );
+        }
+    }
+
     #[test]
     fn endpoint_separates_progress_hold_soft_miss_and_hard_rejection() {
         let gate = |x, y, phase, hold| temple_b_red_stop([200, 140], 249, [x, y], phase, hold);
