@@ -203,3 +203,13 @@ resolve into continuous straight-right flight before it can count as a recapture
 verified the recapture, missed Dash, bounded falls, and fresh Reset in
 flight and after recapture. This does not open another room, use saves,
 clear the side, or establish original-game equivalence.
+
+### Farewell opening camera
+
+`play-farewell-opening-camera-preview <content-dir>` opts in to the opening
+room’s authored vertical camera target. The loaded player and current visit
+must qualify; changing rooms retires that owner. Reset reloads the room without
+skipping the ordinary update. An ordinary Jump followed by Up+Dash shows the
+difference from the default following camera. Other commands, later scenes,
+input timing and saves are unchanged. This is a Rust preview, not a
+comparison with the original camera.
