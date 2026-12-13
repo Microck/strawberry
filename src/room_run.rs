@@ -499,7 +499,8 @@ struct PendingLateralRetry {
 }
 
 struct SpikeCheckpoint {
-    from_lateral_target: bool,
+    // A lateral arrival owns only the next spike retry.
+    lateral_spawn: Option<[i32; 2]>,
     spawn: [i32; 2],
     field: SpikeField,
     redirects: Vec<SpawnRedirect>,
@@ -1527,12 +1528,17 @@ impl RoomRun {
                     .is_some_and(|(x, y)| !self.collision.point_solid(x, y));
                 if free {
                     point.spawn = redirect.spawn;
+                    if point.lateral_spawn.is_some() {
+                        point.lateral_spawn = Some(redirect.spawn);
+                    }
                 }
             }
             redirect.inside = inside;
         }
     }
 
+    /// The ordinary authored retry point, also used by the Summit crystal.
+    /// A preview-only lateral selection is handled only by spike contact.
     pub fn spike_respawn_point(&self) -> Option<[i32; 2]> {
         self.spike_checkpoint.as_ref().map(|p| p.spawn)
     }
@@ -4551,7 +4557,9 @@ impl RoomRun {
                 } else {
                     None
                 }
-                .or_else(|| spike_death.map(|p| (SPIKE_RELOAD_TICKS, p.spawn)))
+                .or_else(|| {
+                    spike_death.map(|p| (SPIKE_RELOAD_TICKS, p.lateral_spawn.unwrap_or(p.spawn)))
+                })
                 .or_else(|| fall_death.map(|p| (DEATH_RELOAD_TICKS, p.spawn)));
                 if let Some((ticks, spawn)) = death {
                     if let Some(scene) = self.gondola.as_mut() {
@@ -4673,9 +4681,13 @@ impl RoomRun {
                     fresh.bind_core_a_onward_closed(map)?;
                 }
                 if let Some(point) = &self.spike_checkpoint {
-                    if point.from_lateral_target {
+                    if let Some(lateral) = point.lateral_spawn {
                         fresh.spike_checkpoint =
-                            fresh.build_spike_checkpoint(map, Some(point.spawn))?;
+                            fresh.build_spike_checkpoint(map, Some(lateral))?;
+                        if let Some(reloaded) = &mut fresh.spike_checkpoint {
+                            // Reloading at a lateral point does not make it an ordinary retry.
+                            reloaded.spawn = point.spawn;
+                        }
                     } else {
                         fresh.enable_spike_respawn(map)?;
                     }

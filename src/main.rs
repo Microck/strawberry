@@ -1821,8 +1821,7 @@ fn play_viewport(
                     next.enable_city_ending(map).map_err(|e| e.to_string())?;
                     next.enable_spike_respawn(map).map_err(|e| e.to_string())?;
                     if options.lateral_retry_preview {
-                        next.stage_lateral_retry_target(map)
-                            .map_err(|e| e.to_string())?;
+                        next.stage_lateral_retry_target(map);
                     }
                     next.enable_floor_springs(map).map_err(|e| e.to_string())?;
                     next.enable_zip_movers(map).map_err(|e| e.to_string())?;

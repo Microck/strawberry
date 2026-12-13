@@ -6,8 +6,8 @@ use super::{
     SolidRect, SpawnRedirect, SpikeCheckpoint, SpikeField, UpHandoff, REFERENCE_DT,
 };
 use crate::{
-    locomotion::{CollisionProbe, LocomotionTick},
-    map::Map,
+    locomotion::{CollisionProbe, LocomotionTick, NormalLocomotion},
+    map::{Map, Node},
     movement::PixelAxis,
     terrain::TerrainError,
     vertical::NormalVertical,
@@ -38,7 +38,7 @@ impl RoomRun {
             .flat_map(|n| &n.children)
             .find(|n| room_name(n) == Ok(self.name.as_str()))
             .ok_or(TerrainError("missing spike room"))?;
-        let Some(spawn) = selected.or_else(|| nearest_spawn(level, self.bounds, self.entry)) else {
+        let Some(spawn) = nearest_spawn(level, self.bounds, self.entry) else {
             return Ok(None);
         };
         let mut redirects = Vec::new();
@@ -123,7 +123,7 @@ impl RoomRun {
             }
         }
         Ok(Some(SpikeCheckpoint {
-            from_lateral_target: selected.is_some(),
+            lateral_spawn: selected,
             spawn,
             field,
             redirects,
@@ -132,12 +132,14 @@ impl RoomRun {
 
     /// Stage an optional future checkpoint without changing the carried actor.
     /// Only the normal timed lateral completion can install the result.
-    pub fn stage_lateral_retry_target(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+    pub fn stage_lateral_retry_target(&mut self, map: &Map<'_>) {
         self.pending_lateral_retry = None;
         let Some(handoff) = self.horizontal_handoff else {
-            return Ok(());
+            return;
         };
-        let level = Self::find_room(map, &self.name)?;
+        let Ok(level) = Self::find_room(map, &self.name) else {
+            return;
+        };
         let mut targets = level
             .children
             .iter()
@@ -145,18 +147,23 @@ impl RoomRun {
             .flat_map(|n| &n.children)
             .filter(|n| n.name == "respawnTargetTrigger");
         let Some(first) = targets.next() else {
-            return Ok(());
+            return;
         };
         let feet = [handoff.target_x, handoff.target_y];
         let height = self.collider_height();
         let mut receipts = Vec::new();
         for trigger in std::iter::once(first).chain(targets) {
-            let world = |n, axis, origin| i32::checked_add(coord(n, axis)?, origin);
+            let unique = |node: &Node<'_>, key: &str| {
+                (node.attributes.iter().filter(|(k, _)| *k == key).count() == 1)
+                    .then(|| coord(node, key))
+                    .flatten()
+            };
+            let world = |n, axis, origin| i32::checked_add(unique(n, axis)?, origin);
             let parse = || {
                 let l = world(trigger, "x", self.bounds.left)?;
                 let t = world(trigger, "y", self.bounds.top)?;
-                let width = coord(trigger, "width").filter(|&v| v > 0)?;
-                let height = coord(trigger, "height").filter(|&v| v > 0)?;
+                let width = unique(trigger, "width").filter(|&v| v > 0)?;
+                let height = unique(trigger, "height").filter(|&v| v > 0)?;
                 let mut nodes = trigger.children.iter().filter(|n| n.name == "node");
                 let node = nodes.next()?;
                 if nodes.next().is_some() {
@@ -177,18 +184,19 @@ impl RoomRun {
                 ))
             };
             let Some((rect, selected)) = parse() else {
-                return Ok(());
+                return;
             };
             receipts.push((rect, selected));
         }
         let Some(slots) = authored_spawns(level, self.bounds) else {
-            return Ok(());
+            return;
         };
         let starts: Vec<_> = slots.into_iter().flatten().collect();
         let Some(&placeholder) = starts.first() else {
-            return Ok(());
+            return;
         };
-        if let Some(point) = self.build_spike_checkpoint(map, Some(placeholder))? {
+        // Unsupported optional geometry must not stop installation of a valid room.
+        if let Ok(Some(point)) = self.build_spike_checkpoint(map, Some(placeholder)) {
             self.pending_lateral_retry = Some(PendingLateralRetry {
                 feet,
                 height,
@@ -197,7 +205,6 @@ impl RoomRun {
                 point,
             });
         }
-        Ok(())
     }
 
     fn finish_lateral_retry_target(&mut self) {
@@ -225,21 +232,29 @@ impl RoomRun {
         if matches.next().is_some() {
             return;
         } // Do not infer which overlapping target wins.
-        let nearest = pending.starts.into_iter().min_by(|[a, b], [c, d]| {
-            let square =
-                |x: i32, y: i32| (x as f32 - ox as f32).powi(2) + (y as f32 - oy as f32).powi(2);
-            square(*a, *b).total_cmp(&square(*c, *d))
-        });
-        let Some([sx, sy]) = nearest else { return };
+        let square = |[x, y]: [i32; 2]| {
+            let dx = i128::from(x) - i128::from(ox);
+            let dy = i128::from(y) - i128::from(oy);
+            dx * dx + dy * dy
+        };
+        let Some([sx, sy]) = pending.starts.into_iter().min_by_key(|&p| square(p)) else {
+            return;
+        };
+        let neutral_actor = NormalLocomotion {
+            horizontal: PixelAxis::new(sx),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(sy), 0.0),
+        };
         let clear = sx
             .checked_sub(self.bounds.left)
-            .zip(
-                sy.checked_sub(self.bounds.top)
-                    .and_then(|v| v.checked_sub(4)),
-            )
-            .is_some_and(|(x, y)| !self.collision.point_solid(x, y));
-        if clear {
-            pending.point.spawn = [sx, sy];
+            .zip(sy.checked_sub(self.bounds.top))
+            .is_some_and(|(x, y)| {
+                !self
+                    .collision
+                    .blocks_standing(CollisionProbe::Horizontal, x, y)
+            });
+        if clear && !pending.point.field.touches(neutral_actor, false) {
+            pending.point.lateral_spawn = Some([sx, sy]);
             self.spike_checkpoint = Some(pending.point);
         }
     }
@@ -786,7 +801,7 @@ impl RoomRun {
         let spawn = self
             .spike_checkpoint
             .as_ref()
-            .filter(|checkpoint| !checkpoint.from_lateral_target)?
+            .filter(|checkpoint| checkpoint.lateral_spawn.is_none())?
             .spawn;
         let bottom = self.bounds.runtime_bottom()?;
         // A lower neighbor may own the downward transition. Do not treat
@@ -920,13 +935,14 @@ mod lateral_retry_tests {
     }
 
     fn arrival(m: &Map<'_>) -> RoomRun {
+        let [x, y] = RoomRun::spawn_at(m, "lvl_west", 0).unwrap();
         let mut before = RoomRun::load(
             m,
             "lvl_west",
             NormalLocomotion {
-                horizontal: PixelAxis::new(104),
+                horizontal: PixelAxis::new(x),
                 horizontal_speed: 0.0,
-                vertical: NormalVertical::new(PixelAxis::new(48), 0.0),
+                vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
             },
         )
         .unwrap();
@@ -946,7 +962,7 @@ mod lateral_retry_tests {
                 let mut next = before.enter_side_room(m, SideExit::Right).unwrap();
                 next.enable_spike_respawn(m).unwrap();
                 assert!(next.horizontal_handoff.is_some());
-                next.stage_lateral_retry_target(m).unwrap();
+                next.stage_lateral_retry_target(m);
                 return next;
             }
         }
@@ -971,7 +987,7 @@ mod lateral_retry_tests {
         }
         assert!(r.horizontal_handoff.is_none());
         assert_eq!(r.actor.horizontal.position(), 132);
-        assert_eq!(r.actor.vertical.axis.position(), 48);
+        assert_eq!(r.actor.vertical.axis.position(), r.bounds.top + 48);
     }
 
     #[test]
@@ -985,9 +1001,142 @@ mod lateral_retry_tests {
             let m = world(triggers);
             let mut r = arrival(&m);
             settle(&m, &mut r);
-            assert_eq!(r.spike_checkpoint.as_ref().map(|p| p.spawn), expected);
+            assert_eq!(
+                r.spike_checkpoint.as_ref().and_then(|p| p.lateral_spawn),
+                expected
+            );
             assert!(r.pending_lateral_retry.is_none());
         }
+    }
+
+    #[test]
+    fn malformed_optional_geometry_does_not_invalidate_the_arrival() {
+        let mut bad_redirect = location("changeRespawnTrigger", 12, 24);
+        bad_redirect
+            .attributes
+            .extend([("width", Value::Int(0)), ("height", Value::Int(24))]);
+        let mut cases = vec![vec![target(0, true), bad_redirect]];
+        for (in_node, key) in [
+            (true, "x"),
+            (true, "y"),
+            (false, "x"),
+            (false, "y"),
+            (false, "width"),
+            (false, "height"),
+        ] {
+            let mut t = target(0, true);
+            let attrs = if in_node {
+                &mut t.children[0].attributes
+            } else {
+                &mut t.attributes
+            };
+            attrs.push((key, Value::Int(113)));
+            cases.push(vec![t]);
+        }
+        for triggers in cases {
+            let m = world(triggers);
+            let mut r = arrival(&m);
+            settle(&m, &mut r);
+            assert!(r.spike_checkpoint.is_none());
+        }
+    }
+
+    #[test]
+    fn optional_retry_requires_standing_solid_and_spike_clearance() {
+        for head_solid in [true, false] {
+            let mut m = world(vec![target(0, true)]);
+            let receiver = &mut m.root.children[0].children[1];
+            if head_solid {
+                let tile_text = &mut receiver.children[2].attributes[0].1;
+                *tile_text = Value::Text(
+                    format!("\n\n\n\n{}1\n\n{}", "0".repeat(14), "1".repeat(20)).into(),
+                );
+            } else {
+                receiver.children[0]
+                    .children
+                    .push(location("spikesUp", 112, 48));
+            }
+            let mut r = arrival(&m);
+            assert!(!r.collision.point_solid(112, 44));
+            settle(&m, &mut r);
+            assert!(
+                r.spike_checkpoint.is_none(),
+                "unsafe retry admitted; solid={head_solid}"
+            );
+        }
+    }
+
+    #[test]
+    fn retry_ranking_uses_exact_distance_and_keeps_true_ties_in_order() {
+        for (first, second, winner) in [(113, 112, 112), (113, 111, 113)] {
+            let origin = 16_777_216;
+            let m = world(vec![target(0, true)]);
+            let mut r = arrival(&m);
+            // Isolate ranking above binary32 integer precision; a normal live
+            // handoff is already exercised by settle() in the other tests.
+            let pending = r.pending_lateral_retry.as_mut().unwrap();
+            pending.feet = [origin + 4, 48];
+            pending.starts = vec![[origin + first, 48], [origin + second, 48]];
+            pending.targets[0].0.left = origin;
+            pending.targets[0].0.right = origin + 16;
+            pending.targets[0].1 = [origin + 112, 48];
+            r.bounds.left = origin;
+            r.actor.horizontal = PixelAxis::new(origin + 4);
+            r.actor.vertical.axis = PixelAxis::new(48);
+            r.finish_lateral_retry_target();
+            assert_eq!(
+                r.spike_checkpoint.unwrap().lateral_spawn,
+                Some([origin + winner, 48])
+            );
+        }
+    }
+
+    #[test]
+    fn real_summit_crystal_contact_does_not_use_the_spike_only_retry() {
+        let mut m = world(vec![target(0, true)]);
+        m.name = "7-Summit";
+        let rooms = &mut m.root.children[0].children;
+        for room in rooms.iter_mut() {
+            room.attributes[1].1 = Value::Int(-232);
+        }
+        let receiver = &mut rooms[1];
+        receiver.attributes[2].1 = Value::Text("lvl_a-00".into());
+        receiver.children[0].children[2] = location("spinner", 48, 48);
+        let mut r = arrival(&m);
+        settle(&m, &mut r);
+        assert_eq!(
+            r.spike_checkpoint.as_ref().unwrap().lateral_spawn,
+            Some([240, -184])
+        );
+        assert_eq!(r.spike_respawn_point(), Some([144, -184]));
+        let neutral = RoomInput::from_code(b'0').unwrap();
+        let right = RoomInput::from_code(b'2').unwrap();
+        let mut died = false;
+        for _ in 0..180 {
+            let (_, event) = r
+                .step_with_dash_buttons_lifecycle(
+                    &m,
+                    if died { neutral } else { right },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            if event == LifecycleEvent::Died {
+                assert!(!died && r.is_temple_crystal_respawn());
+                died = true;
+            }
+            if event == LifecycleEvent::Spawned {
+                assert!(died);
+                assert_eq!(r.actor.horizontal.position(), 144);
+                assert_eq!(r.spike_respawn_point(), Some([144, -184]));
+                assert_eq!(
+                    r.spike_checkpoint.as_ref().unwrap().lateral_spawn,
+                    Some([240, -184])
+                );
+                return;
+            }
+        }
+        panic!("no real Summit crystal death and reload");
     }
 
     #[test]
@@ -995,7 +1144,10 @@ mod lateral_retry_tests {
         let m = world(vec![target(0, true)]);
         let mut r = arrival(&m);
         settle(&m, &mut r);
-        assert_eq!(r.spike_checkpoint.as_ref().unwrap().spawn, [240, 48]);
+        assert_eq!(
+            r.spike_checkpoint.as_ref().unwrap().lateral_spawn,
+            Some([240, 48])
+        );
         let x = r.actor.horizontal.position();
         assert!(r.fall_checkpoint_at(x).is_none());
 
@@ -1031,7 +1183,11 @@ mod lateral_retry_tests {
             if event == LifecycleEvent::Spawned {
                 assert!(died);
                 assert_eq!(r.actor.horizontal.position(), 240);
-                assert_eq!(r.spike_checkpoint.as_ref().unwrap().spawn, [240, 48]);
+                assert_eq!(r.spike_respawn_point(), Some([144, 48]));
+                assert_eq!(
+                    r.spike_checkpoint.as_ref().unwrap().lateral_spawn,
+                    Some([240, 48])
+                );
                 return;
             }
         }
