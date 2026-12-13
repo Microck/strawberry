@@ -91,6 +91,32 @@ impl Cue {
     ];
 }
 
+// A missing event in one chapter must not silence unrelated tracks or cues.
+// Keep unavailable descriptions out of the instance API.
+fn load_cue_descriptions(
+    studio: Handle,
+    get_event: unsafe extern "C" fn(Handle, *const c_char, *mut Handle) -> c_int,
+    load_samples: unsafe extern "C" fn(Handle) -> c_int,
+) -> [Result<NonNull<c_void>, String>; Cue::EVENTS.len()] {
+    Cue::EVENTS.map(|cue| {
+        let mut description = ptr::null_mut();
+        let loaded = (|| {
+            check(
+                unsafe { get_event(studio, cue.as_ptr(), &mut description) },
+                "look up audio cue",
+            )?;
+            let description =
+                NonNull::new(description).ok_or("missing local audio cue".to_owned())?;
+            check(
+                unsafe { load_samples(description.as_ptr()) },
+                "load local audio cue samples",
+            )?;
+            Ok::<_, String>(description)
+        })();
+        loaded.map_err(|error| format!("{}: {error}", cue.to_string_lossy()))
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Track {
     Prologue,
@@ -237,7 +263,7 @@ pub(super) struct GameAudio {
     studio: NonNull<c_void>,
     update: unsafe extern "C" fn(Handle) -> c_int,
     release: unsafe extern "C" fn(Handle) -> c_int,
-    descriptions: [Handle; Cue::EVENTS.len()],
+    descriptions: [Result<NonNull<c_void>, String>; Cue::EVENTS.len()],
     get_event: unsafe extern "C" fn(Handle, *const c_char, *mut Handle) -> c_int,
     stop: unsafe extern "C" fn(Handle, c_int) -> c_int,
     music: Option<(Track, NonNull<c_void>)>,
@@ -347,7 +373,7 @@ impl GameAudio {
             studio,
             update,
             release,
-            descriptions: [ptr::null_mut(); Cue::EVENTS.len()],
+            descriptions: std::array::from_fn(|_| Err("cue not loaded".to_owned())),
             get_event,
             stop,
             music: None,
@@ -382,19 +408,7 @@ impl GameAudio {
             let mut bank = ptr::null_mut();
             check(unsafe { load(studio, path.as_ptr(), 0, &mut bank) }, name)?;
         }
-        for (slot, cue) in this.descriptions.iter_mut().zip(Cue::EVENTS) {
-            check(
-                unsafe { get_event(studio, cue.as_ptr(), slot) },
-                "look up audio cue",
-            )?;
-            if slot.is_null() {
-                return Err("missing local audio cue".to_owned());
-            }
-            check(
-                unsafe { load_samples(*slot) },
-                "load local audio cue samples",
-            )?;
-        }
+        this.descriptions = load_cue_descriptions(studio, get_event, load_samples);
         check(
             unsafe { flush_samples(studio) },
             "finish local sample loading",
@@ -403,10 +417,12 @@ impl GameAudio {
     }
 
     pub(super) fn cue(&self, cue: Cue) -> Result<(), String> {
-        let event = self.descriptions[cue as usize];
+        let event = self.descriptions[cue as usize]
+            .as_ref()
+            .map_err(Clone::clone)?;
         let mut instance = ptr::null_mut();
         check(
-            unsafe { (self.create)(event, &mut instance) },
+            unsafe { (self.create)(event.as_ptr(), &mut instance) },
             "create audio cue",
         )?;
         if instance.is_null() {
@@ -503,6 +519,36 @@ impl Drop for GameAudio {
 mod tests {
     use super::*;
     use strawberry_parity::map::{Map, Node, Value};
+
+    #[test]
+    fn unavailable_cues_do_not_discard_a_healthy_cue() {
+        unsafe extern "C" fn lookup(_: Handle, cue: *const c_char, slot: *mut Handle) -> c_int {
+            let cue = unsafe { CStr::from_ptr(cue) };
+            match Cue::EVENTS.iter().position(|event| *event == cue) {
+                Some(0) => unsafe { *slot = cue.as_ptr().cast_mut().cast() },
+                Some(1) => unsafe { *slot = ptr::null_mut() },
+                Some(2) => return 17,
+                Some(3) => unsafe { *slot = cue.as_ptr().cast_mut().cast() },
+                _ => panic!("unexpected synthetic cue"),
+            }
+            0
+        }
+
+        unsafe extern "C" fn preload(description: Handle) -> c_int {
+            let event = unsafe { CStr::from_ptr(description.cast()) };
+            if event == Cue::EVENTS[Cue::ResortUnlock as usize] {
+                23
+            } else {
+                0
+            }
+        }
+
+        let [jump, mirror, key, unlock] = load_cue_descriptions(ptr::null_mut(), lookup, preload);
+        assert!(jump.is_ok());
+        assert!(mirror.unwrap_err().contains("missing local audio cue"));
+        assert!(key.unwrap_err().contains("audio status 17"));
+        assert!(unlock.unwrap_err().contains("audio status 23"));
+    }
 
     #[test]
     fn ridge_room_overrides_distinguish_inherit_from_stop() {
