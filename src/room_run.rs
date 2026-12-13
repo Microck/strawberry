@@ -688,44 +688,48 @@ fn room_bounds(room: &Node<'_>) -> Result<Bounds, TerrainError> {
     })
 }
 
-fn authored_spawns(room: &Node<'_>, bounds: Bounds) -> Option<Vec<[i32; 2]>> {
+// Bounds misses keep their slots; malformed lists are rejected.
+fn authored_spawns(room: &Node<'_>, b: Bounds) -> Option<Vec<Option<[i32; 2]>>> {
     room.children
         .iter()
         .filter(|n| n.name == "entities")
         .flat_map(|n| &n.children)
         .filter(|n| n.name == "player")
-        .map(|spawn| {
-            let x = bounds.left.checked_add(coord(spawn, "x")?)?;
-            let y = bounds.top.checked_add(coord(spawn, "y")?)?;
-            bounds.contains(x, y).then_some([x, y])
+        .map(|n| {
+            let x = b.left.checked_add(coord(n, "x")?)?;
+            let y = b.top.checked_add(coord(n, "y")?)?;
+            Some(b.contains(x, y).then_some([x, y]))
         })
         .collect()
 }
 
 fn authored_spawn(room: &Node<'_>, bounds: Bounds) -> Option<[i32; 2]> {
     match authored_spawns(room, bounds)?.as_slice() {
-        [one] => Some(*one),
+        [one] => *one,
         _ => None,
     }
 }
 
-fn nearest_spawn(room: &Node<'_>, bounds: Bounds, entry: [f32; 2]) -> Option<[i32; 2]> {
-    let squared_distance = |point: [i32; 2]| {
-        let dx = point[0] as f32 - entry[0];
-        let dy = point[1] as f32 - entry[1];
-        dx * dx + dy * dy
-    };
+fn nearest_spawn(room: &Node<'_>, bounds: Bounds, [x, y]: [f32; 2]) -> Option<[i32; 2]> {
     authored_spawns(room, bounds)?
         .into_iter()
-        .min_by(|&a, &b| squared_distance(a).total_cmp(&squared_distance(b)))
+        .flatten()
+        .min_by(|a, b| {
+            let d = |[i, j]: [i32; 2]| {
+                let (dx, dy) = (i as f32 - x, j as f32 - y);
+                dx * dx + dy * dy
+            };
+            d(*a).total_cmp(&d(*b))
+        })
 }
 
 impl RoomRun {
-    /// Resolve a particular zero-based authored spawn in map order.
+    /// Resolve an authored ordinal only when all authored spawns are valid.
     pub fn spawn_at(map: &Map<'_>, name: &str, index: usize) -> Result<[i32; 2], TerrainError> {
         let room = Self::find_room(map, name)?;
         authored_spawns(room, room_bounds(room)?)
-            .and_then(|spawns| spawns.get(index).copied())
+            .filter(|spawns| spawns.iter().all(Option::is_some))
+            .and_then(|spawns| spawns.get(index).copied().flatten())
             .ok_or(TerrainError("missing or invalid indexed room spawn"))
     }
 
