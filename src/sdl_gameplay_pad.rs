@@ -1,0 +1,324 @@
+//! Mapped SDL2 gamepad edges for the ordinary viewport input. The room still owns
+//! the gameplay rules; this adapter supplies the existing bound actions.
+
+use std::{collections::BTreeMap, ffi::c_void, ptr::NonNull};
+
+use super::{
+    Event, SDL_PollEvent, EVENT_KEY_DOWN, EVENT_KEY_UP, EVENT_WINDOW, FOCUS_GAINED, FOCUS_LOST,
+    SCAN_DOWN, SCAN_LEFT, SCAN_RIGHT, SCAN_RIGHT_SHIFT, SCAN_SPACE, SCAN_UP, SCAN_X,
+};
+
+const INIT_GAMECONTROLLER: u32 = 0x2000;
+const BUTTON_DOWN: u32 = 0x651;
+const BUTTON_UP: u32 = 0x652;
+const DEVICE_ADDED: u32 = 0x653;
+const DEVICE_REMOVED: u32 = 0x654;
+
+// SDL_GameControllerButton: D-pad, A, X, right shoulder. Keep analog,
+// extra binds and menu/dialogue buttons out of this gameplay adapter.
+const BINDS: [(u8, i32); 7] = [
+    (11, SCAN_UP),
+    (12, SCAN_DOWN),
+    (13, SCAN_LEFT),
+    (14, SCAN_RIGHT),
+    (0, SCAN_SPACE),
+    (2, SCAN_X),
+    (10, SCAN_RIGHT_SHIFT),
+];
+
+extern "C" {
+    fn SDL_InitSubSystem(flags: u32) -> i32;
+    fn SDL_NumJoysticks() -> i32;
+    fn SDL_IsGameController(index: i32) -> i32;
+    fn SDL_GameControllerOpen(index: i32) -> *mut c_void;
+    fn SDL_GameControllerClose(controller: *mut c_void);
+    fn SDL_GameControllerGetJoystick(controller: *mut c_void) -> *mut c_void;
+    fn SDL_GameControllerGetButton(controller: *mut c_void, button: i32) -> u8;
+    fn SDL_JoystickInstanceID(joystick: *mut c_void) -> i32;
+}
+
+#[derive(Default)]
+struct ButtonState {
+    held: u8,
+    blocked: u8,
+}
+
+impl ButtonState {
+    fn event(&mut self, bit: u8, down: bool, focused: bool) {
+        if !down {
+            self.held &= !bit;
+            self.blocked &= !bit;
+        } else if !focused {
+            self.blocked |= bit;
+        } else if self.blocked & bit == 0 {
+            self.held |= bit;
+        }
+    }
+
+    fn discard(&mut self) {
+        // No held pad button may cause a fresh edge after a reset or focus return.
+        // Its next actual release re-arms that one button.
+        self.blocked |= self.held;
+        self.held = 0;
+    }
+}
+
+struct Pad {
+    handle: NonNull<c_void>,
+    buttons: ButtonState,
+}
+
+impl Drop for Pad {
+    fn drop(&mut self) {
+        unsafe { SDL_GameControllerClose(self.handle.as_ptr()) };
+    }
+}
+
+#[derive(Default)]
+struct Holds {
+    keyboard: u8,
+}
+
+impl Holds {
+    fn keyboard(&mut self, bit: u8, down: bool, pads: u8) -> bool {
+        if down {
+            self.keyboard |= bit;
+        } else {
+            self.keyboard &= !bit;
+        }
+        // While a pad owns the same action, neither a second keyboard
+        // press nor a keyboard release changes the currently effective input.
+        pads & bit == 0
+    }
+
+    fn pad_edges(&self, before: u8, after: u8) -> (u8, u8) {
+        (
+            (!before & after) & !self.keyboard,
+            (before & !after) & !self.keyboard,
+        )
+    }
+}
+
+/// A gameplay binding must not press buttons on the keyboard-only overlays.
+#[derive(Clone, Copy)]
+pub(super) enum PadContext {
+    Room,
+    RidgeFirstPage,
+    Pause,
+}
+
+impl PadContext {
+    fn accepts(self, scan: i32) -> bool {
+        match self {
+            Self::Room => true,
+            Self::RidgeFirstPage => scan != SCAN_SPACE,
+            Self::Pause => false,
+        }
+    }
+}
+
+pub(super) struct InputSource {
+    enabled: bool,
+    focused: bool,
+    holds: Holds,
+    pads: BTreeMap<i32, Pad>,
+    released: u8,
+}
+
+impl InputSource {
+    pub(super) fn open() -> Self {
+        let enabled = unsafe { SDL_InitSubSystem(INIT_GAMECONTROLLER) } == 0;
+        let mut source = Self {
+            enabled,
+            focused: true,
+            holds: Holds::default(),
+            pads: BTreeMap::new(),
+            released: 0,
+        };
+        if enabled {
+            for index in 0..unsafe { SDL_NumJoysticks() } {
+                source.add(index);
+            }
+        }
+        source
+    }
+
+    fn add(&mut self, index: i32) {
+        if index < 0 || unsafe { SDL_IsGameController(index) } == 0 {
+            return;
+        }
+        let Some(handle) = NonNull::new(unsafe { SDL_GameControllerOpen(index) }) else {
+            return;
+        };
+        let mut pad = Pad {
+            handle,
+            buttons: ButtonState::default(),
+        };
+        let joystick = unsafe { SDL_GameControllerGetJoystick(pad.handle.as_ptr()) };
+        if joystick.is_null() {
+            return;
+        }
+        let id = unsafe { SDL_JoystickInstanceID(joystick) };
+        if id < 0 || self.pads.contains_key(&id) {
+            return;
+        }
+        for (i, (button, _)) in BINDS.into_iter().enumerate() {
+            if unsafe { SDL_GameControllerGetButton(pad.handle.as_ptr(), i32::from(button)) } != 0 {
+                pad.buttons.blocked |= 1 << i;
+            }
+        }
+        self.pads.insert(id, pad);
+    }
+
+    pub(super) fn discard_held(&mut self) {
+        self.holds = Holds::default();
+        for pad in self.pads.values_mut() {
+            pad.buttons.discard();
+        }
+        self.released = 0;
+    }
+
+    fn pad_mask(&self) -> u8 {
+        self.pads
+            .values()
+            .fold(0, |mask, pad| mask | pad.buttons.held)
+    }
+
+    pub(super) fn poll(&mut self, event: &mut Event, context: PadContext) -> i32 {
+        if !self.enabled {
+            return unsafe { SDL_PollEvent(event) };
+        }
+        loop {
+            if self.released != 0 {
+                let i = self.released.trailing_zeros() as usize;
+                self.released &= !(1 << i);
+                *event = key_event(i, false);
+                return 1;
+            }
+            let rc = unsafe { SDL_PollEvent(event) };
+            if rc != 1 {
+                return rc;
+            }
+            let kind = unsafe { event.kind };
+            let bytes = unsafe { &event.bytes };
+            match kind {
+                EVENT_WINDOW => {
+                    match bytes[12] {
+                        FOCUS_LOST => {
+                            self.focused = false;
+                            self.discard_held();
+                        }
+                        FOCUS_GAINED => self.focused = true,
+                        _ => {}
+                    }
+                    return rc;
+                }
+                EVENT_KEY_DOWN | EVENT_KEY_UP => {
+                    let scancode = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
+                    let Some(i) = BINDS.iter().position(|&(_, scan)| scan == scancode) else {
+                        return rc;
+                    };
+                    let mask = self.pad_mask();
+                    if self.holds.keyboard(1 << i, kind == EVENT_KEY_DOWN, mask) {
+                        return rc;
+                    }
+                }
+                DEVICE_ADDED => {
+                    self.add(i32::from_ne_bytes(bytes[8..12].try_into().unwrap()));
+                }
+                DEVICE_REMOVED => {
+                    let before = self.pad_mask();
+                    self.pads
+                        .remove(&i32::from_ne_bytes(bytes[8..12].try_into().unwrap()));
+                    self.released = self.holds.pad_edges(before, self.pad_mask()).1;
+                }
+                BUTTON_DOWN | BUTTON_UP => {
+                    let Some(i) = BINDS.iter().position(|&(button, _)| button == bytes[12]) else {
+                        continue;
+                    };
+                    let id = i32::from_ne_bytes(bytes[8..12].try_into().unwrap());
+                    let before = self.pad_mask();
+                    let Some(pad) = self.pads.get_mut(&id) else {
+                        continue;
+                    };
+                    pad.buttons.event(
+                        1 << i,
+                        kind == BUTTON_DOWN,
+                        self.focused && context.accepts(BINDS[i].1),
+                    );
+                    let (pressed, released) = self.holds.pad_edges(before, self.pad_mask());
+                    if pressed | released != 0 {
+                        *event = key_event(i, pressed != 0);
+                        return 1;
+                    }
+                }
+                _ => return rc,
+            }
+        }
+    }
+}
+
+fn key_event(index: usize, down: bool) -> Event {
+    // Normalize only in-process; no synthetic event is pushed into SDL's queue.
+    let mut bytes = [0; 56];
+    let kind = if down { EVENT_KEY_DOWN } else { EVENT_KEY_UP };
+    bytes[..4].copy_from_slice(&kind.to_ne_bytes());
+    bytes[12] = u8::from(down);
+    bytes[16..20].copy_from_slice(&BINDS[index].1.to_ne_bytes());
+    Event { bytes }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn button_blocks_until_actual_release_after_focus_and_reset() {
+        let mut state = ButtonState::default();
+        state.event(1, true, true);
+        state.discard();
+        state.event(1, true, true);
+        state.event(2, true, false);
+        assert_eq!(state.held, 0);
+        state.event(1, false, false);
+        state.event(1, true, true);
+        state.event(2, true, true);
+        assert_eq!(state.held, 1);
+    }
+
+    #[test]
+    fn mixed_keyboard_and_pad_edges_do_not_release_the_other_source() {
+        let mut state = Holds::default();
+        assert!(state.keyboard(1, true, 0));
+        assert_eq!(state.pad_edges(0, 3), (2, 0));
+        assert!(!state.keyboard(1, false, 3));
+        assert_eq!(state.pad_edges(3, 0), (0, 3));
+        assert!(!state.keyboard(2, true, 2));
+        assert_eq!(state.pad_edges(3, 0), (0, 1));
+        assert!(state.keyboard(2, false, 0));
+    }
+    #[test]
+    fn overlay_button_cannot_steal_keyboard_or_rearm_across_resume() {
+        let i = BINDS
+            .iter()
+            .position(|&(_, scan)| scan == SCAN_SPACE)
+            .unwrap();
+        let bit = 1 << i;
+        let mut state = ButtonState::default();
+        for context in [PadContext::RidgeFirstPage, PadContext::Pause] {
+            state.event(bit, true, context.accepts(SCAN_SPACE));
+            assert_eq!(state.held, 0);
+            let mut keys = Holds::default();
+            assert!(keys.keyboard(bit, true, state.held));
+            assert!(keys.keyboard(bit, false, state.held));
+            state.event(bit, true, PadContext::Room.accepts(SCAN_SPACE));
+            assert_eq!(state.held, 0);
+            state.event(bit, false, context.accepts(SCAN_SPACE));
+            assert_eq!(state.blocked, 0);
+        }
+        assert!(!PadContext::Pause.accepts(SCAN_DOWN));
+        assert!(PadContext::RidgeFirstPage.accepts(SCAN_RIGHT));
+        state.event(bit, true, PadContext::Room.accepts(SCAN_SPACE));
+        assert_eq!(state.held, bit);
+    }
+}

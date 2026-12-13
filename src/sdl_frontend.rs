@@ -38,6 +38,8 @@ pub(super) use ridge_first_page::Content as RidgeFirstContent;
 
 #[path = "farewell_opening_camera.rs"]
 mod farewell_opening_camera;
+#[path = "sdl_gameplay_pad.rs"]
+mod gameplay_pad;
 #[path = "sdl_audio.rs"]
 mod local_audio;
 
@@ -1926,6 +1928,7 @@ pub fn play(
     }
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
+    let mut input_source = gameplay_pad::InputSource::open();
     let mut room = load()?;
     use strawberry_parity::room_run::core_runtime_session::PreviewSession;
     let mut core_session = core_preview_assists.map(PreviewSession::new);
@@ -2182,7 +2185,17 @@ pub fn play(
         let mut input_restarted = false;
         let mut reset_without_tick = false;
         let mut event = Event { pad: [0; 7] };
-        while unsafe { SDL_PollEvent(&mut event) } == 1 {
+        while input_source.poll(
+            &mut event,
+            if pause.is_some() {
+                gameplay_pad::PadContext::Pause
+            } else if ridge_first {
+                gameplay_pad::PadContext::RidgeFirstPage
+            } else {
+                gameplay_pad::PadContext::Room
+            },
+        ) == 1
+        {
             // SDL always writes the event type at offset zero. SDL_KeyboardEvent stores
             // SDL_Keysym starting at byte 16, and its scancode is its first 32-bit field.
             match unsafe { event.kind } {
@@ -2234,6 +2247,7 @@ pub fn play(
                                     resume_escape.resumed_with(scancode);
                                     pause = None;
                                     keys = Keys::default();
+                                    input_source.discard_held();
                                     input_restarted = true;
                                     next = Instant::now();
                                     unsafe {
@@ -2264,6 +2278,7 @@ pub fn play(
                             keys.confirm,
                         )?);
                         keys = Keys::default();
+                        input_source.discard_held();
                         next = Instant::now();
                         continue;
                     }
@@ -2337,6 +2352,7 @@ pub fn play(
                             if let Some(rooms) = summit_rooms {
                                 summit_intro = Some(SummitIntroPreview::new(rooms));
                                 keys = Keys::default();
+                                input_source.discard_held();
                             }
                             reset_without_tick =
                                 room.has_resort_c_preview_dust() || temple_b_return || ridge_first;
@@ -2347,6 +2363,7 @@ pub fn play(
                             temple_b_course = TempleBReturnCourse::default();
                             if reflection_preview || temple_b_red.is_some() || reset_without_tick {
                                 keys = Keys::default();
+                                input_source.discard_held();
                                 input_restarted = true;
                             }
                             grab.reset();
@@ -2394,6 +2411,11 @@ pub fn play(
                 }
                 _ => {}
             }
+        }
+        if input_restarted {
+            // Events rejected by this restarted drain must not leave the
+            // adapter owning a hold the viewport never accepted.
+            input_source.discard_held();
         }
         let now = Instant::now();
         if now >= next {
