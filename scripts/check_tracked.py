@@ -27,6 +27,7 @@ ALLOWED = {
     "src/room_farewell_intro.rs", "docs/farewell-preview.md",
     "src/core_heart_gate.rs", "src/core_b_closed_preview.rs",
     "src/core_runtime_session.rs",
+    "src/farewell_opening_camera.rs",
     "src/room_temple_theo.rs",
     "src/room_summit_intro.rs",
     "src/room_summit_passage.rs",

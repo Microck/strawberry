@@ -434,6 +434,7 @@ struct PreviewOptions<'a> {
     core_preview_assists: Option<strawberry_parity::room_run::core_runtime_session::PreviewAssists>,
     old_site_heart: sdl_frontend::OldSiteHeartPreview,
     farewell_intro: Option<&'a Path>,
+    farewell_opening_camera: bool,
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -547,6 +548,7 @@ fn play_room(
             core_preview_assists: None,
             old_site_heart: sdl_frontend::OldSiteHeartPreview::Disabled,
             farewell_intro: None,
+            farewell_opening_camera: false,
         },
     )
     .map(|_| ExitCode::SUCCESS)
@@ -943,6 +945,7 @@ enum PreviewChapter {
     MirrorTemple,
     Epilogue,
     Farewell,
+    FarewellOpeningCamera,
     SummitCheckpoint,
     SummitIntro,
 }
@@ -970,6 +973,7 @@ impl PreviewChapter {
             Self::SummitIntro => "play-summit-intro-preview",
             Self::Epilogue => "play-epilogue-preview",
             Self::Farewell => "play-farewell-preview",
+            Self::FarewellOpeningCamera => "play-farewell-opening-camera-preview",
         }
     }
 
@@ -999,7 +1003,9 @@ impl PreviewChapter {
                 strawberry_parity::room_summit_intro::SUMMIT_INTRO_ROOM,
             ),
             Self::Epilogue => ("Maps/8-Epilogue.bin", "lvl_outside"),
-            Self::Farewell => ("Maps/LostLevels.bin", "lvl_intro-00-past"),
+            Self::Farewell | Self::FarewellOpeningCamera => {
+                ("Maps/LostLevels.bin", "lvl_intro-00-past")
+            }
         }
     }
 }
@@ -1090,6 +1096,7 @@ fn play_chapter(
         | PreviewChapter::GoldenRidge
         | PreviewChapter::MirrorTemple
         | PreviewChapter::Farewell
+        | PreviewChapter::FarewellOpeningCamera
         | PreviewChapter::SummitCheckpoint => RoomRun::spawn_at(&map, room, 0),
         _ => RoomRun::single_spawn(&map, room),
     }
@@ -1123,8 +1130,17 @@ fn play_chapter(
             mirror_intro: matches!(chapter, PreviewChapter::MirrorTemple).then_some(content),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
             dream_dash: false,
-            farewell_intro: matches!(chapter, PreviewChapter::Farewell).then_some(content),
-            follow: !summit_geometry && !matches!(chapter, PreviewChapter::Farewell),
+            farewell_intro: matches!(
+                chapter,
+                PreviewChapter::Farewell | PreviewChapter::FarewellOpeningCamera
+            )
+            .then_some(content),
+            farewell_opening_camera: matches!(chapter, PreviewChapter::FarewellOpeningCamera),
+            follow: !summit_geometry
+                && !matches!(
+                    chapter,
+                    PreviewChapter::Farewell | PreviewChapter::FarewellOpeningCamera
+                ),
             ordinary_dash: !prologue,
             side_continuation: SideContinuation::None,
             reflection: None,
@@ -1553,6 +1569,7 @@ fn play_viewport(
         sdl_frontend::PlayConfig {
             campaign: options.campaign,
             core_preview_assists: options.core_preview_assists,
+            farewell_opening_camera: options.farewell_opening_camera,
             old_site_save: options.old_site_save,
             old_site_heart: options.old_site_heart,
             ridge_first_page: options.ridge_first_page,
@@ -1907,6 +1924,10 @@ fn run() -> Result<ExitCode, String> {
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-farewell-preview") => {
             return play_chapter_preview(args, PreviewChapter::Farewell)
+        }
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-farewell-opening-camera-preview") => {
+            return play_chapter_preview(args, PreviewChapter::FarewellOpeningCamera)
         }
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-epilogue-preview") => {

@@ -36,6 +36,8 @@ use dialogue_preview::ridge_first_page;
 use dialogue_preview::{DialogueAssets, DialogueKind, DialogueScene, LocalResultsHeading};
 pub(super) use ridge_first_page::Content as RidgeFirstContent;
 
+#[path = "farewell_opening_camera.rs"]
+mod farewell_opening_camera;
 #[path = "sdl_audio.rs"]
 mod local_audio;
 
@@ -1112,8 +1114,9 @@ impl Renderer {
         frames: Option<&PlayerFrames<'_>>,
         stage: &StageFrames<'_>,
         animation: &Animation,
-        player_visible: bool,
+        view: (bool, Option<i32>),
     ) -> Result<(), String> {
+        let (player_visible, opening_y) = view;
         let x = room
             .actor
             .horizontal
@@ -1126,9 +1129,10 @@ impl Renderer {
             .position()
             .saturating_sub(room.bounds.top);
         let seeker = room.temple_void_seeker_center();
-        let [camera_x, camera_y] = room
+        let [camera_x, follow_y] = room
             .ridge_viewport_camera()
             .unwrap_or_else(|| Self::follow_camera(room));
+        let camera_y = opening_y.unwrap_or(follow_y);
         self.color((21, 25, 38))?;
         check(unsafe { SDL_RenderClear(self.0.as_ptr()) })?;
         if let Some(terrain) = terrain {
@@ -1851,6 +1855,7 @@ pub(super) struct PlayConfig<'a> {
     pub(super) ridge_first_continuation: Option<RidgeFirstContinuation>,
     pub(super) core_preview_assists:
         Option<strawberry_parity::room_run::core_runtime_session::PreviewAssists>,
+    pub(super) farewell_opening_camera: bool,
     pub(super) grab_mode: GrabMode,
     pub(super) atlas_dir: Option<&'a Path>,
     pub(super) graphics_dir: Option<&'a Path>,
@@ -1877,6 +1882,7 @@ pub fn play(
         ridge_first_page,
         ridge_first_continuation,
         core_preview_assists,
+        farewell_opening_camera,
         grab_mode,
         atlas_dir,
         graphics_dir,
@@ -1885,6 +1891,13 @@ pub fn play(
         summit_third_room,
         story_content,
     } = config;
+    if farewell_opening_camera
+        && (campaign
+            || map.name != "LostLevels"
+            || !matches!(story_content, Some(SceneContent::Farewell(_))))
+    {
+        return Err("opening camera requires the standalone Farewell preview".into());
+    }
     if old_site_save.is_some()
         && (!campaign
             || map.name != "2-OldSite"
@@ -2113,13 +2126,22 @@ pub fn play(
     let mut coda = BridgeCoda::default();
     let mut shake = ShakeRng::default();
     let mut next = Instant::now();
+    let mut opening_camera = farewell_opening_camera::OpeningCamera::default();
+    let mut opening_visit = if farewell_opening_camera {
+        opening_camera.begin(map, &room)
+    } else {
+        None
+    };
     renderer.draw(
         &room,
         terrain.as_ref(),
         frames.as_ref(),
         &stage,
         &animation,
-        player_visible,
+        (
+            player_visible,
+            opening_camera.local_y(&room, opening_visit.as_ref(), HEIGHT),
+        ),
     )?;
     if room.old_site_wake_frame().is_some() {
         unsafe {
@@ -2303,6 +2325,9 @@ pub fn play(
                                 s.retire(&mut room);
                             }
                             room = load()?;
+                            if farewell_opening_camera {
+                                opening_visit = opening_camera.begin(map, &room);
+                            }
                             if let Some(s) = &mut core_session {
                                 if !s.enter(&mut room) {
                                     return Err("could not bind Core A retry visit".into());
@@ -3594,6 +3619,7 @@ pub fn play(
                     }
                     if done {
                         if kind == PhoneKind::Dream {
+                            opening_camera.retire(&mut opening_visit);
                             room = room.old_site_awake_room(map).map_err(|e| e.to_string())?;
                             terrain = picture(&room)?;
                             animation = Animation::default();
@@ -3618,6 +3644,7 @@ pub fn play(
                 }
 
                 if let Some(next_room) = room.farewell_arrival(map).map_err(|e| e.to_string())? {
+                    opening_camera.retire(&mut opening_visit);
                     room = next_room;
                     terrain = picture(&room)?;
                     ended = false;
@@ -3630,6 +3657,7 @@ pub fn play(
                 } else if let Some(next_room) =
                     room.mirror_b16_void_room(map).map_err(|e| e.to_string())?
                 {
+                    opening_camera.retire(&mut opening_visit);
                     room = next_room;
                     terrain = picture(&room)?;
                     animation = Animation::default();
@@ -3644,6 +3672,7 @@ pub fn play(
                     .mirror_void_return_room(map)
                     .map_err(|e| e.to_string())?
                 {
+                    opening_camera.retire(&mut opening_visit);
                     room = next_room;
                     terrain = picture(&room)?;
                     animation = Animation::default();
@@ -3658,6 +3687,7 @@ pub fn play(
                     .epilogue_cabin_arrival(map)
                     .map_err(|e| e.to_string())?
                 {
+                    opening_camera.retire(&mut opening_visit);
                     room = next_room;
                     terrain = picture(&room)?;
                     animation = Animation::default();
@@ -3698,6 +3728,7 @@ pub fn play(
                                     .map_err(|e| e.to_string())?;
                             }
                         }
+                        opening_camera.retire(&mut opening_visit);
                         room = next_room;
                         terrain = picture(&room)?;
                         ended = false;
@@ -3900,7 +3931,10 @@ pub fn play(
                     frames.as_ref(),
                     &stage,
                     &animation,
-                    player_visible,
+                    (
+                        player_visible,
+                        opening_camera.local_y(&room, opening_visit.as_ref(), HEIGHT),
+                    ),
                 )?;
                 if let (Some(dialogue), Some(scene)) = (&dialogue, &scene) {
                     dialogue.draw(scene)?;

@@ -69,6 +69,9 @@ Use `--first-guide-second-stop` to see the guide wait and take a second walk.
 Run `play-side-preview <content-dir> 5 B --temple-b-red-return` to
 launch the first red booster upward, land on the west floor, and Dash
 back to recapture it. This preview stays in the opening room. Press R to restart.
+Run `play-farewell-opening-camera-preview <content-dir>` for Farewell’s
+vertical camera target in the opening. Reset keeps its ordinary timing.
+The regular Farewell preview and later rooms are unchanged.
 Full original-game parity remains unverified.
 
 SDL previews default to hold-to-grab. Add `--grab-mode toggle` to latch
