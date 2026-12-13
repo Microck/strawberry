@@ -149,6 +149,17 @@ The no-flag and legacy previews stay unchanged. This option stops before
 NPC movement or a later page. No save, unlock or original-game match was
 verified.
 
+### Golden Ridge A first guide entrance
+
+Use `play-ridge-first-page-preview <content-dir> --first-guide-arrival`
+instead of `--first-camera`. The bound guide becomes visible only after
+the full owned first camera pan. Its marker starts outside the viewport,
+then walks to the first authored stopping point on a subsequent update.
+Focus loss pauses the walk; R restarts the entire approach. The first-page,
+camera-only and legacy previews stay unchanged. This option displays a
+debug marker, not sprites. It stops before any further scene action and
+does not verify a save, unlock or original-game match.
+
 ### Golden Ridge C opening-room booster
 
 The opt-in `4 C --ridge-c-first-booster` preview enables ordinary Dash in

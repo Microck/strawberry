@@ -416,7 +416,7 @@ struct PreviewOptions<'a> {
     resort_intro: Option<&'a Path>,
     ridge_story: Option<&'a Path>,
     ridge_first_page: Option<&'a sdl_frontend::RidgeFirstContent>,
-    ridge_first_camera: bool,
+    ridge_first_continuation: Option<sdl_frontend::RidgeFirstContinuation>,
     mirror_intro: Option<&'a Path>,
     old_site_wake: bool,
     epilogue_intro: Option<&'a Path>,
@@ -527,7 +527,7 @@ fn play_room(
             resort_intro: None,
             ridge_story: None,
             ridge_first_page: None,
-            ridge_first_camera: false,
+            ridge_first_continuation: None,
             mirror_intro: None,
             old_site_wake: false,
             epilogue_intro: None,
@@ -1117,7 +1117,7 @@ fn play_chapter(
             resort_intro: matches!(chapter, PreviewChapter::CelestialResort).then_some(content),
             ridge_story: matches!(chapter, PreviewChapter::GoldenRidge).then_some(content),
             ridge_first_page: None,
-            ridge_first_camera: false,
+            ridge_first_continuation: None,
             mirror_intro: matches!(chapter, PreviewChapter::MirrorTemple).then_some(content),
             dormant_dreams: matches!(chapter, PreviewChapter::OldSite),
             dream_dash: false,
@@ -1138,7 +1138,8 @@ fn play_chapter(
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
-const RIDGE_FIRST_PAGE_USAGE: &str = "play-ridge-first-page-preview <content-dir> [--first-camera]";
+const RIDGE_FIRST_PAGE_USAGE: &str =
+    "play-ridge-first-page-preview <content-dir> [--first-camera | --first-guide-arrival]";
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn play_ridge_first_page_preview(
@@ -1150,11 +1151,16 @@ fn play_ridge_first_page_preview(
     };
     let usage = || format!("usage: strawberry-parity {RIDGE_FIRST_PAGE_USAGE}");
     let directory = args.next().ok_or_else(usage)?;
-    let first_camera = match args.next() {
-        None => false,
-        Some(flag) if flag == "--first-camera" && args.next().is_none() => true,
+    use sdl_frontend::RidgeFirstContinuation::{Camera, GuideArrival};
+    let continuation = match args.next() {
+        None => None,
+        Some(flag) if flag == "--first-camera" => Some(Camera),
+        Some(flag) if flag == "--first-guide-arrival" => Some(GuideArrival),
         Some(_) => return Err(usage()),
     };
+    if args.next().is_some() {
+        return Err(usage());
+    }
     let content = sdl_frontend::RidgeFirstContent::open(Path::new(&directory))?;
     let bytes = content.map_bytes()?;
     let map = strawberry_parity::map::decode(&bytes)
@@ -1179,7 +1185,7 @@ fn play_ridge_first_page_preview(
         PreviewOptions {
             ordinary_dash: true,
             ridge_first_page: Some(&content),
-            ridge_first_camera: first_camera,
+            ridge_first_continuation: continuation,
             ..PreviewOptions::default()
         },
     )
@@ -1500,7 +1506,7 @@ fn play_viewport(
 ) -> Result<sdl_frontend::PreviewExit, String> {
     use std::cell::Cell;
     use strawberry_parity::room_run::RoomRun;
-    if (options.ridge_first_camera && options.ridge_first_page.is_none())
+    if (options.ridge_first_continuation.is_some() && options.ridge_first_page.is_none())
         || (options.ridge_first_page.is_some()
             && (options.campaign || options.follow || !options.ordinary_dash))
     {
@@ -1515,7 +1521,7 @@ fn play_viewport(
             old_site_save: options.old_site_save,
             old_site_heart: options.old_site_heart,
             ridge_first_page: options.ridge_first_page,
-            ridge_first_camera: options.ridge_first_camera,
+            ridge_first_continuation: options.ridge_first_continuation,
             grab_mode: options.grab_mode,
             atlas_dir: atlas,
             graphics_dir: graphics,
@@ -1657,7 +1663,7 @@ fn play_viewport(
             } else {
                 viewport.enable_fall_lifecycle(map);
             }
-            if options.ridge_first_camera {
+            if options.ridge_first_continuation.is_some() {
                 viewport
                     .enable_ridge_first_camera(map)
                     .map_err(|e| e.to_string())?;
