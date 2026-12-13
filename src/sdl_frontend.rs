@@ -1394,6 +1394,11 @@ impl Renderer {
             let (x, y) = local(i64::from(visual.fire[0]), i64::from(visual.fire[1]));
             art.fire(x, y, visual.fire_age)?;
         }
+        if let Some([npc_x, npc_y]) = room.ridge_visible_guide_position() {
+            let (x, y) = local(npc_x, npc_y);
+            self.color((82, 219, 67))?;
+            self.fill(x.saturating_sub(3), y.saturating_sub(10), 6, 10)?;
+        }
         let x = x.saturating_sub(camera_x);
         let y = y.saturating_sub(camera_y);
         if player_visible {
@@ -1828,6 +1833,12 @@ fn temple_b_return_sample(
     Ok((anchor, status))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RidgeFirstContinuation {
+    Camera,
+    GuideArrival,
+}
+
 pub(super) struct PlayConfig<'a> {
     pub(super) old_site_save: Option<&'a OldSiteRun>,
     pub(super) campaign: bool,
@@ -1836,7 +1847,7 @@ pub(super) struct PlayConfig<'a> {
     pub(super) old_site_c_first: bool,
     pub(super) old_site_heart: OldSiteHeartPreview,
     pub(super) ridge_first_page: Option<&'a RidgeFirstContent>,
-    pub(super) ridge_first_camera: bool,
+    pub(super) ridge_first_continuation: Option<RidgeFirstContinuation>,
     pub(super) grab_mode: GrabMode,
     pub(super) atlas_dir: Option<&'a Path>,
     pub(super) graphics_dir: Option<&'a Path>,
@@ -1861,7 +1872,7 @@ pub fn play(
         old_site_c_first,
         old_site_heart,
         ridge_first_page,
-        ridge_first_camera,
+        ridge_first_continuation,
         grab_mode,
         atlas_dir,
         graphics_dir,
@@ -1900,6 +1911,8 @@ pub fn play(
     let _sdl = Sdl;
     let mut room = load()?;
     let ridge_first = ridge_first_page.is_some();
+    let ridge_first_camera = ridge_first_continuation.is_some();
+    let ridge_first_guide = ridge_first_continuation == Some(RidgeFirstContinuation::GuideArrival);
     if ridge_first
         && (campaign
             || story_content.is_some()
@@ -2319,6 +2332,16 @@ pub fn play(
                 continue;
             }
             if ridge_first_camera && ridge_focused {
+                // Consume only an already completed camera child, never the tick that ends it.
+                if ridge_first_guide && room.advance_ridge_first_guide(REFERENCE_DT) {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry preview | Cliffside guide arrived, R reset, Esc quit"
+                                .as_ptr(),
+                        )
+                    };
+                }
                 room.tick_ridge_level_camera(REFERENCE_DT);
                 if ridge_station.continue_owned(&mut room, REFERENCE_DT)
                     && room.begin_ridge_level_camera(Renderer::follow_camera(&room))

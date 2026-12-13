@@ -51,6 +51,21 @@ impl Tween {
     }
 }
 
+struct GuideWalk {
+    npc_id: Arc<()>,
+    scene: Scene,
+    x: f32,
+    target: f32,
+    speed: f32,
+}
+
+enum GuideEntry {
+    Waiting,
+    Walking(GuideWalk),
+    Arrived(GuideWalk),
+    Retired,
+}
+
 /// One optional visit owns the live NPC, its registration and the Level camera.
 pub(super) struct RidgeCameraPreview {
     scene: Scene,
@@ -62,6 +77,7 @@ pub(super) struct RidgeCameraPreview {
     camera_level: Arc<()>,
     started: bool,
     tween: Option<Tween>,
+    guide: GuideEntry,
 }
 
 impl RidgeCameraPreview {
@@ -78,6 +94,18 @@ impl RidgeCameraPreview {
             && Arc::ptr_eq(&self.camera_level, &self.scene.level)
             && Arc::ptr_eq(&tween.npc_id, &self.npc_id)
             && tween.scene.same(&self.scene)
+    }
+
+    fn camera_completed(&self) -> bool {
+        self.tween
+            .as_ref()
+            .is_some_and(|t| t.elapsed == 1.0 && self.owns(t))
+    }
+
+    fn owns_guide(&self, guide: &GuideWalk) -> bool {
+        self.camera_completed()
+            && Arc::ptr_eq(&self.npc_id, &guide.npc_id)
+            && self.scene.same(&guide.scene)
     }
 }
 
@@ -107,6 +135,7 @@ impl RoomRun {
             camera_level: level,
             started: false,
             tween: None,
+            guide: GuideEntry::Waiting,
         });
         Ok(())
     }
@@ -242,6 +271,69 @@ impl RoomRun {
                 p.tween = Some(tween);
             }
         }
+    }
+
+    /// Advance the first visible guide walk, returning a single owned arrival edge.
+    /// The caller ticks this before advancing the camera so the yield is distinct.
+    pub fn advance_ridge_first_guide(&mut self, dt: f32) -> bool {
+        let waiting = self.gondola_phase() == GondolaPhase::Waiting;
+        let Some(p) = self.ridge_camera.as_mut() else {
+            return false;
+        };
+        if !waiting || !p.camera_completed() || !dt.is_finite() || dt < 0.0 {
+            if matches!(p.guide, GuideEntry::Walking(_) | GuideEntry::Arrived(_)) {
+                p.guide = GuideEntry::Retired;
+            }
+            return false;
+        }
+        if dt == 0.0 {
+            return false;
+        }
+        match std::mem::replace(&mut p.guide, GuideEntry::Retired) {
+            GuideEntry::Waiting => {
+                let x = p.npc_position[0] as f32;
+                let target = x + 35.0;
+                if target > x {
+                    // Visibility changes before the separately yielded first movement.
+                    p.guide = GuideEntry::Walking(GuideWalk {
+                        npc_id: Arc::clone(&p.npc_id),
+                        scene: p.scene.clone(),
+                        x,
+                        target,
+                        speed: 0.0,
+                    });
+                }
+                false
+            }
+            GuideEntry::Walking(mut walk) if p.owns_guide(&walk) => {
+                walk.speed = (walk.speed + 160.0 * dt).min(48.0);
+                walk.x = (walk.x + walk.speed * dt).min(walk.target);
+                if walk.x >= walk.target {
+                    p.guide = GuideEntry::Arrived(walk);
+                    true
+                } else {
+                    p.guide = GuideEntry::Walking(walk);
+                    false
+                }
+            }
+            GuideEntry::Arrived(walk) if p.owns_guide(&walk) => {
+                p.guide = GuideEntry::Arrived(walk);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    pub fn ridge_visible_guide_position(&self) -> Option<[i64; 2]> {
+        if self.gondola_phase() != GondolaPhase::Waiting {
+            return None;
+        }
+        let p = self.ridge_camera.as_ref()?;
+        let (GuideEntry::Walking(walk) | GuideEntry::Arrived(walk)) = &p.guide else {
+            return None;
+        };
+        p.owns_guide(walk)
+            .then(|| [walk.x.round() as i64, p.npc_position[1]])
     }
 
     pub fn ridge_viewport_camera(&self) -> Option<[i32; 2]> {
@@ -394,11 +486,30 @@ mod tests {
         assert_eq!(run.ridge_viewport_camera(), Some([32, 80]));
         run.tick_ridge_level_camera(0.5);
         assert_eq!(run.ridge_viewport_camera(), Some([16, 52]));
+        assert!(!run.advance_ridge_first_guide(0.5));
+        assert_eq!(run.ridge_visible_guide_position(), None);
         run.tick_ridge_level_camera(0.5);
         assert_eq!(run.ridge_viewport_camera(), Some([0, 24]));
+        assert!(!run.advance_ridge_first_guide(0.0));
+        assert_eq!(run.ridge_visible_guide_position(), None);
+        assert!(!run.advance_ridge_first_guide(0.5));
+        assert_eq!(run.ridge_visible_guide_position(), Some([-8, 114]));
+        assert!(!run.advance_ridge_first_guide(0.5));
+        assert_eq!(run.ridge_visible_guide_position(), Some([16, 114]));
+        assert!(run.advance_ridge_first_guide(0.5));
+        assert_eq!(run.ridge_visible_guide_position(), Some([27, 114]));
+        assert!(!run.advance_ridge_first_guide(0.5));
+        assert_eq!(run.ridge_visible_guide_position(), Some([27, 114]));
         let level = Arc::clone(&run.ridge_camera.as_ref().unwrap().camera_level);
         run.ridge_camera.as_mut().unwrap().camera_level = Arc::new(());
         assert_eq!(run.ridge_viewport_camera(), None);
+        assert_eq!(run.ridge_visible_guide_position(), None);
+        assert!(!run.advance_ridge_first_guide(0.25));
+        run.ridge_camera.as_mut().unwrap().camera_level = Arc::clone(&level);
+        assert_eq!(run.ridge_viewport_camera(), Some([0, 24]));
+        assert!(!run.advance_ridge_first_guide(0.25));
+        assert_eq!(run.ridge_visible_guide_position(), None);
+        run.ridge_camera.as_mut().unwrap().camera_level = Arc::new(());
         run.tick_ridge_level_camera(0.25);
         run.ridge_camera.as_mut().unwrap().camera_level = level;
         assert_eq!(run.ridge_viewport_camera(), None);
