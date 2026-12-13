@@ -944,7 +944,7 @@ fn spike_checkpoint_uses_room_entry_and_breaks_ties_in_authored_order() {
     room.children.push(Node {
         name: "entities",
         attributes: vec![],
-        children: vec![spawn(24), spawn(8)],
+        children: vec![spawn(24), spawn(32), spawn(8)],
     });
     let cases = [(-24, -24), (-8, -8), (-16, -8)];
     for (entry, expected) in cases {

@@ -688,7 +688,8 @@ fn room_bounds(room: &Node<'_>) -> Result<Bounds, TerrainError> {
     })
 }
 
-fn authored_spawns(room: &Node<'_>, bounds: Bounds) -> Option<Vec<[i32; 2]>> {
+// Ineligible spawns retain their authored ordinal.
+fn authored_spawns(room: &Node<'_>, bounds: Bounds) -> Option<Vec<Option<[i32; 2]>>> {
     room.children
         .iter()
         .filter(|n| n.name == "entities")
@@ -697,14 +698,14 @@ fn authored_spawns(room: &Node<'_>, bounds: Bounds) -> Option<Vec<[i32; 2]>> {
         .map(|spawn| {
             let x = bounds.left.checked_add(coord(spawn, "x")?)?;
             let y = bounds.top.checked_add(coord(spawn, "y")?)?;
-            bounds.contains(x, y).then_some([x, y])
+            Some(bounds.contains(x, y).then_some([x, y]))
         })
         .collect()
 }
 
 fn authored_spawn(room: &Node<'_>, bounds: Bounds) -> Option<[i32; 2]> {
     match authored_spawns(room, bounds)?.as_slice() {
-        [one] => Some(*one),
+        [Some(one)] => Some(*one),
         _ => None,
     }
 }
@@ -717,6 +718,7 @@ fn nearest_spawn(room: &Node<'_>, bounds: Bounds, entry: [f32; 2]) -> Option<[i3
     };
     authored_spawns(room, bounds)?
         .into_iter()
+        .flatten()
         .min_by(|&a, &b| squared_distance(a).total_cmp(&squared_distance(b)))
 }
 
@@ -725,7 +727,7 @@ impl RoomRun {
     pub fn spawn_at(map: &Map<'_>, name: &str, index: usize) -> Result<[i32; 2], TerrainError> {
         let room = Self::find_room(map, name)?;
         authored_spawns(room, room_bounds(room)?)
-            .and_then(|spawns| spawns.get(index).copied())
+            .and_then(|spawns| spawns.get(index).copied().flatten())
             .ok_or(TerrainError("missing or invalid indexed room spawn"))
     }
 
