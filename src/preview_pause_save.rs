@@ -1,6 +1,63 @@
-//! Old Site A opt-in pause; the selected row must have been presented.
+//! Keyboard pause for live rooms and the separate Old Site opt-in Save & Quit.
 
 use super::*;
+
+/// The ordinary room pause owns presentation and a fresh keyboard edge only.
+/// The event loop retains its live room, transient state, and save ownership.
+#[derive(Default)]
+pub(super) struct RoomPause {
+    previous_title: Option<CString>,
+    p_held: bool,
+    shown: bool,
+}
+
+impl RoomPause {
+    pub(super) fn active(&self) -> bool {
+        self.previous_title.is_some()
+    }
+
+    pub(super) fn press(&mut self, held: bool, repeat: bool, eligible: bool) -> bool {
+        // A delayed repeat after release must not own the next real press.
+        if held && repeat {
+            return false;
+        }
+        let was_held = std::mem::replace(&mut self.p_held, held);
+        eligible && held && !was_held && (!self.active() || self.shown)
+    }
+
+    pub(super) fn toggle(&mut self, window: &Window, fallback: &CStr) {
+        self.shown = false;
+        let window = window.0.as_ptr();
+        unsafe {
+            if let Some(title) = self.previous_title.take() {
+                SDL_SetWindowTitle(window, title.as_ptr());
+            } else {
+                // SDL owns the title bytes until the next SetWindowTitle.
+                let before = SDL_GetWindowTitle(window);
+                self.previous_title = Some(if before.is_null() {
+                    fallback.to_owned()
+                } else {
+                    CStr::from_ptr(before).to_owned()
+                });
+                SDL_SetWindowTitle(
+                    window,
+                    c"Strawberry preview | Paused | P to resume".as_ptr(),
+                );
+            }
+        }
+    }
+
+    pub(super) fn draw(&mut self, renderer: &Renderer) -> Result<(), String> {
+        renderer.color((20, 19, 38))?;
+        check(unsafe { SDL_RenderClear(renderer.0.as_ptr()) })?;
+        renderer.color((244, 238, 250))?;
+        renderer.fill(WIDTH / 2 - 18, HEIGHT / 2 - 23, 12, 46)?;
+        renderer.fill(WIDTH / 2 + 6, HEIGHT / 2 - 23, 12, 46)?;
+        unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
+        self.shown = true;
+        Ok(())
+    }
+}
 
 pub(super) struct Pause<'a> {
     text: chapter_menu::LabelFont<'a>,
@@ -164,6 +221,25 @@ impl ResumeEscape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_resume_requires_a_displayed_pause_and_a_fresh_press() {
+        let mut pause = RoomPause::default();
+        assert!(pause.press(true, false, true));
+        pause.previous_title = Some(c"ordinary room".to_owned());
+        assert!(!pause.press(true, true, true));
+        assert!(!pause.press(false, false, true));
+        // A second queued press before the first paused draw must not undo it.
+        assert!(!pause.press(true, false, true));
+        pause.shown = true;
+        assert!(!pause.press(true, false, true));
+        assert!(!pause.press(false, false, true));
+        assert!(!pause.press(true, false, false));
+        assert!(!pause.press(true, false, true));
+        assert!(!pause.press(false, false, true));
+        assert!(!pause.press(true, true, true));
+        assert!(pause.press(true, false, true));
+    }
 
     #[test]
     fn cancel_does_not_wait_for_presentation_but_confirm_and_navigation_do() {

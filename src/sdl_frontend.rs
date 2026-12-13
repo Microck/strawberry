@@ -121,6 +121,7 @@ extern "C" {
         flags: u32,
     ) -> *mut c_void;
     fn SDL_DestroyWindow(window: *mut c_void);
+    fn SDL_GetWindowTitle(window: *mut c_void) -> *const c_char;
     fn SDL_SetWindowTitle(window: *mut c_void, title: *const c_char);
     fn SDL_CreateRenderer(window: *mut c_void, index: c_int, flags: u32) -> *mut c_void;
     fn SDL_DestroyRenderer(renderer: *mut c_void);
@@ -2177,6 +2178,7 @@ pub fn play(
     }
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     let mut pause = None::<preview_pause_save::Pause<'_>>;
+    let mut room_pause = preview_pause_save::RoomPause::default();
     let mut resume_escape = preview_pause_save::ResumeEscape::default();
     let mut earned = None;
     let mut registration = old_site_save;
@@ -2187,7 +2189,7 @@ pub fn play(
         let mut event = Event { pad: [0; 7] };
         while input_source.poll(
             &mut event,
-            if pause.is_some() {
+            if pause.is_some() || room_pause.active() {
                 gameplay_pad::PadContext::Pause
             } else if ridge_first {
                 gameplay_pad::PadContext::RidgeFirstPage
@@ -2212,21 +2214,17 @@ pub fn play(
                         p.focus(false);
                     }
                 }
-                EVENT_WINDOW
-                    if (ridge_first || old_site_save.is_some())
-                        && unsafe { event.bytes[12] } == FOCUS_GAINED =>
-                {
-                    // SDL_WINDOWEVENT_FOCUS_GAINED starts a new eligible edge.
-                    ridge_focused = true;
+                EVENT_WINDOW if unsafe { event.bytes[12] } == FOCUS_GAINED => {
                     pause_focused = true;
-                    if let Some(p) = pause.as_mut() {
-                        p.focus(true);
+                    if ridge_first || old_site_save.is_some() {
+                        // SDL_WINDOWEVENT_FOCUS_GAINED starts a new eligible edge.
+                        ridge_focused = true;
+                        if let Some(p) = pause.as_mut() {
+                            p.focus(true);
+                        }
+                    } else if core_session.is_some() {
+                        core_preview_focused = true;
                     }
-                }
-                EVENT_WINDOW
-                    if core_session.is_some() && unsafe { event.bytes[12] } == FOCUS_GAINED =>
-                {
-                    core_preview_focused = true;
                 }
                 kind @ (EVENT_KEY_DOWN | EVENT_KEY_UP) => {
                     let bytes = unsafe { event.bytes };
@@ -2280,6 +2278,25 @@ pub fn play(
                         keys = Keys::default();
                         input_source.discard_held();
                         next = Instant::now();
+                        continue;
+                    }
+                    if scancode == SCAN_P && old_site_save.is_none() && room.has_ordinary_dash() {
+                        if room_pause.press(
+                            held,
+                            repeat,
+                            pause_focused && !input_restarted && !ended && !exit.completed,
+                        ) {
+                            room_pause.toggle(&window, title);
+                            keys = Keys::default();
+                            ridge_space_edge = false;
+                            core_right_permit = None;
+                            input_source.discard_held();
+                            input_restarted = true;
+                            next = Instant::now();
+                        }
+                        continue;
+                    }
+                    if room_pause.active() && scancode != SCAN_ESCAPE {
                         continue;
                     }
                     if held
@@ -2419,6 +2436,11 @@ pub fn play(
         }
         let now = Instant::now();
         if now >= next {
+            if room_pause.active() {
+                room_pause.draw(&renderer)?;
+                next = now + FRAME;
+                continue;
+            }
             if let Some(p) = pause.as_mut() {
                 p.draw(&renderer, &window, earned.is_some())?;
                 next = now + FRAME;
