@@ -129,12 +129,19 @@ impl RoomPicture<'_> {
     }
 }
 
+// A scripted viewport can extend past the room on either axis. Intersect
+// the half-open pixel view with the room's tile range while it is still signed.
+fn visible_tiles(camera: i32, pixels: i32, count: usize) -> std::ops::Range<usize> {
+    let first = i64::from(camera).div_euclid(8);
+    let last = (i64::from(camera) + i64::from(pixels) - 1).div_euclid(8) + 1;
+    let clip = |tile: i64| (tile.max(0) as usize).min(count);
+    clip(first)..clip(last)
+}
+
 impl PaintGrid<'_> {
     fn draw(&self, camera_x: i32, camera_y: i32) -> Result<(), String> {
-        let end_x = ((camera_x + super::WIDTH) / 8 + 1) as usize;
-        let end_y = ((camera_y + super::HEIGHT) / 8 + 1) as usize;
-        for y in (camera_y / 8) as usize..end_y.min(self.height) {
-            for x in (camera_x / 8) as usize..end_x.min(self.width) {
+        for y in visible_tiles(camera_y, super::HEIGHT, self.height) {
+            for x in visible_tiles(camera_x, super::WIDTH, self.width) {
                 if let Some(p) = self.cells[y * self.width + x] {
                     p.draw(x as i32 * 8 - camera_x, y as i32 * 8 - camera_y)?;
                 }
@@ -197,6 +204,20 @@ impl Paint<'_> {
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn tile_culling_intersects_signed_half_open_camera_rectangles() {
+        assert_eq!(visible_tiles(-8, 320, 43), 0..39);
+        assert_eq!(visible_tiles(-7, 320, 43), 0..40);
+        assert_eq!(visible_tiles(-319, 320, 43), 0..1);
+        assert_eq!(visible_tiles(-320, 320, 43), 0..0);
+        assert_eq!(visible_tiles(-8, 180, 24), 0..22);
+        assert_eq!(visible_tiles(7, 180, 24), 0..24);
+        assert_eq!(visible_tiles(24, 320, 43), 3..43);
+        assert_eq!(visible_tiles(344, 320, 43), 43..43);
+        assert_eq!(visible_tiles(i32::MIN, 320, 43), 0..0);
+        assert_eq!(visible_tiles(i32::MAX, 320, 43), 43..43);
+    }
 
     #[test]
     fn clips_both_source_and_destination_to_the_trimmed_atlas_region() {
