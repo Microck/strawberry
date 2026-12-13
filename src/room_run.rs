@@ -1517,16 +1517,22 @@ impl RoomRun {
             let inside = redirect.rect.overlaps(left, top, right, y);
             if inside && !redirect.inside {
                 let [target_x, target_y] = redirect.spawn;
-                // The checkpoint must have a clear spot just above its feet.
+                // A retry starts standing. A clear midpoint is not enough:
+                // the hull can overlap a solid at either shoulder or a spike.
                 let free = target_x
                     .checked_sub(self.bounds.left)
-                    .zip(
-                        target_y
-                            .checked_sub(self.bounds.top)
-                            .and_then(|v| v.checked_sub(4)),
-                    )
-                    .is_some_and(|(x, y)| !self.collision.point_solid(x, y));
-                if free {
+                    .zip(target_y.checked_sub(self.bounds.top))
+                    .is_some_and(|(x, y)| {
+                        !self
+                            .collision
+                            .blocks_standing(CollisionProbe::Horizontal, x, y)
+                    });
+                let neutral_actor = NormalLocomotion {
+                    horizontal: PixelAxis::new(target_x),
+                    horizontal_speed: 0.0,
+                    vertical: NormalVertical::new(PixelAxis::new(target_y), 0.0),
+                };
+                if free && !point.field.touches(neutral_actor, false) {
                     point.spawn = redirect.spawn;
                     if point.lateral_spawn.is_some() {
                         point.lateral_spawn = Some(redirect.spawn);
