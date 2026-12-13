@@ -59,6 +59,7 @@ On Linux x86-64, run `play-ridge-first-page-preview <content-dir>` to
 approach the first Golden Ridge gondola and read its first local English page. Press Space
 after it is ready to close it. R restarts and Esc quits; this mode has no save
 and stops before the next scene event.
+Add `--first-camera` to see the first camera pan after closing that page.
 
 Run `play-side-preview <content-dir> 5 B --temple-b-red-return` to
 launch the first red booster upward, land on the west floor, and Dash

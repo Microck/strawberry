@@ -1,0 +1,408 @@
+use super::*;
+use std::sync::Arc;
+
+/// Identity of one standalone camera preview's retained player.
+#[derive(Clone, Debug)]
+pub struct RidgeContinuationOwner(Arc<()>);
+
+impl RidgeContinuationOwner {
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct Scene {
+    player: RidgeContinuationOwner,
+    level: Arc<()>,
+    rail: Arc<()>,
+}
+impl Scene {
+    fn same(&self, other: &Self) -> bool {
+        self.player.same(&other.player)
+            && Arc::ptr_eq(&self.level, &other.level)
+            && Arc::ptr_eq(&self.rail, &other.rail)
+    }
+}
+
+struct Registration {
+    self_id: Arc<()>,
+    scene: Scene,
+    position: [i64; 2],
+}
+
+struct Tween {
+    npc_id: Arc<()>,
+    scene: Scene,
+    from: [f32; 2],
+    to: [f32; 2],
+    elapsed: f32,
+}
+impl Tween {
+    fn position(&self) -> [f32; 2] {
+        let t = self.elapsed.min(1.0);
+        let ease = if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            let r = 2.0 - 2.0 * t;
+            1.0 - r * r * r * 0.5
+        };
+        std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * ease)
+    }
+}
+
+/// One optional visit owns the live NPC, its registration and the Level camera.
+pub(super) struct RidgeCameraPreview {
+    scene: Scene,
+    npc_id: Arc<()>,
+    npc_position: [i64; 2],
+    previous_x: i64,
+    registered: Option<Registration>,
+    faced: bool,
+    camera_level: Arc<()>,
+    started: bool,
+    tween: Option<Tween>,
+}
+
+impl RidgeCameraPreview {
+    fn registered(&self) -> bool {
+        self.registered.as_ref().is_some_and(|r| {
+            Arc::ptr_eq(&r.self_id, &self.npc_id)
+                && self.scene.same(&r.scene)
+                && r.position == self.npc_position
+        })
+    }
+
+    fn owns(&self, tween: &Tween) -> bool {
+        self.registered()
+            && Arc::ptr_eq(&self.camera_level, &self.scene.level)
+            && Arc::ptr_eq(&tween.npc_id, &self.npc_id)
+            && tween.scene.same(&self.scene)
+    }
+}
+
+impl RoomRun {
+    /// Bind one instance to the canonical standalone room's current player and rail.
+    pub fn enable_ridge_first_camera(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
+        const BAD: TerrainError = TerrainError("unsupported Golden Ridge first camera owner");
+        if !self.has_ordinary_dash()
+            || self.gondola_phase() != GondolaPhase::Exploring
+            || self.ridge_camera.is_some()
+        {
+            return Err(BAD);
+        }
+        let npc_position = self.ridge_npc_source(map).ok_or(BAD)?;
+        let level = Arc::new(());
+        self.ridge_camera = Some(RidgeCameraPreview {
+            scene: Scene {
+                player: RidgeContinuationOwner(Arc::new(())),
+                level: Arc::clone(&level),
+                rail: Arc::new(()),
+            },
+            npc_id: Arc::new(()),
+            npc_position,
+            previous_x: i64::from(self.actor.horizontal.position()),
+            registered: None,
+            faced: false,
+            camera_level: level,
+            started: false,
+            tween: None,
+        });
+        Ok(())
+    }
+
+    fn ridge_npc_source(&self, map: &Map<'_>) -> Option<[i64; 2]> {
+        if map.name != "4-GoldenRidge" || self.name != "lvl_d-10" || self.gondola.is_none() {
+            return None;
+        }
+        let room = Self::find_room(map, &self.name).ok()?;
+        let mut sections = room.children.iter().filter(|n| n.name == "entities");
+        let entities = sections.next()?;
+        if sections.next().is_some() {
+            return None;
+        }
+        let mut candidates = entities.children.iter().filter(|node| {
+            node.name == "npc"
+                && node.attributes.iter().any(|(key, value)| {
+                    *key == "npc" && matches!(value, Value::Text(s) if s == "theo_04_cliffside")
+                })
+        });
+        let one = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        for attribute in ["npc", "x", "y"] {
+            if one
+                .attributes
+                .iter()
+                .filter(|(key, _)| *key == attribute)
+                .count()
+                != 1
+            {
+                return None;
+            }
+        }
+        let point = [
+            i64::from(self.bounds.left) + i64::from(coord(one, "x")?),
+            i64::from(self.bounds.top) + i64::from(coord(one, "y")?),
+        ];
+        Some(point)
+    }
+
+    /// Check the strict ordinary actor crossing for this bound instance.
+    pub fn update_ridge_npc(&mut self) {
+        let Some([left, _, _, _]) = self.gondola_floor_marker() else {
+            return;
+        };
+        let Some(threshold) = left.checked_sub(16) else {
+            return;
+        };
+        let x = i64::from(self.actor.horizontal.position());
+        let Some(p) = self.ridge_camera.as_mut() else {
+            return;
+        };
+        if p.registered.is_none() && p.previous_x <= threshold && x > threshold {
+            p.registered = Some(Registration {
+                self_id: Arc::clone(&p.npc_id),
+                scene: p.scene.clone(),
+                position: p.npc_position,
+            });
+        }
+        p.previous_x = x;
+    }
+
+    pub fn ridge_first_child_owner(&self) -> Option<&RidgeContinuationOwner> {
+        self.ridge_camera.as_ref().map(|p| &p.scene.player)
+    }
+
+    pub fn ridge_npc_registration_live(&self) -> bool {
+        self.ridge_camera
+            .as_ref()
+            .is_some_and(RidgeCameraPreview::registered)
+            && self.gondola.is_some()
+    }
+
+    pub fn apply_ridge_first_facing(&mut self, owner: &RidgeContinuationOwner) -> bool {
+        if self.gondola_phase() != GondolaPhase::Waiting {
+            return false;
+        }
+        let Some(p) = self.ridge_camera.as_mut() else {
+            return false;
+        };
+        if p.faced || !p.registered() || !p.scene.player.same(owner) {
+            return false;
+        }
+        p.faced = true;
+        true
+    }
+
+    pub(super) fn ridge_first_child_facing(&self) -> bool {
+        self.gondola_phase() == GondolaPhase::Waiting
+            && self
+                .ridge_camera
+                .as_ref()
+                .is_some_and(|p| p.faced && p.registered())
+    }
+
+    pub fn begin_ridge_level_camera(&mut self, current: [i32; 2]) -> bool {
+        if !self.ridge_first_child_facing() {
+            return false;
+        }
+        let Some(p) = self.ridge_camera.as_mut() else {
+            return false;
+        };
+        if !Arc::ptr_eq(&p.camera_level, &p.scene.level) || p.started {
+            return false;
+        }
+        let Some(target_y) = p.npc_position[1]
+            .checked_sub(i64::from(self.bounds.top) + 90)
+            .and_then(|y| i32::try_from(y).ok())
+        else {
+            return false;
+        };
+        p.started = true;
+        p.tween = Some(Tween {
+            npc_id: Arc::clone(&p.npc_id),
+            scene: p.scene.clone(),
+            from: current.map(|p| p as f32),
+            to: [0.0, target_y as f32],
+            elapsed: 0.0,
+        });
+        true
+    }
+
+    pub fn tick_ridge_level_camera(&mut self, dt: f32) {
+        let waiting = self.gondola_phase() == GondolaPhase::Waiting;
+        let Some(p) = self.ridge_camera.as_mut() else {
+            return;
+        };
+        if let Some(mut tween) = p.tween.take() {
+            if waiting && dt.is_finite() && dt >= 0.0 && p.owns(&tween) {
+                tween.elapsed = (tween.elapsed + dt).min(1.0);
+                p.tween = Some(tween);
+            }
+        }
+    }
+
+    pub fn ridge_viewport_camera(&self) -> Option<[i32; 2]> {
+        let p = self.ridge_camera.as_ref()?;
+        let tween = p.tween.as_ref()?;
+        (self.gondola_phase() == GondolaPhase::Waiting && p.owns(tween))
+            .then(|| tween.position().map(|x| x.round() as i32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{movement::Direction, vertical::NormalVertical};
+
+    fn station(npcs: usize) -> Map<'static> {
+        fn node(
+            name: &'static str,
+            attributes: Vec<(&'static str, Value<'static>)>,
+            children: Vec<Node<'static>>,
+        ) -> Node<'static> {
+            Node {
+                name,
+                attributes,
+                children,
+            }
+        }
+        let car = node(
+            "gondola",
+            vec![("x", Value::Byte(96)), ("y", Value::Byte(120))],
+            vec![node(
+                "node",
+                vec![("x", Value::Short(448)), ("y", Value::Byte(120))],
+                vec![],
+            )],
+        );
+        let mut entities = vec![car];
+        for _ in 0..npcs {
+            entities.push(node(
+                "npc",
+                vec![
+                    ("npc", Value::Text("theo_04_cliffside".into())),
+                    ("x", Value::Short(-8)),
+                    ("y", Value::Byte(114)),
+                ],
+                vec![],
+            ));
+        }
+        let terrain = format!("{}{}", "\n".repeat(15), "1".repeat(80));
+        Map {
+            name: "4-GoldenRidge",
+            root: node(
+                "Map",
+                vec![],
+                vec![node(
+                    "levels",
+                    vec![],
+                    vec![node(
+                        "level",
+                        vec![
+                            ("name", Value::Text("lvl_d-10".into())),
+                            ("x", Value::Byte(0)),
+                            ("y", Value::Byte(0)),
+                            ("width", Value::Short(640)),
+                            ("height", Value::Byte(240)),
+                        ],
+                        vec![
+                            node("entities", vec![], entities),
+                            node(
+                                "solids",
+                                vec![("innerText", Value::Text(terrain.into()))],
+                                vec![],
+                            ),
+                        ],
+                    )],
+                )],
+            ),
+        }
+    }
+
+    fn room(map: &Map<'_>) -> RoomRun {
+        let mut run = RoomRun::load(
+            map,
+            "lvl_d-10",
+            NormalLocomotion {
+                horizontal: PixelAxis::new(20),
+                horizontal_speed: 0.0,
+                vertical: NormalVertical::new(PixelAxis::new(120), 0.0),
+            },
+        )
+        .unwrap();
+        run.enable_ordinary_dash();
+        run
+    }
+
+    #[test]
+    fn only_a_unique_cliffside_npc_can_own_the_first_camera() {
+        for npcs in [0, 2] {
+            let map = station(npcs);
+            let mut run = room(&map);
+            assert!(run.enable_ridge_first_camera(&map).is_err());
+            assert!(run.ridge_first_child_owner().is_none());
+            assert!(run.ridge_viewport_camera().is_none());
+        }
+        let map = station(1);
+        let mut run = room(&map);
+        run.enable_ridge_first_camera(&map).unwrap();
+        let owner = run.ridge_first_child_owner().unwrap().clone();
+        assert!(run.enable_ridge_first_camera(&map).is_err());
+        assert!(run.ridge_first_child_owner().unwrap().same(&owner));
+        assert!(!run.ridge_npc_registration_live());
+        assert!(!run.begin_ridge_level_camera([32, 80]));
+    }
+
+    #[test]
+    fn earned_pan_uses_this_room_and_does_not_transfer_or_restart() {
+        let map = station(1);
+        let mut run = room(&map);
+        run.enable_ridge_first_camera(&map).unwrap();
+        let mut replacement = room(&map);
+        replacement.enable_ridge_first_camera(&map).unwrap();
+        let foreign = replacement.ridge_first_child_owner().unwrap();
+        let current = run.ridge_first_child_owner().unwrap().clone();
+        assert!(!current.same(foreign));
+        for _ in 0..180 {
+            let (_, event) = run
+                .step_with_dash_buttons_lifecycle(
+                    &map,
+                    RoomInput {
+                        direction: Direction::Right,
+                        jump_held: false,
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+            run.update_ridge_npc();
+            if run.gondola_phase() == GondolaPhase::Waiting {
+                break;
+            }
+        }
+        assert_eq!(run.gondola_phase(), GondolaPhase::Waiting);
+        assert!(run.ridge_npc_registration_live());
+        assert!(!run.apply_ridge_first_facing(foreign));
+        assert!(!run.begin_ridge_level_camera([32, 80]));
+        assert!(run.apply_ridge_first_facing(&current));
+        assert!(run.begin_ridge_level_camera([32, 80]));
+        assert!(!run.begin_ridge_level_camera([32, 80]));
+        assert_eq!(run.ridge_viewport_camera(), Some([32, 80]));
+        run.tick_ridge_level_camera(0.5);
+        assert_eq!(run.ridge_viewport_camera(), Some([16, 52]));
+        run.tick_ridge_level_camera(0.5);
+        assert_eq!(run.ridge_viewport_camera(), Some([0, 24]));
+        let level = Arc::clone(&run.ridge_camera.as_ref().unwrap().camera_level);
+        run.ridge_camera.as_mut().unwrap().camera_level = Arc::new(());
+        assert_eq!(run.ridge_viewport_camera(), None);
+        run.tick_ridge_level_camera(0.25);
+        run.ridge_camera.as_mut().unwrap().camera_level = level;
+        assert_eq!(run.ridge_viewport_camera(), None);
+        assert!(!run.begin_ridge_level_camera([32, 80]));
+        assert_eq!(replacement.ridge_viewport_camera(), None);
+    }
+}

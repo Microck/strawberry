@@ -505,6 +505,10 @@ struct SpawnRedirect {
 #[path = "old_site_registration.rs"]
 pub mod old_site_registration;
 
+#[path = "ridge_npc.rs"]
+mod ridge_npc;
+pub use ridge_npc::RidgeContinuationOwner;
+
 pub struct RoomRun {
     pub name: String,
     temple_depths_b01: bool,
@@ -559,6 +563,7 @@ pub struct RoomRun {
     clouds: Vec<Cloud>,
     ridge_gates: Vec<RidgeGate>,
     gondola: Option<GondolaScene>,
+    ridge_camera: Option<ridge_npc::RidgeCameraPreview>,
     mirror_entrance: Option<usize>,
     mirror_phone: Option<room_temple_phone::TemplePhone>,
     mirror_phone_done: bool,
@@ -1030,6 +1035,7 @@ impl RoomRun {
             clouds,
             ridge_gates,
             gondola,
+            ridge_camera: None,
             mirror_entrance: None,
             mirror_phone: if map.name == "5-MirrorTemple" && name == "lvl_a-00c" {
                 room_temple_phone::TemplePhone::load(room)?
@@ -1186,6 +1192,9 @@ impl RoomRun {
     }
 
     pub fn gondola_facing(&self) -> Option<Direction> {
+        if self.ridge_first_child_facing() {
+            return Some(Direction::Left);
+        }
         self.gondola.and_then(GondolaScene::facing).map(|facing| {
             if facing > 0 {
                 Direction::Right
@@ -4741,6 +4750,9 @@ impl RoomRun {
                     if self.resort_c_first_shelf {
                         fresh.load_resort_c_first_shelf(map)?;
                     }
+                }
+                if self.ridge_camera.is_some() {
+                    fresh.enable_ridge_first_camera(map)?;
                 }
                 fresh.timed_side_handoffs = self.timed_side_handoffs;
                 if self.core_a_onward_closed {

@@ -138,6 +138,17 @@ entrance. The provider does not read a profile, invoke a dialogue callback
 or expose a later page. The default preview is unchanged. This tests the
 local Rust dialogue path, not original portrait/layout or callback parity.
 
+### Golden Ridge A first camera pan
+
+Run `play-ridge-first-page-preview <content-dir> --first-camera` to
+continue past the first page. After the genuine parked arrival and fresh
+Space acknowledgment, the same player faces left, then the camera pans
+from its normal view to the room's left edge, using the guide's height.
+Loss of focus pauses the pan. R restarts the approach and cancels that pan.
+The no-flag and legacy previews stay unchanged. This option stops before
+NPC movement or a later page. No save, unlock or original-game match was
+verified.
+
 ### Golden Ridge C opening-room booster
 
 The opt-in `4 C --ridge-c-first-booster` preview enables ordinary Dash in

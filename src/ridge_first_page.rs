@@ -10,7 +10,7 @@ use strawberry_parity::{
     atlas::{Atlas, Texture},
     dialogue::{compile_reveal_page, DialogueToken as T, RevealClock, RevealPart},
     locomotion::CollisionProbe,
-    room_run::{GondolaPhase, RoomRun},
+    room_run::{GondolaPhase, RidgeContinuationOwner, RoomRun},
 };
 
 const O_DIRECTORY: c_int = 0o200000;
@@ -359,6 +359,10 @@ pub(in super::super) fn supported_park(room: &RoomRun) -> bool {
 #[derive(Default)]
 pub(in super::super) struct Station<'a> {
     state: Visit<'a>,
+    // Stored when this textbox is created on the real Approach -> Waiting edge.
+    owner: Option<RidgeContinuationOwner>,
+    // The textbox waits on this child. No second action can dispatch.
+    child: Option<FirstChild>,
 }
 #[derive(Default)]
 enum Visit<'a> {
@@ -379,13 +383,56 @@ pub(in super::super) enum BoxEvent {
     Acknowledged,
 }
 
+enum FirstChild {
+    Pending(RidgeContinuationOwner),
+    Delay(f32),
+}
+
 impl<'a> Station<'a> {
     pub(in super::super) fn observe(&mut self, before: GondolaPhase, room: &RoomRun) {
         if matches!(self.state, Visit::Unqualified)
             && before == GondolaPhase::Approach
             && supported_park(room)
         {
+            self.owner = room
+                .ridge_first_child_owner()
+                .filter(|_| room.ridge_npc_registration_live())
+                .cloned();
             self.state = Visit::Park;
+        }
+    }
+
+    pub(in super::super) fn continue_owned(&mut self, room: &mut RoomRun, dt: f32) -> bool {
+        let Some(child) = self.child.take() else {
+            return false;
+        };
+        if !dt.is_finite()
+            || dt <= 0.0
+            || !supported_park(room)
+            || !room.ridge_npc_registration_live()
+            || !self
+                .owner
+                .as_ref()
+                .zip(room.ridge_first_child_owner())
+                .is_some_and(|(a, b)| a.same(b))
+        {
+            self.state = Visit::Retired;
+            return false;
+        }
+        match child {
+            FirstChild::Pending(owner) => {
+                if room.apply_ridge_first_facing(&owner) {
+                    self.child = Some(FirstChild::Delay(0.2));
+                } else {
+                    self.state = Visit::Retired;
+                }
+                false
+            }
+            FirstChild::Delay(left) if left > dt => {
+                self.child = Some(FirstChild::Delay(left - dt));
+                false
+            }
+            FirstChild::Delay(_) => true,
         }
     }
 
@@ -422,6 +469,7 @@ impl<'a> Station<'a> {
         };
         if *ready && edge {
             self.state = Visit::Acknowledged;
+            self.child = self.owner.clone().map(FirstChild::Pending);
             return Ok(Some(BoxEvent::Acknowledged));
         }
         let f = clock.advance(dt);

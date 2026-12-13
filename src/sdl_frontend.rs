@@ -1070,15 +1070,7 @@ impl Renderer {
         Ok(frame)
     }
 
-    fn draw(
-        &self,
-        room: &RoomRun,
-        terrain: Option<&RoomPicture<'_>>,
-        frames: Option<&PlayerFrames<'_>>,
-        stage: &StageFrames<'_>,
-        animation: &Animation,
-        player_visible: bool,
-    ) -> Result<(), String> {
+    fn follow_camera(room: &RoomRun) -> [i32; 2] {
         let x = room
             .actor
             .horizontal
@@ -1110,6 +1102,33 @@ impl Renderer {
         let camera_y = camera_focus_y
             .saturating_sub(HEIGHT / 2)
             .clamp(0, (room_h - HEIGHT).max(0));
+        [camera_x, camera_y]
+    }
+
+    fn draw(
+        &self,
+        room: &RoomRun,
+        terrain: Option<&RoomPicture<'_>>,
+        frames: Option<&PlayerFrames<'_>>,
+        stage: &StageFrames<'_>,
+        animation: &Animation,
+        player_visible: bool,
+    ) -> Result<(), String> {
+        let x = room
+            .actor
+            .horizontal
+            .position()
+            .saturating_sub(room.bounds.left);
+        let y = room
+            .actor
+            .vertical
+            .axis
+            .position()
+            .saturating_sub(room.bounds.top);
+        let seeker = room.temple_void_seeker_center();
+        let [camera_x, camera_y] = room
+            .ridge_viewport_camera()
+            .unwrap_or_else(|| Self::follow_camera(room));
         self.color((21, 25, 38))?;
         check(unsafe { SDL_RenderClear(self.0.as_ptr()) })?;
         if let Some(terrain) = terrain {
@@ -1817,6 +1836,7 @@ pub(super) struct PlayConfig<'a> {
     pub(super) old_site_c_first: bool,
     pub(super) old_site_heart: OldSiteHeartPreview,
     pub(super) ridge_first_page: Option<&'a RidgeFirstContent>,
+    pub(super) ridge_first_camera: bool,
     pub(super) grab_mode: GrabMode,
     pub(super) atlas_dir: Option<&'a Path>,
     pub(super) graphics_dir: Option<&'a Path>,
@@ -1841,6 +1861,7 @@ pub fn play(
         old_site_c_first,
         old_site_heart,
         ridge_first_page,
+        ridge_first_camera,
         grab_mode,
         atlas_dir,
         graphics_dir,
@@ -2296,6 +2317,20 @@ pub fn play(
                 p.draw(&renderer, &window, earned.is_some())?;
                 next = now + FRAME;
                 continue;
+            }
+            if ridge_first_camera && ridge_focused {
+                room.tick_ridge_level_camera(REFERENCE_DT);
+                if ridge_station.continue_owned(&mut room, REFERENCE_DT)
+                    && room.begin_ridge_level_camera(Renderer::follow_camera(&room))
+                {
+                    unsafe {
+                        SDL_SetWindowTitle(
+                            window.0.as_ptr(),
+                            c"Strawberry preview | Gondola first camera pan, R reset, Esc quit"
+                                .as_ptr(),
+                        )
+                    };
+                }
             }
             let ridge_fresh = std::mem::take(&mut ridge_space_edge);
             let confirm = std::mem::take(&mut keys.confirm_edge);
@@ -3175,6 +3210,15 @@ pub fn play(
                 }
                 let gondola_after = room.gondola_phase();
                 if ridge_first {
+                    if ridge_first_camera {
+                        if phase == LifecycleEvent::Spawned {
+                            ridge_station = ridge_first_page::Station::default();
+                            ridge_space_edge = false;
+                        }
+                        if phase == LifecycleEvent::Active {
+                            room.update_ridge_npc();
+                        }
+                    }
                     ridge_station.observe(gondola_before, &room);
                 }
                 if gondola_before != gondola_after {
