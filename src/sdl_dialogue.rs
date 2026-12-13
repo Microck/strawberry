@@ -290,34 +290,44 @@ fn english_dialogue(content: &Path) -> Result<Vec<u8>, String> {
     Ok(text)
 }
 
+#[path = "ridge_first_page.rs"]
+pub(super) mod ridge_first_page;
+
+fn dialogue_font(bytes: &[u8]) -> Result<BitmapFont, String> {
+    let font = BitmapFont::from_xml(bytes).map_err(|e| e.to_string())?;
+    if font.size != 64 || font.line_height != 64 || font.pages().len() != 1 {
+        return Err("unsupported English dialogue font layout".into());
+    }
+    if font.pages().next() != Some("renogare64_0.png") {
+        return Err("unsupported English dialogue font page".into());
+    }
+    Ok(font)
+}
+
+fn font_sprite_matches(font: &BitmapFont, sprite: Sprite) -> bool {
+    sprite.untrimmed_size == font.page_size
+        && sprite
+            .draw_offset
+            .into_iter()
+            .zip([sprite.rect.width, sprite.rect.height])
+            .zip(font.page_size)
+            .all(|((start, len), size)| start >= 0 && start + i32::from(len) <= i32::from(size))
+}
+
 fn load_font<'a>(
     renderer: &'a Renderer,
     content: &Path,
     gui: &mut GameplayAssets<'_>,
 ) -> Result<(BitmapFont, FrameTexture<'a>), String> {
     let dialog = content.join("Dialog");
-    let font = crate::read_limit(
+    let bytes = crate::read_limit(
         &dialog.join("Fonts/renogare64.fnt"),
         2 * 1024 * 1024,
         "dialogue font",
     )?;
-    let font = BitmapFont::from_xml(&font).map_err(|e| e.to_string())?;
-    if font.size != 64 || font.line_height != 64 || font.pages().len() != 1 {
-        return Err("unsupported English dialogue font layout".into());
-    }
-    let page_name = font.pages().next().unwrap();
-    let key = page_name
-        .strip_suffix(".png")
-        .filter(|p| *p == "renogare64_0")
-        .ok_or("unsupported English dialogue font page")?;
-    let texture = gui.upload(renderer, key, |sprite| {
-        sprite.untrimmed_size == font.page_size
-            && sprite
-                .draw_offset
-                .into_iter()
-                .zip([sprite.rect.width, sprite.rect.height])
-                .zip(font.page_size)
-                .all(|((start, len), size)| start >= 0 && start + i32::from(len) <= i32::from(size))
+    let font = dialogue_font(&bytes)?;
+    let texture = gui.upload(renderer, "renogare64_0", |sprite| {
+        font_sprite_matches(&font, sprite)
     })?;
     Ok((font, texture))
 }

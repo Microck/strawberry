@@ -32,7 +32,9 @@ mod terrain_preview;
 use terrain_preview::{RoomPicture, TerrainArt};
 #[path = "sdl_dialogue.rs"]
 mod dialogue_preview;
+use dialogue_preview::ridge_first_page;
 use dialogue_preview::{DialogueAssets, DialogueKind, DialogueScene, LocalResultsHeading};
+pub(super) use ridge_first_page::Content as RidgeFirstContent;
 
 #[path = "sdl_audio.rs"]
 mod local_audio;
@@ -58,6 +60,7 @@ const EVENT_QUIT: u32 = 0x100;
 const EVENT_WINDOW: u32 = 0x200;
 const EVENT_KEY_DOWN: u32 = 0x300;
 const EVENT_KEY_UP: u32 = 0x301;
+const FOCUS_GAINED: u8 = 12;
 const FOCUS_LOST: u8 = 13;
 const SCAN_R: i32 = 21;
 const SCAN_X: i32 = 27;
@@ -1746,6 +1749,7 @@ pub(super) struct PlayConfig<'a> {
     pub(super) temple_b_red: Option<TempleBRedPreview>,
     pub(super) old_site_c_first: bool,
     pub(super) old_site_heart: OldSiteHeartPreview,
+    pub(super) ridge_first_page: Option<&'a RidgeFirstContent>,
     pub(super) grab_mode: GrabMode,
     pub(super) atlas_dir: Option<&'a Path>,
     pub(super) graphics_dir: Option<&'a Path>,
@@ -1768,6 +1772,7 @@ pub fn play(
         temple_b_red,
         old_site_c_first,
         old_site_heart,
+        ridge_first_page,
         grab_mode,
         atlas_dir,
         graphics_dir,
@@ -1798,6 +1803,23 @@ pub fn play(
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
     let mut room = load()?;
+    let ridge_first = ridge_first_page.is_some();
+    if ridge_first
+        && (campaign
+            || story_content.is_some()
+            || atlas_dir.is_some()
+            || graphics_dir.is_some()
+            || map.name != "4-GoldenRidge"
+            || room.name != "lvl_d-10"
+            || !room.has_ordinary_dash()
+            || RoomRun::single_spawn(map, &room.name).ok()
+                != Some([
+                    room.actor.horizontal.position(),
+                    room.actor.vertical.axis.position(),
+                ]))
+    {
+        return Err("first station requires the supported standalone entrance".into());
+    }
     let mut heart_cue = old_site_heart_preview::Director::from_entry(
         map,
         &room,
@@ -1943,6 +1965,10 @@ pub fn play(
     };
     let mut animation = Animation::at_entry(&room);
     let mut terrain = picture(&room)?;
+    let ridge_provider = OnceCell::new();
+    let mut ridge_station = ridge_first_page::Station::default();
+    let mut ridge_space_edge = false;
+    let mut ridge_focused = true;
     let mut keys = Keys::default();
     let mut grab = GrabControl {
         mode: grab_mode,
@@ -2003,7 +2029,15 @@ pub fn play(
             // SDL_Keysym starting at byte 16, and its scancode is its first 32-bit field.
             match unsafe { event.kind } {
                 EVENT_QUIT => return Ok(exit),
-                EVENT_WINDOW if unsafe { event.bytes[12] } == FOCUS_LOST => keys = Keys::default(),
+                EVENT_WINDOW if unsafe { event.bytes[12] } == FOCUS_LOST => {
+                    keys = Keys::default();
+                    ridge_space_edge = false;
+                    ridge_focused = false;
+                }
+                EVENT_WINDOW if ridge_first && unsafe { event.bytes[12] } == FOCUS_GAINED => {
+                    // SDL_WINDOWEVENT_FOCUS_GAINED starts a new eligible edge.
+                    ridge_focused = true;
+                }
                 kind @ (EVENT_KEY_DOWN | EVENT_KEY_UP) => {
                     let bytes = unsafe { event.bytes };
                     let scancode = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
@@ -2012,7 +2046,9 @@ pub fn play(
                         && bytes[13] != 0
                         && (summit_intro.is_some()
                             || reflection_preview
-                            || ((room.has_resort_c_preview_dust() || temple_b_return)
+                            || ((room.has_resort_c_preview_dust()
+                                || temple_b_return
+                                || ridge_first)
                                 && scancode != SCAN_ESCAPE))
                     {
                         continue;
@@ -2026,8 +2062,17 @@ pub fn play(
                         SCAN_ESCAPE if held => return Ok(exit),
                         SCAN_LEFT => keys.left = held,
                         SCAN_RIGHT => keys.right = held,
-                        SCAN_SPACE => keys.jump = held,
-                        SCAN_RETURN => keys.set_confirm(held, bytes[13] != 0),
+                        SCAN_SPACE => {
+                            ridge_space_edge |= ridge_first
+                                && ridge_focused
+                                && held
+                                && !keys.jump
+                                && bytes[13] == 0;
+                            if !ridge_first || ridge_focused {
+                                keys.jump = held;
+                            }
+                        }
+                        SCAN_RETURN if !ridge_first => keys.set_confirm(held, bytes[13] != 0),
                         SCAN_X => keys.set_dash(held, bytes[13] != 0),
                         SCAN_C => keys.set_crouch_dash(held, bytes[13] != 0),
                         SCAN_UP => keys.up = held,
@@ -2047,7 +2092,11 @@ pub fn play(
                                 keys = Keys::default();
                             }
                             reset_without_tick =
-                                room.has_resort_c_preview_dust() || temple_b_return;
+                                room.has_resort_c_preview_dust() || temple_b_return || ridge_first;
+                            if ridge_first {
+                                ridge_station = ridge_first_page::Station::default();
+                                ridge_space_edge = false;
+                            }
                             temple_b_course = TempleBReturnCourse::default();
                             if reflection_preview || temple_b_red.is_some() || reset_without_tick {
                                 keys = Keys::default();
@@ -2101,6 +2150,7 @@ pub fn play(
         }
         let now = Instant::now();
         if now >= next {
+            let ridge_fresh = std::mem::take(&mut ridge_space_edge);
             let confirm = std::mem::take(&mut keys.confirm_edge);
             if campaign && exit.completed && confirm {
                 exit.advance = true;
@@ -2969,11 +3019,17 @@ pub fn play(
                     };
                 }
                 let gondola_after = room.gondola_phase();
+                if ridge_first {
+                    ridge_station.observe(gondola_before, &room);
+                }
                 if gondola_before != gondola_after {
                     use strawberry_parity::room_run::GondolaPhase;
                     let status = match gondola_after {
                         GondolaPhase::Exploring => title,
                         GondolaPhase::Approach => c"Strawberry debug | Gondola approach",
+                        GondolaPhase::Waiting if ridge_first => {
+                            c"Strawberry preview | Gondola parked, first page revealing"
+                        }
                         GondolaPhase::Waiting => {
                             c"Strawberry debug | Gondola parked, Enter to continue"
                         }
@@ -3610,6 +3666,31 @@ pub fn play(
             }
             if summit_locked.is_none() {
                 grab.finish_tick(raw_grab);
+            }
+            if let Some(content) = ridge_first_page {
+                if ridge_station.needs_provider() && ridge_provider.get().is_none() {
+                    let p = ridge_first_page::Provider::load(&renderer, content)?;
+                    let _ = ridge_provider.set(p);
+                }
+                let event = ridge_station.tick(
+                    &renderer,
+                    ridge_provider.get(),
+                    !ended && player_visible && ridge_first_page::supported_park(&room),
+                    ridge_fresh,
+                    REFERENCE_DT,
+                )?;
+                let title = match event {
+                    Some(ridge_first_page::BoxEvent::Ready) => {
+                        Some(c"Strawberry preview | Gondola first page ready, Space to close")
+                    }
+                    Some(ridge_first_page::BoxEvent::Acknowledged) => {
+                        Some(c"Strawberry preview | Gondola first page closed, R reset, Esc quit")
+                    }
+                    None => None,
+                };
+                if let Some(title) = title {
+                    unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
+                }
             }
             let rendered_cue = heart_cue.draw(&renderer, &room, player_visible)?;
             unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
