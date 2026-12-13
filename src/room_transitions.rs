@@ -782,7 +782,12 @@ impl RoomRun {
             return self.fall_checkpoint;
         }
         let dash = self.ordinary_dash?;
-        let spawn = self.spike_checkpoint.as_ref()?.spawn;
+        // The lateral opt-in owns spike contact only, not a new pit lifecycle.
+        let spawn = self
+            .spike_checkpoint
+            .as_ref()
+            .filter(|checkpoint| !checkpoint.from_lateral_target)?
+            .spawn;
         let bottom = self.bounds.runtime_bottom()?;
         // A lower neighbor may own the downward transition. Do not treat
         // unsupported downward handoffs as a pit.
@@ -983,6 +988,23 @@ mod lateral_retry_tests {
             assert_eq!(r.spike_checkpoint.as_ref().map(|p| p.spawn), expected);
             assert!(r.pending_lateral_retry.is_none());
         }
+    }
+
+    #[test]
+    fn lateral_spikes_do_not_replace_the_fall_checkpoint() {
+        let m = world(vec![target(0, true)]);
+        let mut r = arrival(&m);
+        settle(&m, &mut r);
+        assert_eq!(r.spike_checkpoint.as_ref().unwrap().spawn, [240, 48]);
+        let x = r.actor.horizontal.position();
+        assert!(r.fall_checkpoint_at(x).is_none());
+
+        // An existing author-owned pit still uses its own retry point.
+        r.fall_checkpoint = Some(FallCheckpoint {
+            spawn: [144, 48],
+            limit: FallLimit::Feet(68),
+        });
+        assert_eq!(r.fall_checkpoint_at(x).unwrap().spawn, [144, 48]);
     }
 
     #[test]

@@ -4674,7 +4674,8 @@ impl RoomRun {
                 }
                 if let Some(point) = &self.spike_checkpoint {
                     if point.from_lateral_target {
-                        fresh.spike_checkpoint = fresh.build_spike_checkpoint(map, Some([x, y]))?;
+                        fresh.spike_checkpoint =
+                            fresh.build_spike_checkpoint(map, Some(point.spawn))?;
                     } else {
                         fresh.enable_spike_respawn(map)?;
                     }
