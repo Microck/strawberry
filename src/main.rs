@@ -315,7 +315,7 @@ const PLAY_USAGE: &str = "<map.bin> <room> <x> <y> [--atlas-dir <dir> | --graphi
 const GRAB_MODE_USAGE: &str = "[--grab-mode <hold|invert|toggle>]";
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const CAMPAIGN_USAGE: &str =
-    "play-campaign-preview <content-dir> <save.strawberry> [--chapter-select]";
+    "play-campaign-preview <content-dir> <save.strawberry> [--chapter-select] [--old-site-save-quit]";
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn read_grab_mode(
@@ -403,6 +403,7 @@ impl SideContinuation {
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 #[derive(Default)]
 struct PreviewOptions<'a> {
+    old_site_save: Option<&'a strawberry_parity::room_run::old_site_registration::RunSeal>,
     grab_mode: sdl_frontend::GrabMode,
     story: Option<&'a Path>,
     city_story: Option<&'a Path>,
@@ -530,6 +531,7 @@ fn play_room(
             side_continuation: SideContinuation::None,
             reflection: reflection_swim.then_some(ReflectionPreview::OpeningRoom),
             campaign: false,
+            old_site_save: None,
             summit_checkpoint: false,
             summit_third_room: false,
             summit_intro: None,
@@ -996,8 +998,15 @@ fn play_chapter_preview(
     };
     let content = args.next().ok_or_else(usage)?;
     let (grab_mode, third_room) = chapter_preview_flags(args, chapter).ok_or_else(usage)?;
-    play_chapter(Path::new(&content), chapter, false, grab_mode, third_room)
-        .map(|_| ExitCode::SUCCESS)
+    play_chapter(
+        Path::new(&content),
+        chapter,
+        false,
+        grab_mode,
+        third_room,
+        None,
+    )
+    .map(|_| ExitCode::SUCCESS)
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -1026,6 +1035,7 @@ fn play_chapter(
     campaign: bool,
     grab_mode: sdl_frontend::GrabMode,
     summit_third_room: bool,
+    old_site_save: Option<&strawberry_parity::room_run::old_site_registration::RunSeal>,
 ) -> Result<sdl_frontend::PreviewExit, String> {
     use strawberry_parity::{
         locomotion::NormalLocomotion, movement::PixelAxis, room_run::RoomRun,
@@ -1097,6 +1107,7 @@ fn play_chapter(
             side_continuation: SideContinuation::None,
             reflection: None,
             campaign,
+            old_site_save,
             summit_checkpoint,
             summit_intro,
             summit_third_room,
@@ -1381,10 +1392,11 @@ fn play_campaign(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitC
     let (Some(content), Some(save)) = (args.next(), args.next()) else {
         return Err(usage());
     };
-    let (mut choose, mut grab_mode) = (false, None);
+    let (mut choose, mut grab_mode, mut old_site_save) = (false, None, false);
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--chapter-select") if !choose => choose = true,
+            Some("--old-site-save-quit") if !old_site_save => old_site_save = true,
             Some("--grab-mode") if grab_mode.is_none() => {
                 grab_mode = Some(read_grab_mode(&mut args).ok_or_else(usage)?)
             }
@@ -1393,8 +1405,16 @@ fn play_campaign(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitC
     }
     let grab_mode = grab_mode.unwrap_or_default();
     let (content, save) = (Path::new(&content), Path::new(&save));
-    let mut progress = campaign::CampaignProgress::load(save)
-        .map_err(|error| format!("read preview save: {error}"))?;
+    let mut selected = old_site_save
+        .then(|| campaign::SelectedSlot::fresh(save))
+        .transpose()
+        .map_err(|error| format!("select new preview save: {error}"))?;
+    let mut progress = if selected.is_some() {
+        campaign::CampaignProgress::default()
+    } else {
+        campaign::CampaignProgress::load(save)
+            .map_err(|error| format!("read preview save: {error}"))?
+    };
     let mut next = if choose {
         sdl_frontend::chapter_menu::select(content, campaign::ChapterCursor::new(progress))?
     } else {
@@ -1402,12 +1422,40 @@ fn play_campaign(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitC
     };
     while let Some(index) = next {
         let chapter = PreviewChapter::ALL[usize::from(index)];
-        let result = play_chapter(content, chapter, true, grab_mode, false)?;
+        let old_site_run = if let Some(slot) = selected
+            .as_ref()
+            .filter(|_| matches!(chapter, PreviewChapter::OldSite))
+        {
+            slot.qualify_old_site(progress)
+                .map_err(|error| format!("open selected preview save: {error}"))?;
+            Some(strawberry_parity::room_run::old_site_registration::RunSeal::fresh())
+        } else {
+            None
+        };
+        let result = play_chapter(
+            content,
+            chapter,
+            true,
+            grab_mode,
+            false,
+            old_site_run.as_ref(),
+        )?;
+        if let Some(earned) = result.old_site_save {
+            let (Some(slot), Some(run)) = (selected.as_mut(), old_site_run.as_ref()) else {
+                return Err("unqualified Old Site Save & Quit intent".into());
+            };
+            slot.save_earned_old_site(progress, earned, run)
+                .map_err(|error| format!("write selected preview save: {error}"))?;
+            return Ok(ExitCode::SUCCESS);
+        }
         let new_clear = result.completed && progress.record(index);
         if new_clear {
-            progress
-                .save(save)
-                .map_err(|error| format!("write preview save: {error}"))?;
+            if let Some(slot) = selected.as_mut() {
+                slot.write(progress)
+            } else {
+                progress.save(save)
+            }
+            .map_err(|error| format!("write preview save: {error}"))?;
         }
         next = if result.advance && result.completed {
             progress.after(index)
@@ -1440,6 +1488,7 @@ fn play_viewport(
         map,
         sdl_frontend::PlayConfig {
             campaign: options.campaign,
+            old_site_save: options.old_site_save,
             old_site_heart: options.old_site_heart,
             ridge_first_page: options.ridge_first_page,
             grab_mode: options.grab_mode,

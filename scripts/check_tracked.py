@@ -23,7 +23,7 @@ ALLOWED = {
     "src/room_swap.rs", "src/swap_block.rs",
     "src/room_ordinary_dash.rs", "src/room_epilogue_intro.rs",
     "src/room_old_site_heart.rs", "src/old_site_heart_preview.rs",
-    "src/old_site_c_preview.rs",
+    "src/old_site_c_preview.rs", "src/old_site_registration.rs", "src/preview_pause_save.rs",
     "src/room_farewell_intro.rs", "docs/farewell-preview.md",
     "src/core_heart_gate.rs", "src/core_b_closed_preview.rs",
     "src/room_temple_theo.rs",

@@ -290,10 +290,9 @@ impl RoomRun {
         };
         let blocked = |probe, x, y| block_at(probe, x, y, crouched);
         let mut actor = self.actor;
-        let heart_start = self
-            .old_site_heart_cue
-            .as_ref()
-            .map(|_| [actor.horizontal.position(), actor.vertical.axis.position()]);
+        let heart_start = (self.old_site_heart_cue.is_some()
+            || self.old_site_registration.is_some())
+        .then(|| [actor.horizontal.position(), actor.vertical.axis.position()]);
         let mut heart_burst = false;
         let grounded = actor
             .vertical
@@ -856,6 +855,17 @@ impl RoomRun {
         self.ended = left_bounds || side_exit.is_some();
         if let Some(before) = heart_start.filter(|_| heart_burst && !self.ended) {
             self.observe_old_site_heart_motion(before);
+            if matches!(self.recovery, super::Recovery::Active) && !self.lifecycle_enabled {
+                if let Some(registration) = self.old_site_registration.as_mut() {
+                    registration.observe(
+                        before,
+                        [
+                            self.actor.horizontal.position(),
+                            self.actor.vertical.axis.position(),
+                        ],
+                    );
+                }
+            }
         }
         Some(RoomTick {
             motion,

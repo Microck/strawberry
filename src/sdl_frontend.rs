@@ -63,6 +63,12 @@ const EVENT_KEY_UP: u32 = 0x301;
 const FOCUS_GAINED: u8 = 12;
 const FOCUS_LOST: u8 = 13;
 const SCAN_R: i32 = 21;
+const SCAN_P: i32 = 19;
+#[path = "preview_pause_save.rs"]
+mod preview_pause_save;
+use strawberry_parity::room_run::old_site_registration::{
+    Earned as OldSiteEarned, RunSeal as OldSiteRun,
+};
 const SCAN_X: i32 = 27;
 const SCAN_C: i32 = 6;
 const SCAN_RETURN: i32 = 40;
@@ -1547,8 +1553,9 @@ fn scene_track(
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct PreviewExit {
+    pub(super) old_site_save: Option<OldSiteEarned>,
     pub(super) completed: bool,
     pub(super) advance: bool,
 }
@@ -1744,6 +1751,7 @@ fn temple_b_return_sample(
 }
 
 pub(super) struct PlayConfig<'a> {
+    pub(super) old_site_save: Option<&'a OldSiteRun>,
     pub(super) campaign: bool,
     pub(super) core_b_first: bool,
     pub(super) temple_b_red: Option<TempleBRedPreview>,
@@ -1768,6 +1776,7 @@ pub fn play(
 ) -> Result<PreviewExit, String> {
     let PlayConfig {
         campaign,
+        old_site_save,
         core_b_first,
         temple_b_red,
         old_site_c_first,
@@ -1781,6 +1790,13 @@ pub fn play(
         summit_third_room,
         story_content,
     } = config;
+    if old_site_save.is_some()
+        && (!campaign
+            || map.name != "2-OldSite"
+            || !matches!(story_content, Some(SceneContent::OldSite(_))))
+    {
+        return Err("Old Site Save & Quit requires the linked Old Site A preview".into());
+    }
     if summit_third_room && (campaign || !(summit_checkpoint || summit_rooms.is_some())) {
         return Err("third room requires a standalone Summit preview".into());
     }
@@ -2020,6 +2036,10 @@ pub fn play(
         };
     }
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
+    let mut pause = None::<preview_pause_save::Pause<'_>>;
+    let mut earned = None;
+    let mut registration = old_site_save;
+    let mut pause_focused = true;
     loop {
         let mut input_restarted = false;
         let mut reset_without_tick = false;
@@ -2033,15 +2053,68 @@ pub fn play(
                     keys = Keys::default();
                     ridge_space_edge = false;
                     ridge_focused = false;
+                    pause_focused = false;
+                    if let Some(p) = pause.as_mut() {
+                        p.focus(false);
+                    }
                 }
-                EVENT_WINDOW if ridge_first && unsafe { event.bytes[12] } == FOCUS_GAINED => {
+                EVENT_WINDOW
+                    if (ridge_first || registration.is_some())
+                        && unsafe { event.bytes[12] } == FOCUS_GAINED =>
+                {
                     // SDL_WINDOWEVENT_FOCUS_GAINED starts a new eligible edge.
                     ridge_focused = true;
+                    pause_focused = true;
+                    if let Some(p) = pause.as_mut() {
+                        p.focus(true);
+                    }
                 }
                 kind @ (EVENT_KEY_DOWN | EVENT_KEY_UP) => {
                     let bytes = unsafe { event.bytes };
                     let scancode = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
                     let held = kind == EVENT_KEY_DOWN;
+                    let repeat = bytes[13] != 0;
+                    if let Some(p) = pause.as_mut() {
+                        if scancode == SCAN_R && held && !repeat && pause_focused {
+                            pause = None; // Fall through to the same ordinary reset.
+                        } else {
+                            match p.event(scancode, held, repeat, earned.is_some()) {
+                                Some(preview_pause_save::Decision::Resume) => {
+                                    pause = None;
+                                    keys = Keys::default();
+                                    input_restarted = true;
+                                    next = Instant::now();
+                                    unsafe {
+                                        SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr())
+                                    };
+                                }
+                                Some(preview_pause_save::Decision::SaveQuit) => {
+                                    exit.old_site_save = earned.take();
+                                    return Ok(exit);
+                                }
+                                None => {}
+                            }
+                            continue;
+                        }
+                    }
+                    if !input_restarted
+                        && scancode == SCAN_P
+                        && held
+                        && !repeat
+                        && registration.is_some()
+                        && pause_focused
+                        && !exit.completed
+                    {
+                        let content = story_path.ok_or("missing Old Site pause font")?;
+                        pause = Some(preview_pause_save::Pause::open(
+                            &renderer,
+                            content,
+                            keys.confirm,
+                        )?);
+                        keys = Keys::default();
+                        next = Instant::now();
+                        continue;
+                    }
                     if held
                         && bytes[13] != 0
                         && (summit_intro.is_some()
@@ -2085,6 +2158,8 @@ pub fn play(
                                 && !(campaign && exit.completed && ridge_results_age.is_some()) =>
                         {
                             heart_cue.retire();
+                            registration = None;
+                            earned = None;
                             room = load()?;
                             passage = checkpoint(&mut room)?;
                             if let Some(rooms) = summit_rooms {
@@ -2150,6 +2225,11 @@ pub fn play(
         }
         let now = Instant::now();
         if now >= next {
+            if let Some(p) = pause.as_mut() {
+                p.draw(&renderer, &window, earned.is_some())?;
+                next = now + FRAME;
+                continue;
+            }
             let ridge_fresh = std::mem::take(&mut ridge_space_edge);
             let confirm = std::mem::take(&mut keys.confirm_edge);
             if campaign && exit.completed && confirm {
@@ -2437,6 +2517,14 @@ pub fn play(
                 };
                 if phase != LifecycleEvent::Active {
                     heart_cue.invalidate_live_contact(&mut room);
+                    if room.retire_old_site_registration() {
+                        earned = None;
+                        registration = None;
+                    }
+                } else if let Some(run) = registration {
+                    if let Some(receipt) = room.finish_old_site_registration(run) {
+                        earned = Some(receipt);
+                    }
                 }
                 if dialogue_kind == DialogueKind::Gravestone {
                     if let Some(dialogue) = &mut scene {
@@ -3371,6 +3459,20 @@ pub fn play(
                     };
                     if let Some(mut next_room) = destination {
                         heart_cue.follow(&room, &mut next_room, side, map)?;
+                        if room.retire_old_site_registration() {
+                            earned = None;
+                            registration = None;
+                        }
+                        if let Some(run) = registration {
+                            if room.name == "lvl_s1"
+                                && next_room.name == "lvl_s2"
+                                && side == SideExit::Up
+                            {
+                                next_room
+                                    .attach_old_site_registration(map, run)
+                                    .map_err(|e| e.to_string())?;
+                            }
+                        }
                         room = next_room;
                         terrain = picture(&room)?;
                         ended = false;

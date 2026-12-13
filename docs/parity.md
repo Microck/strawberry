@@ -51,6 +51,20 @@ its license for the exact revision and any provenance concerns are resolved;
 design and published behavior can be assessed separately.
 
 
+### Old Site A earned heart in the linked preview
+
+On Linux x86-64, opt in with
+`play-campaign-preview <content-dir> <new.strawberry> --old-site-save-quit`.
+The selected file must not already exist. The earlier linked clears
+create and advance this preview-only checkpoint as usual. In Old Site A,
+the same actor must earn the heart with an ordinary Dash. Press P, select
+**Save & Quit**, then press Enter after the choice appears. Held or repeated
+Enter, a missed heart, Reset, Esc, or closing the window do not save it.
+Only the Old Site A heart is added; the earlier clears stay unchanged.
+A stale or replaced slot is refused. Reopen with the normal preview
+command, without the opt-in flag. This does not migrate existing saves,
+unlock Core, or match the original game’s save and menu behavior.
+
 ### Core A first approach
 
 `play-core-approach-preview <content-dir>` starts at the validated authored

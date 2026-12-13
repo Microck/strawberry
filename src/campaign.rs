@@ -118,15 +118,20 @@ fn validate_path(path: &Path) -> io::Result<()> {
 // The campaign preview is Linux-only. Lock the already opened parent
 // directory rather than leaving a sidecar lock file next to the save.
 fn lock_save_dir(path: &Path) -> io::Result<File> {
+    let dir = File::open(path)?;
+    lock_dir(&dir)?;
+    Ok(dir)
+}
+
+fn lock_dir(dir: &File) -> io::Result<()> {
     extern "C" {
         fn flock(fd: c_int, operation: c_int) -> c_int;
     }
     const LOCK_EX: c_int = 2;
-    let dir = File::open(path)?;
     loop {
         // dir owns this descriptor until the transaction returns.
         if unsafe { flock(dir.as_raw_fd(), LOCK_EX) } == 0 {
-            return Ok(dir);
+            return Ok(());
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
@@ -280,6 +285,269 @@ impl CampaignProgress {
             let _ = fs::remove_file(temp);
         }
         update
+    }
+}
+
+/// A freshly selected campaign preview slot, tied to its opened directory and
+/// only the checkpoint inodes this invocation successfully publishes.
+pub(crate) struct SelectedSlot {
+    directory: File,
+    name: std::ffi::CString,
+    checkpoint: Option<OwnedCheckpoint>,
+}
+
+struct OwnedCheckpoint {
+    file: File,
+    stamp: Stamp,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl Stamp {
+    fn get(file: &File) -> io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata()?;
+        if !m.is_file() || m.nlink() != 1 || m.len() > MAX_SAVE_BYTES {
+            return Err(slot_changed());
+        }
+        Ok(Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            len: m.len(),
+            mtime: (m.mtime(), m.mtime_nsec()),
+            ctime: (m.ctime(), m.ctime_nsec()),
+        })
+    }
+}
+
+fn slot_changed() -> io::Error {
+    io::Error::other("selected preview save changed; no Old Site heart saved")
+}
+
+fn c_component(s: &std::ffi::OsStr) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(s.as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid preview save path"))
+}
+
+use std::{
+    ffi::{c_char, CStr},
+    os::fd::FromRawFd,
+};
+
+const O_DIRECTORY: c_int = 0o200000;
+const O_NOFOLLOW: c_int = 0o400000;
+const O_NONBLOCK: c_int = 0o4000;
+const O_CLOEXEC: c_int = 0o2000000;
+const O_CREAT: c_int = 0o100;
+const O_EXCL: c_int = 0o200;
+const O_RDWR: c_int = 2;
+
+extern "C" {
+    fn openat(directory: c_int, name: *const c_char, flags: c_int, ...) -> c_int;
+    fn linkat(
+        old_directory: c_int,
+        old_name: *const c_char,
+        new_directory: c_int,
+        new_name: *const c_char,
+        flags: c_int,
+    ) -> c_int;
+    fn renameat(
+        old_directory: c_int,
+        old_name: *const c_char,
+        new_directory: c_int,
+        new_name: *const c_char,
+    ) -> c_int;
+    fn unlinkat(directory: c_int, name: *const c_char, flags: c_int) -> c_int;
+}
+
+fn relative_file(dir: &File, name: &CStr, flags: c_int) -> io::Result<File> {
+    let fd = unsafe {
+        // Both existing and create-new operations use a descriptor-relative
+        // single component. The extra mode is used only when creating.
+        openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+            0o600 as c_int,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn status(result: c_int) -> io::Result<()> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+impl OwnedCheckpoint {
+    fn snapshot(file: File) -> io::Result<Self> {
+        use std::os::unix::fs::FileExt;
+        let stamp = Stamp::get(&file)?;
+        let mut bytes = vec![0; stamp.len as usize];
+        file.read_exact_at(&mut bytes, 0)
+            .map_err(|_| slot_changed())?;
+        if Stamp::get(&file)? != stamp {
+            return Err(slot_changed());
+        }
+        Ok(Self { file, stamp, bytes })
+    }
+}
+
+impl SelectedSlot {
+    pub(crate) fn fresh(path: &Path) -> io::Result<Self> {
+        use std::path::Component;
+        if !cfg!(all(target_arch = "x86_64", target_pointer_width = "64")) {
+            return Err(io::Error::other(
+                "Old Site Save & Quit requires Linux x86-64",
+            ));
+        }
+        let name = path
+            .file_name()
+            .filter(|_| path.extension().is_some_and(|ext| ext == "strawberry"))
+            .ok_or_else(|| {
+                io::Error::other("expected an initially absent .strawberry preview save")
+            })?;
+        let mut directory = File::open(if path.is_absolute() { "/" } else { "." })?;
+        let parent = path.parent().ok_or_else(slot_changed)?;
+        for part in parent.components() {
+            match part {
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(name) => {
+                    directory = relative_file(&directory, &c_component(name)?, O_DIRECTORY)?;
+                }
+                _ => return Err(slot_changed()),
+            }
+        }
+        let slot = Self {
+            directory,
+            name: c_component(name)?,
+            checkpoint: None,
+        };
+        let lock = slot.lock()?;
+        slot.verify(&lock)?;
+        Ok(slot)
+    }
+
+    fn lock(&self) -> io::Result<File> {
+        // Reopening "." gets a separate open description; drop unlocks it,
+        // without ever following a renamed/symlinked external parent path.
+        let lock = relative_file(&self.directory, c".", O_DIRECTORY)?;
+        lock_dir(&lock)?;
+        Ok(lock)
+    }
+
+    fn verify(&self, lock: &File) -> io::Result<()> {
+        let found = relative_file(lock, &self.name, 0);
+        match (self.checkpoint.as_ref(), found) {
+            (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            (Some(expected), Ok(file)) => {
+                let current = OwnedCheckpoint::snapshot(file)?;
+                if current.stamp == expected.stamp
+                    && current.bytes == expected.bytes
+                    && Stamp::get(&expected.file)? == expected.stamp
+                {
+                    Ok(())
+                } else {
+                    Err(slot_changed())
+                }
+            }
+            _ => Err(slot_changed()),
+        }
+    }
+
+    /// The Old Site viewport can earn only in this invocation's actual
+    /// checkpoint after the two ordinary earlier clears.
+    pub(crate) fn qualify_old_site(&self, progress: CampaignProgress) -> io::Result<()> {
+        let lock = self.lock()?;
+        self.verify(&lock)?;
+        let bytes = &self.checkpoint.as_ref().ok_or_else(slot_changed)?.bytes;
+        let stored =
+            CampaignProgress::decode(std::str::from_utf8(bytes).map_err(|_| slot_changed())?)?;
+        if stored != progress || stored.completed != 2 || stored.hearts.count() != 0 {
+            return Err(slot_changed());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save_earned_old_site(
+        &mut self,
+        mut progress: CampaignProgress,
+        earned: strawberry_parity::room_run::old_site_registration::Earned,
+        run: &strawberry_parity::room_run::old_site_registration::RunSeal,
+    ) -> io::Result<()> {
+        if !earned.belongs_to(run) {
+            return Err(slot_changed());
+        }
+        self.qualify_old_site(progress)?;
+        progress.hearts.0 |= PreviewHeartKey::OldSite.bit();
+        self.write(progress)
+    }
+
+    pub(crate) fn write(&mut self, progress: CampaignProgress) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let lock = self.lock()?;
+        self.verify(&lock)?; // No temporary name or write on a stale slot.
+        let temp = std::ffi::CString::new(format!(
+            ".strawberry-{}-{}.tmp",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed),
+        ))
+        .expect("ASCII temporary name");
+        let dir = lock.as_raw_fd();
+        let mut file = relative_file(&lock, &temp, O_RDWR | O_CREAT | O_EXCL)?;
+        let own = file.metadata()?;
+        let cleanup = || -> io::Result<()> {
+            let there = relative_file(&lock, &temp, 0)?.metadata()?;
+            if (there.dev(), there.ino()) != (own.dev(), own.ino()) {
+                return Err(slot_changed());
+            }
+            status(unsafe { unlinkat(dir, temp.as_ptr(), 0) })
+        };
+        let update = (|| {
+            let mut expected = Vec::new();
+            progress.write(&mut expected)?;
+            file.write_all(&expected)?;
+            file.sync_all()?;
+            self.verify(&lock)?;
+            if self.checkpoint.is_none() {
+                // Initial creation can never replace an independently created
+                // destination. The staged inode already contains a full save.
+                status(unsafe { linkat(dir, temp.as_ptr(), dir, self.name.as_ptr(), 0) })?;
+                cleanup()?;
+            } else {
+                // The selected checkpoint has just been checked under our
+                // cooperative directory lock. This does not claim an atomic
+                // inode compare-and-swap against non-cooperating writers.
+                status(unsafe { renameat(dir, temp.as_ptr(), dir, self.name.as_ptr()) })?;
+            }
+            let check = OwnedCheckpoint::snapshot(file)?;
+            let named = OwnedCheckpoint::snapshot(relative_file(&lock, &self.name, 0)?)?;
+            if named.stamp != check.stamp || check.bytes != expected || named.bytes != expected {
+                return Err(slot_changed());
+            }
+            lock.sync_all()?;
+            Ok(check)
+        })();
+        if update.is_err() {
+            let _ = cleanup();
+        }
+        self.checkpoint = Some(update?);
+        Ok(())
     }
 }
 
@@ -437,6 +705,62 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn selected_slot_never_adopts_another_invocations_checkpoint() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = TestDir::new();
+        let a = dir.file("selected");
+        let b = dir.file("other");
+        let hold = dir.file("displaced");
+        let mut selected = SelectedSlot::fresh(&a).unwrap();
+        let mut other = SelectedSlot::fresh(&b).unwrap();
+        assert!(!a.exists() && !b.exists());
+        let mut progress = CampaignProgress::default();
+        assert!(progress.record(0));
+        selected.write(progress).unwrap();
+        other.write(progress).unwrap();
+        assert!(selected.qualify_old_site(progress).is_err());
+        assert!(progress.record(1));
+        selected.write(progress).unwrap();
+        other.write(progress).unwrap();
+        selected.qualify_old_site(progress).unwrap();
+        let stamped = |p: &Path| (fs::metadata(p).unwrap().ino(), fs::read(p).unwrap());
+        let aa = stamped(&a);
+        let bb = stamped(&b);
+        assert_ne!(aa.0, bb.0);
+        assert_eq!(aa.1, bb.1);
+        fs::rename(&a, &hold).unwrap();
+        fs::rename(&b, &a).unwrap();
+        assert!(selected.qualify_old_site(progress).is_err());
+        assert!(selected.write(progress).is_err());
+        assert_eq!(stamped(&a), bb);
+        assert_eq!(stamped(&hold), aa);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn selected_slot_refuses_old_files_and_a_later_first_writer() {
+        use std::os::unix::fs::symlink;
+        let dir = TestDir::new();
+        let target = dir.file("a");
+        let absent = dir.file("b");
+        let alias = dir.file("link");
+        let mut pending = SelectedSlot::fresh(&target).unwrap();
+        let mut progress = CampaignProgress::default();
+        assert!(progress.record(0));
+        progress.save(&target).unwrap(); // competing normal preview
+        let actual = fs::read(&target).unwrap();
+        assert!(pending.write(progress).is_err());
+        assert_eq!(fs::read(&target).unwrap(), actual);
+        assert!(SelectedSlot::fresh(&target).is_err());
+        symlink(&absent, &alias).unwrap();
+        assert!(SelectedSlot::fresh(&alias).is_err());
+        assert!(!absent.exists());
+        assert!(SelectedSlot::fresh(&dir.0.join("wrong.sav")).is_err());
     }
 
     fn synthetic_progress(completed: u8, keys: &str) -> CampaignProgress {
