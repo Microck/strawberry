@@ -30,13 +30,13 @@ const WINDOW_LABELS: [&std::ffi::CStr; PLAYABLE_CHAPTERS] = [
     c"Strawberry preview | Mirror Temple",
 ];
 
-struct LabelFont<'a> {
+pub(super) struct LabelFont<'a> {
     font: BitmapFont,
     texture: FrameTexture<'a>,
 }
 
 impl<'a> LabelFont<'a> {
-    fn load(renderer: &'a Renderer, content: &Path) -> Result<Self, String> {
+    pub(super) fn load(renderer: &'a Renderer, content: &Path) -> Result<Self, String> {
         let bytes = crate::read_limit(
             &content.join("Dialog/Fonts/renogare64.fnt"),
             2 * 1024 * 1024,
@@ -54,7 +54,7 @@ impl<'a> LabelFont<'a> {
         Ok(Self { font, texture })
     }
 
-    fn draw(
+    pub(super) fn draw(
         &self,
         label: &str,
         x: i32,

@@ -502,6 +502,9 @@ struct SpawnRedirect {
     inside: bool,
 }
 
+#[path = "old_site_registration.rs"]
+pub mod old_site_registration;
+
 pub struct RoomRun {
     pub name: String,
     temple_depths_b01: bool,
@@ -528,6 +531,7 @@ pub struct RoomRun {
     bridge_dash: Option<BridgeTutorialDash>,
     ordinary_dash: Option<DashControl>,
     old_site_heart_cue: Option<room_old_site_heart::ContactProbe>,
+    old_site_registration: Option<old_site_registration::Producer>,
     reflection_swim: Option<room_reflection_swim::Swim>,
     broken_dash_blocks: BTreeMap<String, BTreeSet<i32>>,
     up_handoff: Option<UpHandoff>,
@@ -1000,6 +1004,7 @@ impl RoomRun {
             bridge_dash: None,
             ordinary_dash: None,
             old_site_heart_cue: None,
+            old_site_registration: None,
             reflection_swim: None,
             broken_dash_blocks: BTreeMap::new(),
             up_handoff: None,

@@ -11,6 +11,16 @@ use std::{
 
 const MAGIC: &str = "strawberry-campaign-preview-v1";
 const LEDGER_MAGIC: &str = "strawberry-campaign-preview-v2";
+const SELECTED_MAGIC: &str = "strawberry-campaign-preview-v3\n";
+const OLD_SITE_RECORD: &str = "hearts=old-site-a";
+// Exact grammar of the opt-in journal, excluding its commit newlines.
+const CLEAR_RECORDS: [&str; 5] = [
+    "complete=1",
+    "complete=2",
+    "complete=3",
+    "complete=4",
+    "complete=5",
+];
 // Includes the longest valid v2 record. A read of one more byte detects
 // oversize input rather than accepting a truncated prefix.
 const MAX_SAVE_BYTES: u64 = 128;
@@ -118,15 +128,20 @@ fn validate_path(path: &Path) -> io::Result<()> {
 // The campaign preview is Linux-only. Lock the already opened parent
 // directory rather than leaving a sidecar lock file next to the save.
 fn lock_save_dir(path: &Path) -> io::Result<File> {
+    let dir = File::open(path)?;
+    lock_dir(&dir)?;
+    Ok(dir)
+}
+
+fn lock_dir(dir: &File) -> io::Result<()> {
     extern "C" {
         fn flock(fd: c_int, operation: c_int) -> c_int;
     }
     const LOCK_EX: c_int = 2;
-    let dir = File::open(path)?;
     loop {
         // dir owns this descriptor until the transaction returns.
         if unsafe { flock(dir.as_raw_fd(), LOCK_EX) } == 0 {
-            return Ok(dir);
+            return Ok(());
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
@@ -162,6 +177,9 @@ impl CampaignProgress {
         if save.len() as u64 > MAX_SAVE_BYTES {
             return Err(invalid());
         }
+        if let Some(body) = save.strip_prefix(SELECTED_MAGIC) {
+            return Self::decode_selected(body).ok_or_else(invalid);
+        }
         let (body, has_ledger) = if let Some(body) = save.strip_prefix(MAGIC) {
             (body, false)
         } else {
@@ -188,6 +206,60 @@ impl CampaignProgress {
             .filter(|&n| n <= MAX_CLEARED_CHAPTERS)
             .ok_or_else(invalid)?;
         Ok(Self { completed, hearts })
+    }
+
+    // Each newline commits the preceding record. A single proper prefix of
+    // an allowed next record is recoverable as the last committed checkpoint.
+    // Unknown, repeated or out-of-order records never count as progress.
+    fn decode_selected(mut records: &str) -> Option<Self> {
+        let mut progress = Self::default();
+        while let Some((record, rest)) = records.split_once('\n') {
+            if Some(record) == progress.next_clear_record() {
+                progress.completed += 1;
+            } else if record == OLD_SITE_RECORD && progress.can_commit_old_site() {
+                progress.hearts.0 = PreviewHeartKey::OldSite.bit();
+            } else {
+                return None;
+            }
+            records = rest;
+        }
+        if progress.completed == 0 {
+            return None; // Initial publication must contain a complete clear.
+        }
+        if records.is_empty()
+            || progress
+                .next_clear_record()
+                .is_some_and(|r| r.starts_with(records))
+            || (progress.can_commit_old_site() && OLD_SITE_RECORD.starts_with(records))
+        {
+            Some(progress)
+        } else {
+            None
+        }
+    }
+
+    fn next_clear_record(self) -> Option<&'static str> {
+        if self.hearts.count() != 0 {
+            return None;
+        }
+        CLEAR_RECORDS.get(self.completed as usize).copied()
+    }
+
+    fn can_commit_old_site(self) -> bool {
+        self.completed == 2 && self.hearts.count() == 0
+    }
+
+    fn selected_record(self, next: Self) -> io::Result<&'static str> {
+        if self.completed.checked_add(1) == Some(next.completed) && self.hearts == next.hearts {
+            self.next_clear_record().ok_or_else(slot_changed)
+        } else if self.can_commit_old_site()
+            && next.completed == self.completed
+            && next.hearts.0 == PreviewHeartKey::OldSite.bit()
+        {
+            Ok(OLD_SITE_RECORD)
+        } else {
+            Err(slot_changed())
+        }
     }
 
     fn merge(self, existing: Self) -> Self {
@@ -280,6 +352,322 @@ impl CampaignProgress {
             let _ = fs::remove_file(temp);
         }
         update
+    }
+}
+
+/// A freshly selected campaign preview slot, tied to its opened directory and
+/// only the checkpoint inodes this invocation successfully publishes.
+pub(crate) struct SelectedSlot {
+    directory: File,
+    parent: std::path::PathBuf,
+    name: std::ffi::CString,
+    checkpoint: Option<OwnedCheckpoint>,
+}
+
+struct OwnedCheckpoint {
+    file: File,
+    stamp: Stamp,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl Stamp {
+    fn get(file: &File) -> io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata()?;
+        if !m.is_file() || m.nlink() != 1 || m.len() > MAX_SAVE_BYTES {
+            return Err(slot_changed());
+        }
+        Ok(Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            len: m.len(),
+            mtime: (m.mtime(), m.mtime_nsec()),
+            ctime: (m.ctime(), m.ctime_nsec()),
+        })
+    }
+}
+
+fn slot_changed() -> io::Error {
+    io::Error::other("selected preview save changed; no Old Site heart saved")
+}
+
+fn c_component(s: &std::ffi::OsStr) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(s.as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid preview save path"))
+}
+
+use std::{
+    ffi::{c_char, CStr},
+    os::fd::FromRawFd,
+};
+
+const O_DIRECTORY: c_int = 0o200000;
+const O_NOFOLLOW: c_int = 0o400000;
+const O_NONBLOCK: c_int = 0o4000;
+const O_CLOEXEC: c_int = 0o2000000;
+const O_TMPFILE: c_int = 0o20000000 | O_DIRECTORY;
+const AT_SYMLINK_FOLLOW: c_int = 0x400;
+const O_RDWR: c_int = 2;
+
+extern "C" {
+    fn openat(directory: c_int, name: *const c_char, flags: c_int, ...) -> c_int;
+    fn linkat(
+        old_directory: c_int,
+        old_name: *const c_char,
+        new_directory: c_int,
+        new_name: *const c_char,
+        flags: c_int,
+    ) -> c_int;
+
+}
+
+fn relative_file(dir: &File, name: &CStr, flags: c_int) -> io::Result<File> {
+    let fd = unsafe {
+        // Both existing and create-new operations use a descriptor-relative
+        // single component. The extra mode is used only when creating.
+        openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+            0o600 as c_int,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn status(result: c_int) -> io::Result<()> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+impl OwnedCheckpoint {
+    fn snapshot(file: File) -> io::Result<Self> {
+        use std::os::unix::fs::FileExt;
+        let stamp = Stamp::get(&file)?;
+        let mut bytes = vec![0; stamp.len as usize];
+        file.read_exact_at(&mut bytes, 0)
+            .map_err(|_| slot_changed())?;
+        if Stamp::get(&file)? != stamp {
+            return Err(slot_changed());
+        }
+        Ok(Self { file, stamp, bytes })
+    }
+}
+
+fn open_parent(parent: &Path) -> io::Result<File> {
+    use std::path::Component;
+    let mut directory = File::open(if parent.is_absolute() { "/" } else { "." })?;
+    for part in parent.components() {
+        match part {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(name) => {
+                directory = relative_file(&directory, &c_component(name)?, O_DIRECTORY)?;
+            }
+            _ => return Err(slot_changed()),
+        }
+    }
+    Ok(directory)
+}
+
+fn same_inode(a: &File, b: &File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (a.metadata()?, b.metadata()?);
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+impl SelectedSlot {
+    pub(crate) fn fresh(path: &Path) -> io::Result<Self> {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        if !cfg!(all(target_arch = "x86_64", target_pointer_width = "64")) {
+            return Err(io::Error::other(
+                "Old Site Save & Quit requires Linux x86-64",
+            ));
+        }
+        let raw_final = path
+            .as_os_str()
+            .as_bytes()
+            .rsplit(|b| *b == b'/')
+            .next()
+            .map(OsStr::from_bytes);
+        let name = path
+            .file_name()
+            .filter(|&name| {
+                Some(name) == raw_final && path.extension().is_some_and(|ext| ext == "strawberry")
+            })
+            .ok_or_else(|| {
+                io::Error::other("expected an initially absent .strawberry preview save")
+            })?;
+        let parent = path.parent().ok_or_else(slot_changed)?.to_owned();
+        let directory = open_parent(&parent)?;
+        let slot = Self {
+            directory,
+            parent,
+            name: c_component(name)?,
+            checkpoint: None,
+        };
+        let lock = slot.lock()?;
+        slot.verify(&lock)?;
+        Ok(slot)
+    }
+
+    fn verify_parent(&self, lock: &File) -> io::Result<()> {
+        let current = open_parent(&self.parent).map_err(|_| slot_changed())?;
+        if same_inode(lock, &current)? {
+            Ok(())
+        } else {
+            Err(slot_changed())
+        }
+    }
+
+    fn lock(&self) -> io::Result<File> {
+        // Reopening "." gets a separate open description; drop unlocks it,
+        // without ever following a renamed/symlinked external parent path.
+        let lock = relative_file(&self.directory, c".", O_DIRECTORY)?;
+        lock_dir(&lock)?;
+        Ok(lock)
+    }
+
+    fn verify(&self, lock: &File) -> io::Result<()> {
+        self.verify_parent(lock)?;
+        let found = relative_file(lock, &self.name, 0);
+        match (self.checkpoint.as_ref(), found) {
+            (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            (Some(expected), Ok(file)) => {
+                let current = OwnedCheckpoint::snapshot(file)?;
+                if current.stamp == expected.stamp
+                    && current.bytes == expected.bytes
+                    && Stamp::get(&expected.file)? == expected.stamp
+                {
+                    Ok(())
+                } else {
+                    Err(slot_changed())
+                }
+            }
+            _ => Err(slot_changed()),
+        }
+    }
+
+    /// The Old Site viewport can earn only in this invocation's actual
+    /// checkpoint after the two ordinary earlier clears.
+    pub(crate) fn qualify_old_site(&self, progress: CampaignProgress) -> io::Result<()> {
+        let lock = self.lock()?;
+        self.verify(&lock)?;
+        let bytes = &self.checkpoint.as_ref().ok_or_else(slot_changed)?.bytes;
+        let stored =
+            CampaignProgress::decode(std::str::from_utf8(bytes).map_err(|_| slot_changed())?)?;
+        if stored != progress || stored.completed != 2 || stored.hearts.count() != 0 {
+            return Err(slot_changed());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save_earned_old_site(
+        &mut self,
+        mut progress: CampaignProgress,
+        earned: strawberry_parity::room_run::old_site_registration::Earned,
+        run: &strawberry_parity::room_run::old_site_registration::RunSeal,
+    ) -> io::Result<()> {
+        if !earned.belongs_to(run) {
+            return Err(slot_changed());
+        }
+        self.qualify_old_site(progress)?;
+        progress.hearts.0 |= PreviewHeartKey::OldSite.bit();
+        self.write(progress)
+    }
+
+    pub(crate) fn write(&mut self, progress: CampaignProgress) -> io::Result<()> {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+        let lock = self.lock()?;
+        self.verify(&lock)?;
+        let (file, expected) = if let Some(checkpoint) = self.checkpoint.as_ref() {
+            let previous = CampaignProgress::decode(
+                std::str::from_utf8(&checkpoint.bytes).map_err(|_| slot_changed())?,
+            )?;
+            let record = previous.selected_record(progress)?.as_bytes();
+            let offset = checkpoint.stamp.len;
+            if offset + record.len() as u64 + 1 > MAX_SAVE_BYTES {
+                return Err(slot_changed());
+            }
+            let file = checkpoint.file.try_clone()?;
+            // Only the retained inode can receive data. No rename can overwrite
+            // an unrelated selected name, even if a writer ignores our lock.
+            // If that name is moved during the write, the post-check refuses
+            // success; a detached original may contain its own new record.
+            file.write_all_at(record, offset)?;
+            file.sync_all()?;
+            self.verify_parent(&lock)?;
+            let named = relative_file(&lock, &self.name, 0).map_err(|_| slot_changed())?;
+            if !same_inode(&file, &named)? {
+                return Err(slot_changed());
+            }
+            file.write_all_at(b"\n", offset + record.len() as u64)?;
+            file.sync_all()?;
+            let mut expected = checkpoint.bytes.clone();
+            expected.extend_from_slice(record);
+            expected.push(b'\n');
+            (file, expected)
+        } else {
+            let record = CampaignProgress::default().selected_record(progress)?;
+            let expected = format!("{SELECTED_MAGIC}{record}\n").into_bytes();
+            // Anonymous staging has no scratch name to leak or to mistake for
+            // another inode. Unsupported filesystems and missing procfs fail
+            // before a visible checkpoint has been created.
+            let mut file = relative_file(&lock, c".", O_TMPFILE | O_RDWR)?;
+            let descriptor_path =
+                std::ffi::CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+                    .expect("ASCII descriptor path");
+            file.write_all(&expected)?;
+            file.sync_all()?;
+            // Root can open a mode-zero file; do not make a checkpoint that
+            // cannot be cold-reopened by its owning user.
+            if file.metadata()?.mode() & 0o600 != 0o600 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "preview save is not owner-readable and writable",
+                ));
+            }
+            use std::os::unix::ffi::OsStrExt;
+            let reopen = File::open(std::ffi::OsStr::from_bytes(descriptor_path.as_bytes()))?;
+            if !same_inode(&file, &reopen)? {
+                return Err(slot_changed());
+            }
+            self.verify(&lock)?;
+            status(unsafe {
+                linkat(
+                    lock.as_raw_fd(),
+                    descriptor_path.as_ptr(),
+                    lock.as_raw_fd(),
+                    self.name.as_ptr(),
+                    AT_SYMLINK_FOLLOW,
+                )
+            })?;
+            (file, expected)
+        };
+        let check = OwnedCheckpoint::snapshot(file)?;
+        let named = OwnedCheckpoint::snapshot(relative_file(&lock, &self.name, 0)?)?;
+        self.verify_parent(&lock)?;
+        if named.stamp != check.stamp || check.bytes != expected || named.bytes != expected {
+            return Err(slot_changed());
+        }
+        lock.sync_all()?;
+        self.checkpoint = Some(check);
+        Ok(())
     }
 }
 
@@ -437,6 +825,221 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn selected_slot_never_adopts_another_invocations_checkpoint() {
+        use std::os::unix::fs::MetadataExt;
+        let mut dir = TestDir::new();
+        dir.0 = dir.0.canonicalize().unwrap();
+        let a = dir.file("selected");
+        let b = dir.file("other");
+        let hold = dir.file("displaced");
+        let mut selected = SelectedSlot::fresh(&a).unwrap();
+        let mut other = SelectedSlot::fresh(&b).unwrap();
+        assert!(!a.exists() && !b.exists());
+        let mut progress = CampaignProgress::default();
+        assert!(progress.record(0));
+        selected.write(progress).unwrap();
+        other.write(progress).unwrap();
+        assert!(selected.qualify_old_site(progress).is_err());
+        assert!(progress.record(1));
+        selected.write(progress).unwrap();
+        other.write(progress).unwrap();
+        selected.qualify_old_site(progress).unwrap();
+        let stamped = |p: &Path| (fs::metadata(p).unwrap().ino(), fs::read(p).unwrap());
+        let aa = stamped(&a);
+        let bb = stamped(&b);
+        assert_ne!(aa.0, bb.0);
+        assert_eq!(aa.1, bb.1);
+        fs::rename(&a, &hold).unwrap();
+        fs::rename(&b, &a).unwrap();
+        assert!(selected.qualify_old_site(progress).is_err());
+        assert!(selected.write(progress).is_err());
+        assert_eq!(stamped(&a), bb);
+        assert_eq!(stamped(&hold), aa);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn selected_slot_refuses_old_files_and_a_later_first_writer() {
+        use std::os::unix::fs::symlink;
+        let mut dir = TestDir::new();
+        dir.0 = dir.0.canonicalize().unwrap();
+        let target = dir.file("a");
+        let absent = dir.file("b");
+        let alias = dir.file("link");
+        let mut pending = SelectedSlot::fresh(&target).unwrap();
+        let mut progress = CampaignProgress::default();
+        assert!(progress.record(0));
+        progress.save(&target).unwrap(); // competing normal preview
+        let actual = fs::read(&target).unwrap();
+        assert!(pending.write(progress).is_err());
+        assert_eq!(fs::read(&target).unwrap(), actual);
+        assert!(SelectedSlot::fresh(&target).is_err());
+        symlink(&absent, &alias).unwrap();
+        assert!(SelectedSlot::fresh(&alias).is_err());
+        assert!(!absent.exists());
+        assert!(SelectedSlot::fresh(&dir.0.join("wrong.sav")).is_err());
+    }
+
+    #[test]
+    fn selected_journal_only_advances_on_canonical_commits() {
+        let decode = |body: &str| CampaignProgress::decode(&format!("{SELECTED_MAGIC}{body}"));
+        let one = decode("complete=1\n").unwrap();
+        let two = decode("complete=1\ncomplete=2\n").unwrap();
+        assert_eq!((one.completed, two.completed), (1, 2));
+        for n in 1..=OLD_SITE_RECORD.len() {
+            let torn = &OLD_SITE_RECORD[..n];
+            assert_eq!(
+                decode(&format!("complete=1\ncomplete=2\n{torn}")).unwrap(),
+                two
+            );
+        }
+        let earned = decode(&format!("complete=1\ncomplete=2\n{OLD_SITE_RECORD}\n")).unwrap();
+        assert_eq!(earned.completed, 2);
+        assert_eq!(earned.hearts.0, PreviewHeartKey::OldSite.bit());
+        assert_eq!(earned.unlocked_through(), two.unlocked_through());
+        for malformed in [
+            "",
+            "complete=1",
+            "complete=0\n",
+            "complete=2\n",
+            "complete=1\ncomplete=1\n",
+            "complete=1\ncomplete=3",
+            "complete=1\nhearts=old-site-a",
+            "complete=1\ncomplete=2\nhearts=mirror-temple-a",
+            "complete=1\ncomplete=2\nhearts=old-site-a\ncomplete=3",
+            "complete=1\ncomplete=2\nhearts=old-site-a\nhearts=old-site-a\n",
+            "complete=1\ncomplete=2\ncomplete=3\nhearts=old-site-a\n",
+            "complete=1\ncomplete=2\ncomplete=3\ncomplete=4\ncomplete=5\ncomplete=6\n",
+        ] {
+            assert_eq!(
+                decode(malformed).unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+                "{malformed:?}"
+            );
+        }
+        assert_eq!(
+            decode("complete=1\ncomplete=2\ncomplete=3\ncomplete=4\ncomplete=5\n")
+                .unwrap()
+                .completed,
+            5
+        );
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn selected_slot_checks_original_parent_and_preserves_inode() {
+        use std::{os::unix::fs::MetadataExt, path::PathBuf};
+        let mut dir = TestDir::new();
+        dir.0 = dir.0.canonicalize().unwrap();
+        let home = dir.0.join("home");
+        let retired = dir.0.join("retired");
+        fs::create_dir(&home).unwrap();
+        let target = home.join("progress.strawberry");
+        for suffix in ["/", "/.", "/./", "//"] {
+            let mut raw = target.as_os_str().to_os_string();
+            raw.push(suffix);
+            assert!(SelectedSlot::fresh(&PathBuf::from(raw)).is_err());
+        }
+        let mut selected = SelectedSlot::fresh(&home.join("./progress.strawberry")).unwrap();
+        let mut progress = CampaignProgress::default();
+        assert!(progress.record(0));
+        selected.write(progress).unwrap();
+        let first = fs::metadata(&target).unwrap().ino();
+        assert!(progress.record(1));
+        selected.write(progress).unwrap();
+        selected.qualify_old_site(progress).unwrap();
+        assert_eq!(fs::metadata(&target).unwrap().ino(), first);
+        assert_eq!(CampaignProgress::load(&target).unwrap(), progress);
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
+        let saved = fs::read(&target).unwrap();
+        fs::rename(&home, &retired).unwrap();
+        fs::create_dir(&home).unwrap();
+        let replacement = home.join("progress.strawberry");
+        CampaignProgress::default().save(&replacement).unwrap();
+        let unrelated = fs::read(&replacement).unwrap();
+        assert!(selected.qualify_old_site(progress).is_err());
+        assert!(progress.record(2));
+        assert!(selected.write(progress).is_err());
+        assert_eq!(fs::read(&replacement).unwrap(), unrelated);
+        assert_eq!(
+            fs::read(retired.join("progress.strawberry")).unwrap(),
+            saved
+        );
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn selected_slot_never_publishes_without_owner_read_access() {
+        use std::{os::unix::process::CommandExt, process::Command};
+        const CHILD_ROOT: &str = "STRAWBERRY_TEST_READABLE_CHILD_ROOT";
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = std::path::PathBuf::from(root);
+            let name = root.join("inaccessible.strawberry");
+            let mut slot = SelectedSlot::fresh(&name).unwrap();
+            let mut progress = CampaignProgress::default();
+            assert!(progress.record(0));
+            assert_eq!(
+                slot.write(progress).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            assert!(!name.exists());
+            assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+            return;
+        }
+
+        let dir = TestDir::new();
+        let parent = dir.0.canonicalize().unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args([
+            "--exact",
+            "campaign::tests::selected_slot_never_publishes_without_owner_read_access",
+        ]);
+        child.env(CHILD_ROOT, parent);
+        unsafe {
+            child.pre_exec(|| {
+                extern "C" {
+                    fn umask(mask: u32) -> u32;
+                }
+                // Set restrictive creation permissions in the child only.
+                umask(0o777);
+                Ok(())
+            });
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn selected_ledger_cold_opens_and_merges_in_ordinary_preview() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = TestDir::new();
+        let name = dir.file("committed-v3");
+        let fixture = format!("{SELECTED_MAGIC}complete=1\ncomplete=2\n{OLD_SITE_RECORD}\n");
+        fs::write(&name, &fixture).unwrap();
+        let ino = fs::metadata(&name).unwrap().ino();
+        let mut progress = CampaignProgress::load(&name).unwrap();
+        assert_eq!(progress.completed, 2);
+        assert_eq!(progress.hearts.0, PreviewHeartKey::OldSite.bit());
+        progress.save(&name).unwrap();
+        assert_eq!(fs::metadata(&name).unwrap().ino(), ino);
+        assert_eq!(fs::read_to_string(&name).unwrap(), fixture);
+        assert!(progress.record(2));
+        progress.save(&name).unwrap();
+        assert_eq!(
+            fs::read_to_string(&name).unwrap(),
+            format!("{LEDGER_MAGIC}\ncomplete=3\n{OLD_SITE_RECORD}\n")
+        );
+        assert_eq!(CampaignProgress::load(&name).unwrap(), progress);
     }
 
     fn synthetic_progress(completed: u8, keys: &str) -> CampaignProgress {
