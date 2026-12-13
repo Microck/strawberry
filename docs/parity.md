@@ -149,6 +149,18 @@ The no-flag and legacy previews stay unchanged. This option stops before
 NPC movement or a later page. No save, unlock or original-game match was
 verified.
 
+### Core A diagnostic preview session
+
+Run `play-core-session-preview <content-dir> <standard|invincible>`.
+The chosen label stays in memory. The actual initial player remains
+the same through the two timed arrivals toward the closed gate, but
+each arrived room gets a fresh visit. A fresh ordinary Right input
+shows the current owner after the transition lock; R discards the old
+player and starts a fresh one. Both labels are diagnostic only. This
+option does not enable any assist, decide death, read or write a
+profile, open the gate, or verify original-game parity. Existing
+preview options are unchanged.
+
 ### Golden Ridge A first guide entrance
 
 Use `play-ridge-first-page-preview <content-dir> --first-guide-arrival`
