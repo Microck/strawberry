@@ -99,6 +99,24 @@ impl Holds {
     }
 }
 
+/// A gameplay binding must not press buttons on the keyboard-only overlays.
+#[derive(Clone, Copy)]
+pub(super) enum PadContext {
+    Room,
+    RidgeFirstPage,
+    Pause,
+}
+
+impl PadContext {
+    fn accepts(self, scan: i32) -> bool {
+        match self {
+            Self::Room => true,
+            Self::RidgeFirstPage => scan != SCAN_SPACE,
+            Self::Pause => false,
+        }
+    }
+}
+
 pub(super) struct InputSource {
     enabled: bool,
     focused: bool,
@@ -166,7 +184,7 @@ impl InputSource {
             .fold(0, |mask, pad| mask | pad.buttons.held)
     }
 
-    pub(super) fn poll(&mut self, event: &mut Event) -> i32 {
+    pub(super) fn poll(&mut self, event: &mut Event, context: PadContext) -> i32 {
         if !self.enabled {
             return unsafe { SDL_PollEvent(event) };
         }
@@ -223,7 +241,11 @@ impl InputSource {
                     let Some(pad) = self.pads.get_mut(&id) else {
                         continue;
                     };
-                    pad.buttons.event(1 << i, kind == BUTTON_DOWN, self.focused);
+                    pad.buttons.event(
+                        1 << i,
+                        kind == BUTTON_DOWN,
+                        self.focused && context.accepts(BINDS[i].1),
+                    );
                     let (pressed, released) = self.holds.pad_edges(before, self.pad_mask());
                     if pressed | released != 0 {
                         *event = key_event(i, pressed != 0);
@@ -274,5 +296,29 @@ mod tests {
         assert!(!state.keyboard(2, true, 2));
         assert_eq!(state.pad_edges(3, 0), (0, 1));
         assert!(state.keyboard(2, false, 0));
+    }
+    #[test]
+    fn overlay_button_cannot_steal_keyboard_or_rearm_across_resume() {
+        let i = BINDS
+            .iter()
+            .position(|&(_, scan)| scan == SCAN_SPACE)
+            .unwrap();
+        let bit = 1 << i;
+        let mut state = ButtonState::default();
+        for context in [PadContext::RidgeFirstPage, PadContext::Pause] {
+            state.event(bit, true, context.accepts(SCAN_SPACE));
+            assert_eq!(state.held, 0);
+            let mut keys = Holds::default();
+            assert!(keys.keyboard(bit, true, state.held));
+            assert!(keys.keyboard(bit, false, state.held));
+            state.event(bit, true, PadContext::Room.accepts(SCAN_SPACE));
+            assert_eq!(state.held, 0);
+            state.event(bit, false, context.accepts(SCAN_SPACE));
+            assert_eq!(state.blocked, 0);
+        }
+        assert!(!PadContext::Pause.accepts(SCAN_DOWN));
+        assert!(PadContext::RidgeFirstPage.accepts(SCAN_RIGHT));
+        state.event(bit, true, PadContext::Room.accepts(SCAN_SPACE));
+        assert_eq!(state.held, bit);
     }
 }

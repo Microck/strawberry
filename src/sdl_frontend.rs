@@ -2185,7 +2185,17 @@ pub fn play(
         let mut input_restarted = false;
         let mut reset_without_tick = false;
         let mut event = Event { pad: [0; 7] };
-        while input_source.poll(&mut event) == 1 {
+        while input_source.poll(
+            &mut event,
+            if pause.is_some() {
+                gameplay_pad::PadContext::Pause
+            } else if ridge_first {
+                gameplay_pad::PadContext::RidgeFirstPage
+            } else {
+                gameplay_pad::PadContext::Room
+            },
+        ) == 1
+        {
             // SDL always writes the event type at offset zero. SDL_KeyboardEvent stores
             // SDL_Keysym starting at byte 16, and its scancode is its first 32-bit field.
             match unsafe { event.kind } {
@@ -2401,6 +2411,11 @@ pub fn play(
                 }
                 _ => {}
             }
+        }
+        if input_restarted {
+            // Events rejected by this restarted drain must not leave the
+            // adapter owning a hold the viewport never accepted.
+            input_source.discard_held();
         }
         let now = Instant::now();
         if now >= next {
