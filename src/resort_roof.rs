@@ -247,7 +247,7 @@ impl RooftopEndingRun {
         let Some(target) = x.checked_sub(16) else {
             return false;
         };
-        self.phase = EndingPhase::FarewellWalk(ScriptedWalk::new(WalkTarget::Near(target), x));
+        self.phase = EndingPhase::FarewellWalk(target);
         true
     }
 
@@ -268,14 +268,17 @@ impl RooftopEndingRun {
         dt: f32,
         solid: impl FnMut(i32) -> bool,
     ) -> bool {
-        let EndingPhase::FarewellWalk(walk) = self.phase else {
+        let EndingPhase::FarewellWalk(target) = self.phase else {
             return false;
         };
-        if walk.drive(actor, dt, solid) {
-            return true;
+        let x = actor.horizontal.position();
+        if x.abs_diff(target) <= 4 {
+            self.phase = EndingPhase::FarewellTurn(24);
+            return false;
         }
-        self.phase = EndingPhase::FarewellTurn(24);
-        false
+        // An obstruction can also stop the walk driver. Keep waiting for
+        // actual arrival instead of treating collision as the scene cue.
+        ScriptedWalk::new(WalkTarget::Near(target), x).drive(actor, dt, solid)
     }
 
     pub fn finish_farewell(&mut self, x: i32, right: i32) -> bool {
@@ -356,7 +359,7 @@ enum EndingPhase {
     Falling(u16),
     Landing(u16),
     Farewell,
-    FarewellWalk(ScriptedWalk),
+    FarewellWalk(i32),
     FarewellTurn(u16),
     FarewellAfterTurn,
     ExitLeadIn(u16, i32),
@@ -441,6 +444,56 @@ mod tests {
         assert!(scene.on_lower_floor());
         assert!(!scene.at_preview_boundary());
         assert!(!scene.finish_farewell(175, 300));
+    }
+
+    #[test]
+    fn blocked_farewell_walk_cannot_start_the_exit_wipe() {
+        use crate::{movement::PixelAxis, room_run::REFERENCE_DT, vertical::NormalVertical};
+
+        let mut scene = RooftopEndingRun {
+            target: 176,
+            braking: true,
+            phase: EndingPhase::Falling(0),
+            exit_wipe_age: None,
+        };
+        scene.landed();
+        for _ in 0..45 {
+            scene.advance(true);
+        }
+        let mut actor = NormalLocomotion {
+            horizontal: PixelAxis::new(175),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(80), 0.0),
+        };
+        assert!(scene.begin_farewell_turn(0, actor.horizontal.position()));
+        for _ in 0..140 {
+            assert!(!scene.drive_farewell(&mut actor, REFERENCE_DT, |x| x < 175));
+            scene.advance(true);
+        }
+        assert_eq!(actor.horizontal.position(), 175);
+        assert!(scene.farewell_turn_active());
+        assert!(!scene.facing_back());
+        assert!(!scene.finish_farewell(actor.horizontal.position(), 300));
+        assert_eq!(scene.exit_wipe_age(), None);
+        assert!(!scene.at_preview_boundary());
+
+        // The same script can complete once the obstruction actually clears.
+        for _ in 0..60 {
+            let moving = scene.drive_farewell(&mut actor, REFERENCE_DT, |_| false);
+            crate::story::settle(&mut actor, true, moving, REFERENCE_DT);
+            actor
+                .integrate_velocity(REFERENCE_DT, |_, _, _| false)
+                .unwrap();
+            scene.advance(actor.horizontal_speed == 0.0);
+            if scene.facing_back() {
+                break;
+            }
+        }
+        assert!(scene.facing_back());
+        assert!(actor.horizontal.position().abs_diff(159) <= 4);
+        assert!(scene.finish_farewell(actor.horizontal.position(), 300));
+        assert_eq!(scene.exit_wipe_age(), Some(0));
+        assert!(!scene.finish_farewell(actor.horizontal.position(), 300));
     }
 
     #[test]
