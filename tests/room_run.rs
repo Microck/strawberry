@@ -944,7 +944,7 @@ fn spike_checkpoint_uses_room_entry_and_breaks_ties_in_authored_order() {
     room.children.push(Node {
         name: "entities",
         attributes: vec![],
-        children: vec![spawn(24), spawn(8)],
+        children: vec![spawn(24), spawn(32), spawn(8)],
     });
     let cases = [(-24, -24), (-8, -8), (-16, -8)];
     for (entry, expected) in cases {
@@ -953,7 +953,7 @@ fn spike_checkpoint_uses_room_entry_and_breaks_ties_in_authored_order() {
         run.enable_spike_respawn(&m).unwrap();
         assert_eq!(run.spike_respawn_point(), Some([expected, 24]));
     }
-    assert!(RoomRun::single_spawn(&m, "lvl_test").is_err());
+    assert!((0..4).all(|i| RoomRun::spawn_at(&m, "lvl_test", i).is_err()));
 }
 
 fn dash_block_room(can_dash: bool, wall: bool) -> Map<'static> {
