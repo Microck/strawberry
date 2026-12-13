@@ -1139,7 +1139,7 @@ fn play_chapter(
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const RIDGE_FIRST_PAGE_USAGE: &str =
-    "play-ridge-first-page-preview <content-dir> [--first-camera | --first-guide-arrival]";
+    "play-ridge-first-page-preview <content-dir> [--first-camera | --first-guide-arrival | --first-guide-second-stop]";
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 fn play_ridge_first_page_preview(
@@ -1151,11 +1151,12 @@ fn play_ridge_first_page_preview(
     };
     let usage = || format!("usage: strawberry-parity {RIDGE_FIRST_PAGE_USAGE}");
     let directory = args.next().ok_or_else(usage)?;
-    use sdl_frontend::RidgeFirstContinuation::{Camera, GuideArrival};
+    use sdl_frontend::RidgeFirstContinuation::{Camera, GuideArrival, GuideSecondStop};
     let continuation = match args.next() {
         None => None,
         Some(flag) if flag == "--first-camera" => Some(Camera),
         Some(flag) if flag == "--first-guide-arrival" => Some(GuideArrival),
+        Some(flag) if flag == "--first-guide-second-stop" => Some(GuideSecondStop),
         Some(_) => return Err(usage()),
     };
     if args.next().is_some() {
