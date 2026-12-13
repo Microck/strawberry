@@ -26,6 +26,7 @@ ALLOWED = {
     "src/old_site_c_preview.rs", "src/old_site_registration.rs", "src/preview_pause_save.rs",
     "src/room_farewell_intro.rs", "docs/farewell-preview.md",
     "src/core_heart_gate.rs", "src/core_b_closed_preview.rs",
+    "src/core_runtime_session.rs",
     "src/room_temple_theo.rs",
     "src/room_summit_intro.rs",
     "src/room_summit_passage.rs",

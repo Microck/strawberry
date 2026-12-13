@@ -1849,6 +1849,8 @@ pub(super) struct PlayConfig<'a> {
     pub(super) old_site_heart: OldSiteHeartPreview,
     pub(super) ridge_first_page: Option<&'a RidgeFirstContent>,
     pub(super) ridge_first_continuation: Option<RidgeFirstContinuation>,
+    pub(super) core_preview_assists:
+        Option<strawberry_parity::room_run::core_runtime_session::PreviewAssists>,
     pub(super) grab_mode: GrabMode,
     pub(super) atlas_dir: Option<&'a Path>,
     pub(super) graphics_dir: Option<&'a Path>,
@@ -1874,6 +1876,7 @@ pub fn play(
         old_site_heart,
         ridge_first_page,
         ridge_first_continuation,
+        core_preview_assists,
         grab_mode,
         atlas_dir,
         graphics_dir,
@@ -1911,6 +1914,19 @@ pub fn play(
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
     let mut room = load()?;
+    use strawberry_parity::room_run::core_runtime_session::PreviewSession;
+    let mut core_session = core_preview_assists.map(PreviewSession::new);
+    let mut core_preview_focused = true;
+    let mut core_right_permit = None;
+    if let Some(session) = core_session.as_mut() {
+        if map.name != "9-Core"
+            || campaign
+            || !room.has_ordinary_dash()
+            || !session.enter(&mut room)
+        {
+            return Err("unsupported Core A preview session entrance".into());
+        }
+    }
     let ridge_first = ridge_first_page.is_some();
     let ridge_first_camera = ridge_first_continuation.is_some();
     let ridge_first_guide = matches!(
@@ -2154,6 +2170,8 @@ pub fn play(
                     ridge_space_edge = false;
                     ridge_focused = false;
                     pause_focused = false;
+                    core_preview_focused = false;
+                    core_right_permit = None;
                     resume_escape.focus_lost();
                     if let Some(p) = pause.as_mut() {
                         p.focus(false);
@@ -2169,6 +2187,11 @@ pub fn play(
                     if let Some(p) = pause.as_mut() {
                         p.focus(true);
                     }
+                }
+                EVENT_WINDOW
+                    if core_session.is_some() && unsafe { event.bytes[12] } == FOCUS_GAINED =>
+                {
+                    core_preview_focused = true;
                 }
                 kind @ (EVENT_KEY_DOWN | EVENT_KEY_UP) => {
                     let bytes = unsafe { event.bytes };
@@ -2241,7 +2264,15 @@ pub fn play(
                     match scancode {
                         SCAN_ESCAPE if held => return Ok(exit),
                         SCAN_LEFT => keys.left = held,
-                        SCAN_RIGHT => keys.right = held,
+                        SCAN_RIGHT => {
+                            if !held {
+                                core_right_permit = None;
+                            } else if !repeat && !keys.right && core_preview_focused {
+                                core_right_permit =
+                                    core_session.as_ref().and_then(|s| s.fresh_permit(&room));
+                            }
+                            keys.right = held;
+                        }
                         SCAN_SPACE => {
                             ridge_space_edge |= ridge_first
                                 && ridge_focused
@@ -2267,7 +2298,16 @@ pub fn play(
                             heart_cue.retire();
                             registration = None;
                             earned = None;
+                            core_right_permit = None;
+                            if let Some(s) = &core_session {
+                                s.retire(&mut room);
+                            }
                             room = load()?;
+                            if let Some(s) = &mut core_session {
+                                if !s.enter(&mut room) {
+                                    return Err("could not bind Core A retry visit".into());
+                                }
+                            }
                             passage = checkpoint(&mut room)?;
                             if let Some(rooms) = summit_rooms {
                                 summit_intro = Some(SummitIntroPreview::new(rooms));
@@ -2609,6 +2649,30 @@ pub fn play(
                         LifecycleEvent::Active,
                     )
                 };
+                if let Some(session) = &core_session {
+                    if phase != LifecycleEvent::Active {
+                        session.retire(&mut room);
+                    }
+                    if let Some(permit) = core_right_permit.take() {
+                        if phase == LifecycleEvent::Active
+                            && row.side_exit.is_none()
+                            && input.direction == Direction::Right
+                            && core_preview_focused
+                        {
+                            if let Some(selection) = session.admit_input(&mut room, permit) {
+                                let title = CString::new(format!(
+                                    "Core A preview policy {} | {} | actor {} visit {}",
+                                    selection.assists.name(),
+                                    room.name,
+                                    selection.actor,
+                                    selection.visit
+                                ))
+                                .map_err(|_| "invalid Core A preview session title")?;
+                                unsafe { SDL_SetWindowTitle(window.0.as_ptr(), title.as_ptr()) };
+                            }
+                        }
+                    }
+                }
                 let temple_b_stop = if let Some([west, floor]) = temple_b_west {
                     if room.name != "lvl_a-00" || row.left_bounds || row.side_exit.is_some() {
                         return Err("Mirror Temple B preview crossed its supported room".into());
@@ -3613,6 +3677,13 @@ pub fn play(
                     };
                     if let Some(mut next_room) = destination {
                         heart_cue.follow(&room, &mut next_room, side, map)?;
+                        if let Some(s) = &mut core_session {
+                            core_right_permit = None;
+                            if !s.follow(&mut room, &mut next_room, side) {
+                                s.retire(&mut room);
+                                s.retire(&mut next_room);
+                            }
+                        }
                         if room.retire_old_site_registration() {
                             earned = None;
                             registration = None;

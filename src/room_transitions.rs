@@ -242,6 +242,7 @@ impl RoomRun {
                 ..control
             });
         }
+        super::core_runtime_session::stage_handoff(self, &mut next, side);
         Ok(next)
     }
 

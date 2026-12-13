@@ -509,6 +509,9 @@ pub mod old_site_registration;
 mod ridge_npc;
 pub use ridge_npc::{RidgeContinuationOwner, RidgeGuideStep};
 
+#[path = "core_runtime_session.rs"]
+pub mod core_runtime_session;
+
 pub struct RoomRun {
     pub name: String,
     temple_depths_b01: bool,
@@ -618,6 +621,7 @@ pub struct RoomRun {
     timed_side_handoffs: bool,
     horizontal_handoff: Option<HorizontalHandoff>,
     core_a_onward_closed: bool,
+    core_preview_session: Option<Box<core_runtime_session::Binding>>,
     automatic_jump: bool,
     floor_springs: Option<Vec<FloorSpring>>,
     dash_refills: Option<Vec<DashRefill>>,
@@ -1127,6 +1131,7 @@ impl RoomRun {
             timed_side_handoffs: false,
             horizontal_handoff: None,
             core_a_onward_closed: false,
+            core_preview_session: None,
             automatic_jump: false,
             floor_springs: None,
             dash_refills: None,

@@ -431,6 +431,7 @@ struct PreviewOptions<'a> {
     summit_third_room: bool,
     summit_intro: Option<strawberry_parity::room_summit_intro::SummitIntroRooms>,
     core_closed: bool,
+    core_preview_assists: Option<strawberry_parity::room_run::core_runtime_session::PreviewAssists>,
     old_site_heart: sdl_frontend::OldSiteHeartPreview,
     farewell_intro: Option<&'a Path>,
 }
@@ -543,6 +544,7 @@ fn play_room(
             summit_third_room: false,
             summit_intro: None,
             core_closed: false,
+            core_preview_assists: None,
             old_site_heart: sdl_frontend::OldSiteHeartPreview::Disabled,
             farewell_intro: None,
         },
@@ -1132,6 +1134,7 @@ fn play_chapter(
             summit_intro,
             summit_third_room,
             core_closed: false,
+            core_preview_assists: None,
             old_site_heart: sdl_frontend::OldSiteHeartPreview::Disabled,
         },
     )
@@ -1327,10 +1330,6 @@ fn core_a_approach_start(
 fn play_core_approach_preview(
     mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<ExitCode, String> {
-    use strawberry_parity::{
-        locomotion::NormalLocomotion, map, movement::PixelAxis, vertical::NormalVertical,
-    };
-
     let usage = || CORE_A_APPROACH_USAGE.to_owned();
     let content = args.next().ok_or_else(usage)?;
     let continuation = match args.next() {
@@ -1339,6 +1338,39 @@ fn play_core_approach_preview(
             SideContinuation::CoreAOnwardClosed
         }
         _ => return Err(usage()),
+    };
+    run_core_approach_preview(content, continuation, None)
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn play_core_session_preview(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<ExitCode, String> {
+    use strawberry_parity::room_run::core_runtime_session::PreviewAssists;
+    let usage = || {
+        "usage: strawberry-parity play-core-session-preview <content-dir> <standard|invincible>"
+            .to_owned()
+    };
+    let content = args.next().ok_or_else(usage)?;
+    let policy = args
+        .next()
+        .as_deref()
+        .and_then(PreviewAssists::parse)
+        .ok_or_else(usage)?;
+    if args.next().is_some() {
+        return Err(usage());
+    }
+    run_core_approach_preview(content, SideContinuation::CoreAOnwardClosed, Some(policy))
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+fn run_core_approach_preview(
+    content: std::ffi::OsString,
+    continuation: SideContinuation,
+    core_preview_assists: Option<strawberry_parity::room_run::core_runtime_session::PreviewAssists>,
+) -> Result<ExitCode, String> {
+    use strawberry_parity::{
+        locomotion::NormalLocomotion, map, movement::PixelAxis, vertical::NormalVertical,
     };
     let bytes = read_limit(
         &Path::new(&content).join("Maps/9-Core.bin"),
@@ -1366,6 +1398,7 @@ fn play_core_approach_preview(
             ordinary_dash: true,
             follow: true,
             side_continuation: continuation,
+            core_preview_assists,
             ..PreviewOptions::default()
         },
     )
@@ -1519,6 +1552,7 @@ fn play_viewport(
         map,
         sdl_frontend::PlayConfig {
             campaign: options.campaign,
+            core_preview_assists: options.core_preview_assists,
             old_site_save: options.old_site_save,
             old_site_heart: options.old_site_heart,
             ridge_first_page: options.ridge_first_page,
@@ -1798,6 +1832,7 @@ fn run() -> Result<ExitCode, String> {
                 println!("usage: strawberry-parity {REFLECTION_ONWARD_USAGE}");
                 println!("usage: strawberry-parity {RIDGE_FIRST_PAGE_USAGE}");
                 println!("{CORE_A_APPROACH_USAGE}");
+                println!("usage: strawberry-parity play-core-session-preview <content-dir> <standard|invincible>");
                 println!("usage: strawberry-parity play-core-closed-preview <content-dir>");
                 println!("usage: strawberry-parity play-old-site-heart-preview <content-dir> {GRAB_MODE_USAGE}");
                 println!("usage: strawberry-parity play-route {PLAY_USAGE}");
@@ -1847,6 +1882,8 @@ fn run() -> Result<ExitCode, String> {
         Some("play-core-approach-preview") => return play_core_approach_preview(args),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-core-closed-preview") => return play_core_closed_preview(args),
+        #[cfg(all(feature = "sdl2", target_os = "linux"))]
+        Some("play-core-session-preview") => return play_core_session_preview(args),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
         Some("play-old-site-heart-preview") => return play_old_site_heart_preview(args),
         #[cfg(all(feature = "sdl2", target_os = "linux"))]
