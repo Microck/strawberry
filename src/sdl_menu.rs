@@ -30,6 +30,187 @@ const WINDOW_LABELS: [&std::ffi::CStr; PLAYABLE_CHAPTERS] = [
     c"Strawberry preview | Mirror Temple",
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MenuAction {
+    Up,
+    Down,
+    Confirm,
+    Cancel,
+}
+
+fn keyboard_action(kind: u32, bytes: &[u8; 56]) -> Option<MenuAction> {
+    if kind != EVENT_KEY_DOWN || bytes[13] != 0 {
+        return None;
+    }
+    match i32::from_ne_bytes(bytes[16..20].try_into().unwrap()) {
+        SCAN_UP => Some(MenuAction::Up),
+        SCAN_DOWN => Some(MenuAction::Down),
+        SCAN_RETURN => Some(MenuAction::Confirm),
+        SCAN_ESCAPE => Some(MenuAction::Cancel),
+        _ => None,
+    }
+}
+
+mod gamepad {
+    use super::MenuAction;
+    use std::{collections::BTreeMap, ffi::c_void, ptr::NonNull};
+
+    const INIT_GAMECONTROLLER: u32 = 0x2000;
+    const BUTTON_DOWN: u32 = 0x651;
+    const BUTTON_UP: u32 = 0x652;
+    const DEVICE_ADDED: u32 = 0x653;
+    const DEVICE_REMOVED: u32 = 0x654;
+    // SDL_GameControllerButton: A, B, D-pad Up and D-pad Down.
+    const BUTTONS: [(u8, MenuAction); 4] = [
+        (0, MenuAction::Confirm),
+        (1, MenuAction::Cancel),
+        (11, MenuAction::Up),
+        (12, MenuAction::Down),
+    ];
+
+    // Linked by the parent SDL frontend. Use the same SDL2 version and lifecycle.
+    extern "C" {
+        fn SDL_InitSubSystem(flags: u32) -> i32;
+        fn SDL_NumJoysticks() -> i32;
+        fn SDL_IsGameController(index: i32) -> i32;
+        fn SDL_GameControllerOpen(index: i32) -> *mut c_void;
+        fn SDL_GameControllerClose(controller: *mut c_void);
+        fn SDL_GameControllerGetJoystick(controller: *mut c_void) -> *mut c_void;
+        fn SDL_GameControllerGetButton(controller: *mut c_void, button: i32) -> u8;
+        fn SDL_JoystickInstanceID(joystick: *mut c_void) -> i32;
+    }
+
+    #[derive(Default)]
+    struct ButtonEdges(u8);
+
+    impl ButtonEdges {
+        fn update(&mut self, button: u8, down: bool) -> Option<MenuAction> {
+            let at = BUTTONS.iter().position(|&(code, _)| code == button)?;
+            let bit = 1 << at;
+            let was_down = self.0 & bit != 0;
+            if down {
+                self.0 |= bit;
+            } else {
+                self.0 &= !bit;
+            }
+            (down && !was_down).then_some(BUTTONS[at].1)
+        }
+    }
+
+    struct Pad {
+        handle: NonNull<c_void>,
+        edges: ButtonEdges,
+    }
+
+    impl Drop for Pad {
+        fn drop(&mut self) {
+            unsafe { SDL_GameControllerClose(self.handle.as_ptr()) };
+        }
+    }
+
+    pub(super) struct Gamepads(BTreeMap<i32, Pad>);
+
+    impl Gamepads {
+        pub(super) fn open() -> Option<Self> {
+            if unsafe { SDL_InitSubSystem(INIT_GAMECONTROLLER) } != 0 {
+                // A failed optional controller backend must not hide a working keyboard.
+                return None;
+            }
+            let mut pads = Self(BTreeMap::new());
+            for index in 0..unsafe { SDL_NumJoysticks() } {
+                pads.add(index);
+            }
+            Some(pads)
+        }
+
+        fn add(&mut self, index: i32) {
+            if index < 0 || unsafe { SDL_IsGameController(index) } == 0 {
+                return;
+            }
+            let Some(handle) = NonNull::new(unsafe { SDL_GameControllerOpen(index) }) else {
+                return;
+            };
+            let mut pad = Pad {
+                handle,
+                edges: ButtonEdges::default(),
+            };
+            let joystick = unsafe { SDL_GameControllerGetJoystick(pad.handle.as_ptr()) };
+            if joystick.is_null() {
+                return;
+            }
+            let id = unsafe { SDL_JoystickInstanceID(joystick) };
+            if id < 0 || self.0.contains_key(&id) {
+                return;
+            }
+            // A button already held when the menu acquires this device is not a new press.
+            for (button, _) in BUTTONS {
+                if unsafe { SDL_GameControllerGetButton(pad.handle.as_ptr(), i32::from(button)) }
+                    != 0
+                {
+                    pad.edges.update(button, true);
+                }
+            }
+            self.0.insert(id, pad);
+        }
+
+        pub(super) fn connected(&self) -> bool {
+            !self.0.is_empty()
+        }
+
+        pub(super) fn action(&mut self, kind: u32, bytes: &[u8; 56]) -> Option<MenuAction> {
+            // Controller events put the index or instance ID at byte eight and
+            // button at byte twelve. Only device-added uses the current device index.
+            let which = i32::from_ne_bytes(bytes[8..12].try_into().unwrap());
+            match kind {
+                DEVICE_ADDED => self.add(which),
+                DEVICE_REMOVED => {
+                    self.0.remove(&which);
+                }
+                BUTTON_DOWN | BUTTON_UP => {
+                    return self
+                        .0
+                        .get_mut(&which)?
+                        .edges
+                        .update(bytes[12], kind == BUTTON_DOWN);
+                }
+                _ => {}
+            }
+            None
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn cycles_all_actions_only_on_fresh_presses() {
+            let mut edges = ButtonEdges::default();
+            for (button, expected) in BUTTONS {
+                assert_eq!(edges.update(button, true), Some(expected));
+                assert_eq!(edges.update(button, true), None);
+                assert_eq!(edges.update(button, false), None);
+                assert_eq!(edges.update(button, true), Some(expected));
+            }
+            assert_eq!(edges.update(3, true), None);
+            assert_eq!(edges.update(12, true), None);
+            assert_eq!(edges.update(1, false), None);
+            assert_eq!(edges.update(1, true), Some(MenuAction::Cancel));
+        }
+
+        #[test]
+        fn unowned_instance_events_cannot_drive_the_menu() {
+            let mut pads = Gamepads(BTreeMap::new());
+            let mut bytes = [0; 56];
+            bytes[8..12].copy_from_slice(&12_i32.to_ne_bytes());
+            assert_eq!(pads.action(BUTTON_DOWN, &bytes), None);
+            assert_eq!(pads.action(BUTTON_UP, &bytes), None);
+            assert_eq!(pads.action(DEVICE_REMOVED, &bytes), None);
+            assert!(!pads.connected());
+        }
+    }
+}
+
 pub(super) struct LabelFont<'a> {
     font: BitmapFont,
     texture: FrameTexture<'a>,
@@ -92,6 +273,7 @@ fn draw_menu(
     renderer: &Renderer,
     text: &LabelFont<'_>,
     cursor: ChapterCursor,
+    controller: bool,
 ) -> Result<(), String> {
     renderer.color((20, 19, 38))?;
     check(unsafe { SDL_RenderClear(renderer.0.as_ptr()) })?;
@@ -117,7 +299,12 @@ fn draw_menu(
             text.draw("Locked", 238, line + 3, 0.23, color)?;
         }
     }
-    text.draw("Up / Down    Enter    Esc", 35, 170, 0.18, (172, 173, 209))?;
+    let help = if controller {
+        "D-Pad    A    B"
+    } else {
+        "Up / Down    Enter    Esc"
+    };
+    text.draw(help, 35, 170, 0.18, (172, 173, 209))?;
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     Ok(())
 }
@@ -125,6 +312,7 @@ fn draw_menu(
 pub(crate) fn select(content: &Path, mut cursor: ChapterCursor) -> Result<Option<u8>, String> {
     check(unsafe { SDL_Init(INIT_VIDEO) })?;
     let _sdl = Sdl;
+    let mut pads = gamepad::Gamepads::open();
     let window = Window(
         NonNull::new(unsafe {
             SDL_CreateWindow(
@@ -144,7 +332,12 @@ pub(crate) fn select(content: &Path, mut cursor: ChapterCursor) -> Result<Option
     );
     check(unsafe { SDL_RenderSetLogicalSize(renderer.0.as_ptr(), WIDTH, HEIGHT) })?;
     let text = LabelFont::load(&renderer, content)?;
-    draw_menu(&renderer, &text, cursor)?;
+    draw_menu(
+        &renderer,
+        &text,
+        cursor,
+        pads.as_ref().is_some_and(gamepad::Gamepads::connected),
+    )?;
     let mut event = Event { bytes: [0; 56] };
     loop {
         while unsafe { SDL_PollEvent(&mut event) } != 0 {
@@ -153,28 +346,36 @@ pub(crate) fn select(content: &Path, mut cursor: ChapterCursor) -> Result<Option
             if kind == EVENT_QUIT {
                 return Ok(None);
             }
-            if kind != EVENT_KEY_DOWN || bytes[13] != 0 {
-                continue;
-            }
-            let scancode = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
-            match scancode {
-                SCAN_ESCAPE => return Ok(None),
-                SCAN_RETURN => return Ok(Some(cursor.selected())),
-                SCAN_UP | SCAN_DOWN => {
-                    cursor.nudge(if scancode == SCAN_UP { -1 } else { 1 });
+            let action = keyboard_action(kind, &bytes)
+                .or_else(|| pads.as_mut().and_then(|pads| pads.action(kind, &bytes)));
+            match action {
+                Some(MenuAction::Cancel) => return Ok(None),
+                Some(MenuAction::Confirm) => return Ok(Some(cursor.selected())),
+                Some(action @ (MenuAction::Up | MenuAction::Down)) => {
+                    cursor.nudge(if action == MenuAction::Up { -1 } else { 1 });
                     unsafe {
                         SDL_SetWindowTitle(
                             window.0.as_ptr(),
                             WINDOW_LABELS[cursor.selected() as usize].as_ptr(),
                         )
                     };
-                    draw_menu(&renderer, &text, cursor)?;
+                    draw_menu(
+                        &renderer,
+                        &text,
+                        cursor,
+                        pads.as_ref().is_some_and(gamepad::Gamepads::connected),
+                    )?;
                 }
                 _ => {}
             }
         }
         // Present at the normal cadence so offscreen and visible drivers behave alike.
         thread::sleep(Duration::from_millis(16));
-        draw_menu(&renderer, &text, cursor)?;
+        draw_menu(
+            &renderer,
+            &text,
+            cursor,
+            pads.as_ref().is_some_and(gamepad::Gamepads::connected),
+        )?;
     }
 }
