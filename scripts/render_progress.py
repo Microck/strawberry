@@ -137,6 +137,16 @@ def pack(items, x, y, w, h):
         yield from pack(items[n:], x, y + upper, w, h - upper)
 
 
+# Use compact presentation attributes rather than stylesheet rules so the
+# generated image also works with SVG renderers that ignore embedded CSS.
+GRADIENT_IDS = {"checked": "c", "partial": "p", "unassessed": "u"}
+
+
+def svg_decimal(value):
+    """Serialize the existing three-decimal coordinate without redundant digits."""
+    return format(value, ".3f").rstrip("0").rstrip(".")
+
+
 def render(rows):
     if not rows or any(n <= 0 for n, _, _ in rows):
         raise ValueError("expected nonempty, positive-weight units")
@@ -149,17 +159,19 @@ def render(rows):
   <defs>
     <clipPath id="mosaic"><rect x="26" y="34" width="808" height="638" rx="8"/></clipPath>''']
     for key, (bright, dark, _) in PALETTE.items():
-        out.append(f'''    <radialGradient id="{key}" cx="48%" cy="44%" r="66%">
+        out.append(f'''    <radialGradient id="{GRADIENT_IDS[key]}" cx="48%" cy="44%" r="66%">
       <stop stop-color="{bright}"/><stop offset="1" stop-color="{dark}"/>
     </radialGradient>''')
     out.append('''  </defs>
   <rect x=".5" y=".5" width="859" height="721" rx="15" fill="#121824" stroke="#29354a"/>
   <text x="26" y="23" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Units</text>
   <text x="834" y="23" text-anchor="end" fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">Sized by Rust source lines</text>
-  <g clip-path="url(#mosaic)" stroke="#101822" stroke-opacity=".70" stroke-width=".75">''')
+  <g clip-path="url(#mosaic)" stroke="#101822" stroke-opacity=".70" stroke-width=".75" fill="url(#u)">''')
     for (lines, label, status), x, y, w, h in pack(rows, 26, 34, 808, 638):
         tip = escape(f"{label} · {lines} source lines · {PALETTE[status][2]}")
-        out.append(f'    <rect x="{x:.3f}" y="{y:.3f}" width="{w:.3f}" height="{h:.3f}" fill="url(#{status})"><title>{tip}</title></rect>')
+        x, y, w, h = map(svg_decimal, (x, y, w, h))
+        fill = "" if status == "unassessed" else f' fill="url(#{GRADIENT_IDS[status]})"'
+        out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}"{fill}><title>{tip}</title></rect>')
     out.append('''  </g>
   <rect x="26" y="34" width="808" height="638" rx="8" fill="none" stroke="#29354a"/>
   <g fill="#a8b8ce" font-family="system-ui, sans-serif" font-size="12">''')
