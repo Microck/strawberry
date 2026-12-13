@@ -587,6 +587,33 @@ impl RoomCollision {
         Some([dx, dy])
     }
 
+    pub(crate) fn mount_resort_c_first_shelf(
+        &mut self,
+        [left, top, width]: [i32; 3],
+    ) -> Result<SinkingShelf, TerrainError> {
+        const BAD: TerrainError = TerrainError("unqualified Resort C sinking shelf span");
+        let right = left.checked_add(width).ok_or(BAD)?;
+        if width <= 0
+            || self
+                .terrain
+                .overlaps(left, top, right, top.checked_add(1).ok_or(BAD)?)
+            || self
+                .platforms
+                .iter()
+                .any(|p| p.left < right && left < p.right && p.top == top)
+        {
+            return Err(BAD);
+        }
+        let slot = self.platforms.len();
+        self.platforms.push(Platform {
+            left,
+            right,
+            top,
+            collidable: true,
+        });
+        Ok(SinkingShelf::new(slot, top))
+    }
+
     pub(crate) fn load_sinking_shelves(
         &mut self,
         room: &Node<'_>,

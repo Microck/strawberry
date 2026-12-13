@@ -113,6 +113,21 @@ Dust recovery and R restart the relevant room and opening respectively.
 Without the flag, Resort C is unchanged, as is Resort B. No later room, save,
 unlock, side clear or original-game match was verified.
 
+### Resort C first sinking shelf
+
+On Linux, try the first sinking shelf with this standalone preview:
+
+```sh
+cargo run --features sdl2 -- play-side-preview <content-dir> 3 C --resort-c-first-sinking-shelf
+```
+
+Use the shelf option instead of `--resort-c-north`. The shelf mounts only
+after the same player earns the north handoff. An ordinary jump from the
+upper ledge can land on the shelf and ride it down. Dust still kills the
+player, and respawn restores the shelf. Pressing R starts the route over.
+The other shelves, default previews and Resort A progression are unchanged.
+This is not a room clear or an original-game match.
+
 ### Golden Ridge A first installed gondola page
 
 On Linux x86-64, `play-ridge-first-page-preview <content-dir>` starts at
