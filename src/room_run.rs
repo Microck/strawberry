@@ -490,7 +490,16 @@ struct HorizontalHandoff {
     remaining: u8,
 }
 
+struct PendingLateralRetry {
+    feet: [i32; 2],
+    height: i32,
+    starts: Vec<[i32; 2]>,
+    targets: Vec<(SolidRect, [i32; 2])>,
+    point: SpikeCheckpoint,
+}
+
 struct SpikeCheckpoint {
+    from_lateral_target: bool,
     spawn: [i32; 2],
     field: SpikeField,
     redirects: Vec<SpawnRedirect>,
@@ -531,6 +540,7 @@ pub struct RoomRun {
     farewell_intro: Option<room_farewell_intro::Opening>,
     farewell_inlet_pit: bool,
     spike_checkpoint: Option<SpikeCheckpoint>,
+    pending_lateral_retry: Option<PendingLateralRetry>,
     recovery: Recovery,
     grip: GripState,
     encounter: Option<Encounter>,
@@ -1011,6 +1021,7 @@ impl RoomRun {
             farewell_intro: None,
             farewell_inlet_pit: map.name == "LostLevels" && name == "lvl_intro-02-launch",
             spike_checkpoint: None,
+            pending_lateral_retry: None,
             recovery: Recovery::Active,
             grip: GripState::default(),
             encounter: Encounter::load(room, bounds.left, bounds.top),
@@ -1487,112 +1498,6 @@ impl RoomRun {
                 limit: FallLimit::ActorTop(maximum_top),
             });
         }
-    }
-
-    /// Choose the initial authored spike checkpoint and load supported redirects.
-    /// A redirect without a node uses the trigger's center. Separate
-    /// respawn-target triggers are not simulated.
-    pub fn enable_spike_respawn(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
-        const BAD: TerrainError = TerrainError("invalid checkpoint redirect rectangle or target");
-        self.spike_checkpoint = None;
-        let level = map
-            .root
-            .children
-            .iter()
-            .filter(|n| n.name == "levels")
-            .flat_map(|n| &n.children)
-            .find(|n| room_name(n) == Ok(self.name.as_str()))
-            .ok_or(TerrainError("missing spike room"))?;
-        let Some(spawn) = nearest_spawn(level, self.bounds, self.entry) else {
-            return Ok(());
-        };
-        let mut redirects = Vec::new();
-        for n in level
-            .children
-            .iter()
-            .filter(|n| n.name == "triggers")
-            .flat_map(|n| &n.children)
-        {
-            if n.name == "respawnTargetTrigger" {
-                return Ok(());
-            }
-            if n.name != "changeRespawnTrigger" {
-                continue;
-            }
-            let mut targets = n.children.iter().filter(|n| n.name == "node");
-            let target = targets.next();
-            let world = |element, name, origin| {
-                coord(element, name)
-                    .and_then(|offset| i32::checked_add(origin, offset))
-                    .ok_or(BAD)
-            };
-            let left = world(n, "x", self.bounds.left)?;
-            let top = world(n, "y", self.bounds.top)?;
-            let extent = |key, start| {
-                coord(n, key)
-                    .filter(|&size| size > 0)
-                    .and_then(|size| i32::checked_add(start, size))
-                    .ok_or(BAD)
-            };
-            let right = extent("width", left)?;
-            let bottom = extent("height", top)?;
-            let target = if let Some(node) = target {
-                [
-                    world(node, "x", self.bounds.left)? as f32,
-                    world(node, "y", self.bounds.top)? as f32,
-                ]
-            } else {
-                [
-                    left as f32 + (right - left) as f32 * 0.5,
-                    top as f32 + (bottom - top) as f32 * 0.5,
-                ]
-            };
-            redirects.push(SpawnRedirect {
-                rect: SolidRect {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                },
-                spawn: nearest_spawn(level, self.bounds, target).ok_or(BAD)?,
-                inside: false,
-            });
-        }
-        let mut field = SpikeField::from_room(level)?;
-        field.attach_to_falling(
-            &self.collision.falling_solids,
-            [self.bounds.left, self.bounds.top],
-        );
-        field.attach_to_arrows(
-            self.ridge_movers
-                .iter()
-                .enumerate()
-                .map(|(i, m)| (i, m.home())),
-            [self.bounds.left, self.bounds.top],
-        );
-        for (i, solid) in self
-            .collision
-            .ridge_mover_solids
-            .iter()
-            .copied()
-            .enumerate()
-        {
-            field.position_arrow(i, solid);
-        }
-        if self.name == "lvl_c-09" {
-            if let Some(gate) = &self.switch_gate {
-                field.attach_to_switch_gate(gate.origin(), [self.bounds.left, self.bounds.top]);
-                let now = gate.solid();
-                let home = gate.origin();
-                field.move_switch_gate(now.left - home.left, now.top - home.top);
-            }
-        }
-        self.spike_checkpoint = Some(SpikeCheckpoint {
-            spawn,
-            field,
-            redirects,
-        });
-        Ok(())
     }
 
     fn update_spike_checkpoint(&mut self) {
@@ -4767,8 +4672,12 @@ impl RoomRun {
                 if self.core_a_onward_closed {
                     fresh.bind_core_a_onward_closed(map)?;
                 }
-                if self.spike_checkpoint.is_some() {
-                    fresh.enable_spike_respawn(map)?;
+                if let Some(point) = &self.spike_checkpoint {
+                    if point.from_lateral_target {
+                        fresh.spike_checkpoint = fresh.build_spike_checkpoint(map, Some([x, y]))?;
+                    } else {
+                        fresh.enable_spike_respawn(map)?;
+                    }
                 }
                 if self.floor_springs.is_some() {
                     fresh.enable_floor_springs(map)?;
