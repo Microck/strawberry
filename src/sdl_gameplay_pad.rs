@@ -9,13 +9,14 @@ use super::{
 };
 
 const INIT_GAMECONTROLLER: u32 = 0x2000;
+const AXIS_MOTION: u32 = 0x650;
 const BUTTON_DOWN: u32 = 0x651;
 const BUTTON_UP: u32 = 0x652;
 const DEVICE_ADDED: u32 = 0x653;
 const DEVICE_REMOVED: u32 = 0x654;
 
-// SDL_GameControllerButton: D-pad, A, X, right shoulder. Keep analog,
-// extra binds and menu/dialogue buttons out of this gameplay adapter.
+// SDL_GameControllerButton: D-pad, A, X, right shoulder. Keep extra binds
+// and menu/dialogue buttons out of this gameplay adapter.
 const BINDS: [(u8, i32); 7] = [
     (11, SCAN_UP),
     (12, SCAN_DOWN),
@@ -34,6 +35,7 @@ extern "C" {
     fn SDL_GameControllerClose(controller: *mut c_void);
     fn SDL_GameControllerGetJoystick(controller: *mut c_void) -> *mut c_void;
     fn SDL_GameControllerGetButton(controller: *mut c_void, button: i32) -> u8;
+    fn SDL_GameControllerGetAxis(controller: *mut c_void, axis: i32) -> i16;
     fn SDL_JoystickInstanceID(joystick: *mut c_void) -> i32;
 }
 
@@ -63,9 +65,66 @@ impl ButtonState {
     }
 }
 
+// A deliberate half-range input presses a direction. A separate neutral band
+// prevents stick noise around the press threshold from repeating the edge.
+const STICK_PRESS: i16 = 16_384;
+const STICK_RELEASE: i16 = 10_922;
+
+#[derive(Default)]
+struct StickAxis {
+    value: i16,
+    direction: i8,
+    blocked: bool,
+}
+
+impl StickAxis {
+    fn event(&mut self, value: i16, accepting: bool) {
+        self.value = value;
+        if (-STICK_RELEASE..=STICK_RELEASE).contains(&value) {
+            self.direction = 0;
+            self.blocked = false;
+        } else if !accepting {
+            self.discard();
+        } else if !self.blocked {
+            self.direction = if value >= STICK_PRESS {
+                1
+            } else if value <= -STICK_PRESS {
+                -1
+            } else if value.signum() != i16::from(self.direction) {
+                0
+            } else {
+                self.direction
+            };
+        }
+    }
+
+    fn discard(&mut self) {
+        self.blocked = !(-STICK_RELEASE..=STICK_RELEASE).contains(&self.value);
+        self.direction = 0;
+    }
+}
+
 struct Pad {
     handle: NonNull<c_void>,
     buttons: ButtonState,
+    // SDL mapped LEFTX and LEFTY. Positive Y is down.
+    stick: [StickAxis; 2],
+}
+
+impl Pad {
+    fn held(&self) -> u8 {
+        self.buttons.held
+            | match self.stick[0].direction {
+                -1 => 1 << 2,
+                1 => 1 << 3,
+                _ => 0,
+            }
+            | match self.stick[1].direction {
+                -1 => 1,
+                1 => 1 << 1,
+                _ => 0,
+            }
+    }
 }
 
 impl Drop for Pad {
@@ -123,6 +182,7 @@ pub(super) struct InputSource {
     holds: Holds,
     pads: BTreeMap<i32, Pad>,
     released: u8,
+    pressed: u8,
 }
 
 impl InputSource {
@@ -134,6 +194,7 @@ impl InputSource {
             holds: Holds::default(),
             pads: BTreeMap::new(),
             released: 0,
+            pressed: 0,
         };
         if enabled {
             for index in 0..unsafe { SDL_NumJoysticks() } {
@@ -153,6 +214,7 @@ impl InputSource {
         let mut pad = Pad {
             handle,
             buttons: ButtonState::default(),
+            stick: Default::default(),
         };
         let joystick = unsafe { SDL_GameControllerGetJoystick(pad.handle.as_ptr()) };
         if joystick.is_null() {
@@ -167,6 +229,10 @@ impl InputSource {
                 pad.buttons.blocked |= 1 << i;
             }
         }
+        for (i, axis) in pad.stick.iter_mut().enumerate() {
+            let value = unsafe { SDL_GameControllerGetAxis(pad.handle.as_ptr(), i as i32) };
+            axis.event(value, false);
+        }
         self.pads.insert(id, pad);
     }
 
@@ -174,14 +240,20 @@ impl InputSource {
         self.holds = Holds::default();
         for pad in self.pads.values_mut() {
             pad.buttons.discard();
+            for axis in &mut pad.stick {
+                axis.discard();
+            }
         }
         self.released = 0;
+        self.pressed = 0;
     }
 
     fn pad_mask(&self) -> u8 {
-        self.pads
-            .values()
-            .fold(0, |mask, pad| mask | pad.buttons.held)
+        self.pads.values().fold(0, |mask, pad| mask | pad.held())
+    }
+
+    fn queue_edges(&mut self, before: u8) {
+        (self.pressed, self.released) = self.holds.pad_edges(before, self.pad_mask());
     }
 
     pub(super) fn poll(&mut self, event: &mut Event, context: PadContext) -> i32 {
@@ -193,6 +265,14 @@ impl InputSource {
                 let i = self.released.trailing_zeros() as usize;
                 self.released &= !(1 << i);
                 *event = key_event(i, false);
+                return 1;
+            }
+            // One motion event can reverse an axis. Deliver the old release
+            // before the new press, with the same union as buttons and keys.
+            if self.pressed != 0 {
+                let i = self.pressed.trailing_zeros() as usize;
+                self.pressed &= !(1 << i);
+                *event = key_event(i, true);
                 return 1;
             }
             let rc = unsafe { SDL_PollEvent(event) };
@@ -230,7 +310,22 @@ impl InputSource {
                     let before = self.pad_mask();
                     self.pads
                         .remove(&i32::from_ne_bytes(bytes[8..12].try_into().unwrap()));
-                    self.released = self.holds.pad_edges(before, self.pad_mask()).1;
+                    self.queue_edges(before);
+                }
+                AXIS_MOTION => {
+                    let i = usize::from(bytes[12]);
+                    if i >= 2 {
+                        continue;
+                    }
+                    let id = i32::from_ne_bytes(bytes[8..12].try_into().unwrap());
+                    let value = i16::from_ne_bytes(bytes[16..18].try_into().unwrap());
+                    let before = self.pad_mask();
+                    let Some(pad) = self.pads.get_mut(&id) else {
+                        continue;
+                    };
+                    let scan = if i == 0 { SCAN_LEFT } else { SCAN_UP };
+                    pad.stick[i].event(value, self.focused && context.accepts(scan));
+                    self.queue_edges(before);
                 }
                 BUTTON_DOWN | BUTTON_UP => {
                     let Some(i) = BINDS.iter().position(|&(button, _)| button == bytes[12]) else {
@@ -246,11 +341,7 @@ impl InputSource {
                         kind == BUTTON_DOWN,
                         self.focused && context.accepts(BINDS[i].1),
                     );
-                    let (pressed, released) = self.holds.pad_edges(before, self.pad_mask());
-                    if pressed | released != 0 {
-                        *event = key_event(i, pressed != 0);
-                        return 1;
-                    }
+                    self.queue_edges(before);
                 }
                 _ => return rc,
             }
@@ -271,6 +362,51 @@ fn key_event(index: usize, down: bool) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn left_stick_requires_deliberate_motion_and_releases_at_neutral() {
+        let mut axis = StickAxis::default();
+        for (value, wanted) in [
+            (STICK_PRESS - 1, 0),
+            (STICK_PRESS, 1),
+            (STICK_PRESS - 1, 1),
+            (STICK_RELEASE + 1, 1),
+            (STICK_RELEASE, 0),
+            (-STICK_PRESS + 1, 0),
+            (-STICK_PRESS, -1),
+            (i16::MIN, -1),
+            (i16::MAX, 1),
+            (-STICK_RELEASE - 1, 0),
+            (0, 0),
+        ] {
+            axis.event(value, true);
+            assert_eq!(axis.direction, wanted, "sample {value}");
+        }
+    }
+
+    #[test]
+    fn deflected_axes_wait_for_neutral_after_attach_focus_pause_and_reset() {
+        let mut axis = StickAxis::default();
+        axis.event(STICK_RELEASE + 1, false);
+        axis.event(i16::MAX, true);
+        axis.event(i16::MIN, true);
+        assert_eq!(axis.direction, 0);
+        axis.event(-STICK_RELEASE, false);
+        axis.event(i16::MIN, true);
+        assert_eq!(axis.direction, -1);
+        axis.discard();
+        axis.event(-STICK_PRESS, true);
+        assert_eq!(axis.direction, 0);
+        axis.event(0, true);
+        axis.event(STICK_PRESS, true);
+        assert_eq!(axis.direction, 1);
+        axis.event(STICK_PRESS, false);
+        axis.event(i16::MAX, true);
+        assert_eq!(axis.direction, 0);
+        axis.event(0, false);
+        axis.event(STICK_PRESS, true);
+        assert_eq!(axis.direction, 1);
+    }
 
     #[test]
     fn button_blocks_until_actual_release_after_focus_and_reset() {
