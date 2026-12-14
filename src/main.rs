@@ -372,7 +372,9 @@ enum SideContinuation {
     RidgeBOnward,
     RidgeCFirst,
     CityBFirst,
+    CityBSecond,
     ResortBFirst,
+    ResortBRight,
     ResortCNorth,
     ResortCFirstShelf,
     CoreAFirst,
@@ -385,6 +387,16 @@ enum SideContinuation {
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 impl SideContinuation {
+    fn entry_error(self, error: String) -> String {
+        match self {
+            Self::CityBSecond => error.replacen("--city-b-onward", "--city-b-second-up", 1),
+            Self::ResortBRight => {
+                error.replacen("--resort-b-first-crossing", "--resort-b-right-onward", 1)
+            }
+            _ => error,
+        }
+    }
+
     fn destination(
         self,
         room: &str,
@@ -396,6 +408,9 @@ impl SideContinuation {
             // One more same-actor handoff is qualified; this route does not
             // start in the receiver or continue beyond its ordinary entry.
             (Self::RidgeBOnward, "lvl_a-01", SideExit::Right) => Some("lvl_a-02"),
+            (Self::CityBSecond, "lvl_00", SideExit::Up) => Some("lvl_01"),
+            (Self::CityBSecond, "lvl_01", SideExit::Up) => Some("lvl_02"),
+            (Self::ResortBRight, "lvl_00", SideExit::Right) => Some("lvl_01"),
             (
                 Self::CityBFirst | Self::ResortCNorth | Self::ResortCFirstShelf,
                 "lvl_00",
@@ -576,7 +591,7 @@ fn play_room(
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
 const SIDE_PREVIEW_USAGE: &str = concat!(
     "play-side-preview <content-dir> <chapter 1–7 or 9> <B|C>",
-    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --resort-b-first-crossing (3 B only) | --resort-c-north (3 C only) | --resort-c-first-sinking-shelf (3 C only) | --ridge-b-onward (4 B only) | --ridge-c-first-booster (4 C only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only) | --temple-b-red-return (5 B only)]"
+    " [--city-c-actors (1 C only) | --city-b-onward (1 B only) | --city-b-second-up (1 B only) | --resort-b-first-crossing (3 B only) | --resort-b-right-onward (3 B only) | --resort-c-north (3 C only) | --resort-c-first-sinking-shelf (3 C only) | --ridge-b-onward (4 B only) | --ridge-c-first-booster (4 C only) | --core-b-onward (9 B only) | --old-site-c-dream (2 C only) | --temple-b-first-red (5 B only) | --temple-b-red-return (5 B only)]"
 );
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -674,10 +689,20 @@ fn side_preview_options(
             Some("--city-c-actors") if !options.ordinary_dash && selection.0 == *b"1X-" => {
                 options.ordinary_dash = true;
             }
+            Some("--city-b-second-up") if !options.ordinary_dash && selection.0 == *b"1H-" => {
+                options.ordinary_dash = true;
+                options.follow = true;
+                options.side_continuation = SideContinuation::CityBSecond;
+            }
             Some("--city-b-onward") if !options.ordinary_dash && selection.0 == *b"1H-" => {
                 options.ordinary_dash = true;
                 options.follow = true;
                 options.side_continuation = SideContinuation::CityBFirst;
+            }
+            Some("--resort-b-right-onward") if !options.ordinary_dash && selection.0 == *b"3H-" => {
+                options.ordinary_dash = true;
+                options.follow = true;
+                options.side_continuation = SideContinuation::ResortBRight;
             }
             Some("--resort-b-first-crossing")
                 if !options.ordinary_dash && selection.0 == *b"3H-" =>
@@ -736,11 +761,15 @@ fn qualify_side_actor_entry(
     map: &str,
     room: &str,
 ) -> Result<(), String> {
-    match options.side_continuation {
-        SideContinuation::CityBFirst if (map, room) != ("1H-ForsakenCity", "lvl_00") => {
+    let result: Result<(), String> = match options.side_continuation {
+        SideContinuation::CityBFirst | SideContinuation::CityBSecond
+            if (map, room) != ("1H-ForsakenCity", "lvl_00") =>
+        {
             Err("--city-b-onward requires the authored Forsaken City B starting room".into())
         }
-        SideContinuation::ResortBFirst if (map, room) != ("3H-CelestialResort", "lvl_00") => {
+        SideContinuation::ResortBFirst | SideContinuation::ResortBRight
+            if (map, room) != ("3H-CelestialResort", "lvl_00") =>
+        {
             Err(RESORT_B_FIRST_ERROR.into())
         }
         SideContinuation::ResortCNorth if (map, room) != ("3X-CelestialResort", "lvl_00") => {
@@ -773,7 +802,8 @@ fn qualify_side_actor_entry(
             Err("--city-c-actors requires the authored Forsaken City C starting room".into())
         }
         _ => Ok(()),
-    }
+    };
+    result.map_err(|error| options.side_continuation.entry_error(error))
 }
 
 #[cfg(all(feature = "sdl2", target_os = "linux"))]
@@ -928,8 +958,14 @@ fn play_side_preview(
     match options.side_continuation {
         SideContinuation::RidgeBOnward => qualify_ridge_b_west_start(&map, room, [x, y])?,
         SideContinuation::RidgeCFirst => qualify_ridge_c_first(&bytes, [x, y])?,
-        SideContinuation::CityBFirst => qualify_city_b_start(&map, room)?,
-        SideContinuation::ResortBFirst => qualify_resort_b_first(&bytes, &map, room, [x, y])?,
+        SideContinuation::CityBFirst | SideContinuation::CityBSecond => {
+            qualify_city_b_start(&map, room)
+                .map_err(|error| options.side_continuation.entry_error(error))?
+        }
+        SideContinuation::ResortBFirst | SideContinuation::ResortBRight => {
+            qualify_resort_b_first(&bytes, &map, room, [x, y])
+                .map_err(|error| options.side_continuation.entry_error(error))?
+        }
         SideContinuation::ResortCNorth => qualify_resort_c_north(&bytes, [x, y])?,
         SideContinuation::ResortCFirstShelf => qualify_resort_c_north(&bytes, [x, y])
             .map_err(|error| error.replace("--resort-c-north", "--resort-c-first-sinking-shelf"))?,
@@ -1779,7 +1815,7 @@ fn play_viewport(
                         SideContinuation::RidgeBOnward => {
                             "unsupported Golden Ridge B receiving room"
                         }
-                        SideContinuation::CityBFirst => {
+                        SideContinuation::CityBFirst | SideContinuation::CityBSecond => {
                             "unsupported Forsaken City B receiving room"
                         }
                         SideContinuation::CoreAFirst | SideContinuation::CoreAOnwardClosed => {
@@ -1789,6 +1825,7 @@ fn play_viewport(
                         SideContinuation::ResortCNorth | SideContinuation::ResortCFirstShelf => {
                             "unsupported Resort C receiving room"
                         }
+                        SideContinuation::ResortBRight => "unsupported Resort B receiving room",
                         SideContinuation::ResortBFirst
                         | SideContinuation::RidgeCFirst
                         | SideContinuation::OldSiteCFirst
@@ -2260,6 +2297,62 @@ mod side_preview_tests {
         for bad in [map(2, true), map(3, false), map(1, false)] {
             let (room, start) = side_preview_spawn(&bad).unwrap();
             assert!(qualify_ridge_b_west_start(&bad, room, start).is_err());
+        }
+    }
+
+    #[test]
+    fn separate_side_continuations_only_receive_their_owned_directions_and_rooms() {
+        use strawberry_parity::room_run::SideExit::{Down, Left, Right, Up};
+        let options = |selection, flags: &[&str]| {
+            side_preview_options(
+                selection,
+                &mut flags.iter().copied().map(std::ffi::OsString::from),
+            )
+        };
+        for (selection, wrong, flag, legacy, mode, map, edges) in [
+            (
+                SidePreview(*b"1H-"),
+                SidePreview(*b"1X-"),
+                "--city-b-second-up",
+                "--city-b-onward",
+                SideContinuation::CityBSecond,
+                "1H-ForsakenCity",
+                &[("lvl_00", Up, "lvl_01"), ("lvl_01", Up, "lvl_02")][..],
+            ),
+            (
+                SidePreview(*b"3H-"),
+                SidePreview(*b"3X-"),
+                "--resort-b-right-onward",
+                "--resort-b-first-crossing",
+                SideContinuation::ResortBRight,
+                "3H-CelestialResort",
+                &[("lvl_00", Right, "lvl_01")][..],
+            ),
+        ] {
+            let got = options(selection, &[flag]).unwrap();
+            assert_eq!(got.side_continuation, mode);
+            assert!(got.ordinary_dash && got.follow && !got.campaign);
+            assert!(qualify_side_actor_entry(&got, map, "lvl_00").is_ok());
+            let wrong_room = qualify_side_actor_entry(&got, map, "lvl_01").unwrap_err();
+            assert!(wrong_room.starts_with(flag), "{wrong_room}");
+            assert!(qualify_side_actor_entry(&got, "wrong", "lvl_00").is_err());
+            for flags in [
+                [flag, flag],
+                [flag, legacy],
+                [legacy, flag],
+                [flag, "--follow"],
+            ] {
+                assert!(options(selection, &flags).is_err());
+            }
+            assert!(options(wrong, &[flag]).is_err());
+            for room in ["lvl_00", "lvl_01", "lvl_02", "lvl_03", "lvl_other"] {
+                for side in [Up, Down, Left, Right] {
+                    let want = edges.iter().find_map(|&(source, direction, dest)| {
+                        (room == source && side == direction).then_some(dest)
+                    });
+                    assert_eq!(mode.destination(room, side), want);
+                }
+            }
         }
     }
 
