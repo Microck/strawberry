@@ -165,7 +165,12 @@ class Queue:
             info = self.meta.get(number)
             locks = {f"#{number}"}
             if info:
-                locks |= info[1] | {f"key:{info[0]}"}
+                key, scopes, deps, _ = info
+                # A non-actionable claim cannot reserve a lane. An open PR
+                # still protects its scope separately through self.prs.
+                if self.canonical[key] != number or self.unresolved(deps):
+                    continue
+                locks |= scopes | {f"key:{key}"}
             if not occupied & locks:
                 occupied.update(locks)
                 self.winners[number] = cid

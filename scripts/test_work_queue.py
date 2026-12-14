@@ -110,6 +110,43 @@ class WorkQueueTests(unittest.TestCase):
         fake.issues[0]["state_reason"] = "completed"
         self.assertEqual(Queue(fake, NOW).status(2), "ready")
 
+    def test_reopened_prerequisite_releases_claim_scope_but_not_open_pr_scope(self):
+        fake = Fake([
+            issue(1, "need", "need", state="closed", reason="completed"),
+            issue(2, "next", "shared-engine", deps="#1", comments=1),
+            issue(3, "other", "shared-engine"),
+        ], {2: [comment(2, 20)]})
+        queue = Queue(fake, NOW)
+        self.assertEqual(queue.check(2, 20)["claim"], receipt(2, 20))
+        self.assertEqual(queue.status(3), "overlaps-#2")
+
+        fake.issues[0].update(state="open", state_reason="reopened")
+        queue = Queue(fake, NOW)
+        self.assertEqual(queue.status(2), "blocked-by-#1")
+        self.assertEqual(queue.status(3), "ready")
+        with self.assertRaises(QueueError):
+            queue.check(2, 20)
+
+        fake.prs = [pr(4, 2, 20)]
+        queue = Queue(fake, NOW)
+        self.assertEqual(queue.status(2), "pull-request-open")
+        self.assertEqual(queue.status(3), "overlaps-#2")
+        with self.assertRaises(QueueError):
+            queue.check(2, 20)
+
+    def test_duplicate_issue_cannot_win_scope_over_an_eligible_claim(self):
+        fake = Fake([
+            issue(1, "same", "other", state="closed", reason="completed"),
+            issue(2, "same", "shared-engine", comments=1),
+            issue(3, "distinct", "shared-engine", comments=1),
+        ], {2: [comment(2, 20)], 3: [comment(3, 21, author="dot-b")]})
+        queue = Queue(fake, NOW)
+        self.assertEqual(queue.status(2), "duplicate-of-#1")
+        with self.assertRaises(QueueError):
+            queue.check(2, 20)
+        self.assertEqual(queue.status(3), "claimed")
+        self.assertEqual(queue.check(3, 21)["claim"], receipt(3, 21))
+
     def test_key_deduplicates_before_and_after_a_create(self):
         args = SimpleNamespace(command="new", key="map-fixture", lock=["tests/map_decode.rs"],
                                depends_on=[], title="Cover one case", reference="none",
