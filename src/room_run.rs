@@ -1374,11 +1374,18 @@ impl RoomRun {
     /// Drive the first authored scene's entry and scripted settling.
     /// Cues must be supplied by the caller; this method does not render dialogue.
     pub fn step_with_story(&mut self, input: RoomInput, grip: GripInput) -> Option<RoomTick> {
+        let eligible = self.c10_direct_update_eligible();
+        let row = self.step_story_motion(input, grip)?;
+        self.advance_c10_gate_after_motion(&row, eligible);
+        Some(row)
+    }
+
+    fn step_story_motion(&mut self, input: RoomInput, grip: GripInput) -> Option<RoomTick> {
         if self.ended || !self.in_bounds() {
             return None;
         }
         if self.story_completed || !self.encounter.is_some_and(Encounter::locked) {
-            let tick = self.step_with_grip(input, grip)?;
+            let tick = self.step_grip_motion(input, grip)?;
             let x = self.actor.horizontal.position();
             let y = self.actor.vertical.axis.position();
             if let Some(encounter) = self.encounter.as_mut().filter(|_| !self.story_completed) {
@@ -3131,7 +3138,7 @@ impl RoomRun {
         dash_pressed: bool,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
         self.advance_lifecycle(map, input, grip, dash_pressed, |runner, input, grip| {
-            runner.step_with_dash(input, grip, dash_pressed)
+            runner.step_dash_motion(input, grip, dash_pressed, None)
         })
     }
 
@@ -3168,7 +3175,7 @@ impl RoomRun {
             input,
             grip,
             buttons.ordinary.pressed,
-            |runner, input, grip| runner.step_dash_button(input, grip, false, Some(buttons)),
+            |runner, input, grip| runner.step_dash_motion(input, grip, false, Some(buttons)),
         )
     }
 
@@ -3605,7 +3612,7 @@ impl RoomRun {
         input: RoomInput,
         grip: GripInput,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
-        self.advance_lifecycle(map, input, grip, false, Self::step_with_story)
+        self.advance_lifecycle(map, input, grip, false, Self::step_story_motion)
     }
 
     /// Run the measured bridge lifecycle without enabling scripted story cues.
@@ -3615,7 +3622,7 @@ impl RoomRun {
         input: RoomInput,
         grip: GripInput,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
-        self.advance_lifecycle(map, input, grip, false, Self::step_with_grip)
+        self.advance_lifecycle(map, input, grip, false, Self::step_grip_motion)
     }
 
     /// Optional prologue preview. Detect the authored bird and bring the
@@ -4481,18 +4488,7 @@ impl RoomRun {
                     self.advance_falling_blocks()?;
                 }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
-                    if let Some(gate) = &mut self.temple_c10_gate {
-                        let feet = (!self.grip.crouched).then(|| {
-                            [
-                                i64::from(self.actor.horizontal.position())
-                                    - i64::from(self.bounds.left),
-                                i64::from(self.actor.vertical.axis.position())
-                                    - i64::from(self.bounds.top),
-                            ]
-                        });
-                        gate.step(feet, REFERENCE_DT);
-                        self.collision.temple_passage_solids[0] = gate.solid();
-                    }
+                    self.advance_c10_gate_after_motion(&row, true);
                     self.advance_switch_gate()?;
                     self.update_spike_checkpoint();
                     if row.motion.before_move_grounded
@@ -5608,7 +5604,14 @@ impl RoomRun {
     /// Drive ordinary movement and stationary-wall grip. Dynamic surfaces,
     /// jump/dash from a grip, and special regrabs are not supported.
     pub fn step_with_grip(&mut self, input: RoomInput, grip_input: GripInput) -> Option<RoomTick> {
-        self.step_with_grip_dt(input, grip_input, REFERENCE_DT, false)
+        let eligible = self.c10_direct_update_eligible();
+        let row = self.step_grip_motion(input, grip_input)?;
+        self.advance_c10_gate_after_motion(&row, eligible);
+        Some(row)
+    }
+
+    fn step_grip_motion(&mut self, input: RoomInput, grip: GripInput) -> Option<RoomTick> {
+        self.step_with_grip_dt(input, grip, REFERENCE_DT, false)
     }
 
     /// Turn on the stationary-room dash preview, independent of scripted scenes.
@@ -5633,7 +5636,26 @@ impl RoomRun {
         grip: GripInput,
         pressed: bool,
     ) -> Option<RoomTick> {
-        self.step_dash_button(input, grip, pressed, None)
+        let eligible = self.c10_direct_update_eligible();
+        let row = self.step_dash_motion(input, grip, pressed, None)?;
+        self.advance_c10_gate_after_motion(&row, eligible);
+        Some(row)
+    }
+
+    // The lifecycle supplies its own settled-world update. In particular,
+    // a dash call without a dash owner must not re-enter the public grip wrapper.
+    fn step_dash_motion(
+        &mut self,
+        input: RoomInput,
+        grip: GripInput,
+        pressed: bool,
+        buttons: Option<DashButtons>,
+    ) -> Option<RoomTick> {
+        if self.ordinary_dash.is_none() {
+            self.step_grip_motion(input, grip)
+        } else {
+            self.step_dash_button(input, grip, pressed, buttons)
+        }
     }
 
     fn step_dream_flight(

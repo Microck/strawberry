@@ -1682,6 +1682,37 @@ impl RoomRun {
     }
 }
 
+impl RoomRun {
+    pub(super) fn c10_direct_update_eligible(&self) -> bool {
+        self.temple_c10_gate.is_some()
+            && matches!(self.recovery, super::Recovery::Active)
+            && self.up_handoff.is_none()
+            && self.down_handoff.is_none()
+            && self.horizontal_handoff.is_none()
+            && !self
+                .ordinary_dash
+                .is_some_and(super::DashControl::freezes_world_next)
+            && !self.red_booster_freezing()
+    }
+
+    pub(super) fn advance_c10_gate_after_motion(&mut self, row: &RoomTick, eligible: bool) {
+        if !eligible || row.left_bounds || row.side_exit.is_some() {
+            return;
+        }
+        let Some(gate) = &mut self.temple_c10_gate else {
+            return;
+        };
+        let feet = (!self.grip.crouched).then(|| {
+            [
+                i64::from(self.actor.horizontal.position()) - i64::from(self.bounds.left),
+                i64::from(self.actor.vertical.axis.position()) - i64::from(self.bounds.top),
+            ]
+        });
+        gate.step(feet, REFERENCE_DT);
+        self.collision.temple_passage_solids[0] = gate.solid();
+    }
+}
+
 pub(super) use c10::TempleC10Gate;
 
 mod c10 {
@@ -1937,6 +1968,63 @@ mod c10 {
             }
             assert!(run.actor.horizontal.position() > 96);
             assert_eq!(fresh().temple_passage_markers().next(), Some(closed));
+        }
+
+        #[test]
+        fn temple_c10_direct_and_lifecycle_steps_share_one_gate_update() {
+            for mode in 0..8 {
+                for second_contact in [false, true] {
+                    let y = if second_contact { 52 } else { 53 };
+                    let m = temple_c10_test_map("lvl_c-10", &[(3, 32, 34), (9, 96, y)]);
+                    let mut run = RoomRun::load(&m, "lvl_c-10", checkpoint(-40, 16)).unwrap();
+                    if matches!(mode, 4 | 7) {
+                        run.enable_ordinary_dash();
+                    }
+                    let step = |run: &mut RoomRun, code| {
+                        let input = RoomInput::from_code(code).unwrap();
+                        let grip = Default::default();
+                        match mode {
+                            0 => run.step(input).unwrap(),
+                            1 => run.step_with_grip(input, grip).unwrap(),
+                            2 => run.step_with_story(input, grip).unwrap(),
+                            3 | 4 => run.step_with_dash(input, grip, false).unwrap(),
+                            5 => run.step_playable_lifecycle(&m, input, grip).unwrap().0,
+                            6 => {
+                                run.step_with_dash_lifecycle(&m, input, grip, false)
+                                    .unwrap()
+                                    .0
+                            }
+                            7 => {
+                                run.step_with_dash_buttons_lifecycle(
+                                    &m,
+                                    input,
+                                    grip,
+                                    Default::default(),
+                                )
+                                .unwrap()
+                                .0
+                            }
+                            _ => unreachable!(),
+                        }
+                    };
+                    for _ in 0..120 {
+                        step(&mut run, b'2');
+                        if run.actor.horizontal.position() + 48 > 77 {
+                            break;
+                        }
+                    }
+                    assert!(run.actor.horizontal.position() + 48 > 77);
+                    for age in 1..=60 {
+                        step(&mut run, b'0');
+                        let closed = !second_contact || age < 45;
+                        assert_eq!(
+                            run.temple_passage_markers().next().is_some(),
+                            closed,
+                            "mode {mode}, age {age}, admitted {second_contact}"
+                        );
+                    }
+                }
+            }
         }
 
         #[test]
