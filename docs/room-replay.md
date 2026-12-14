@@ -496,12 +496,12 @@ exit. By default, the first exit follows into the next room after the
 timed handoff and the second ends the preview. An earned checkpoint
 supports an ordinary death and retry; R restarts the chosen entrance.
 
-Add `--third-room` to either command to continue from the normally
-earned second exit into Summit's third opening room. After the timed
-handoff, ordinary movement can reach the receiving ledge. This option
-covers the arrival and initial ledge, not the upper route or all of the
-third room's mechanisms. It does not change saves or unlock Summit in
-the campaign.
+Add `--third-room` to either command to follow the earned second exit
+into Summit's third opening room. Use the upper wall springs and take
+the earned east exit to enter the fourth room (`lvl_a-03`). Ordinary
+controls resume after the timed handoff. Press R to restart the chosen
+entrance. The fourth room has no onward handoff in this preview. The
+option does not change the default route, saves, or campaign unlocks.
 
 Only those two commands use the extra dash reserve and map-derived
 crystals for this preview. The reserve is used only when the existing
