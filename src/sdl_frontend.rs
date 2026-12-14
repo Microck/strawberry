@@ -121,6 +121,7 @@ extern "C" {
         flags: u32,
     ) -> *mut c_void;
     fn SDL_DestroyWindow(window: *mut c_void);
+    fn SDL_GetWindowTitle(window: *mut c_void) -> *const c_char;
     fn SDL_SetWindowTitle(window: *mut c_void, title: *const c_char);
     fn SDL_CreateRenderer(window: *mut c_void, index: c_int, flags: u32) -> *mut c_void;
     fn SDL_DestroyRenderer(renderer: *mut c_void);
@@ -836,6 +837,16 @@ impl<'a> ChapterResults<'a> {
 
 const RESORT_RAIN_TICKS: u16 = 252;
 
+fn chapter_results_visible(
+    city_age: Option<u16>,
+    resort_age: Option<u16>,
+    ridge_age: Option<u16>,
+) -> bool {
+    city_age.is_some_and(|age| age >= ChapterResults::WIPE_TICKS)
+        || resort_age.is_some_and(|age| age >= RESORT_RAIN_TICKS)
+        || ridge_age.is_some_and(|age| age >= ChapterResults::WIPE_TICKS)
+}
+
 fn resort_rain_light(age: u16) -> f32 {
     let in_fraction = f32::from(age.min(24)) / 24.0;
     let out_fraction = f32::from(RESORT_RAIN_TICKS.saturating_sub(age).min(42)) / 42.0;
@@ -1498,6 +1509,14 @@ struct Keys {
 }
 
 impl Keys {
+    fn capture_confirm(&mut self, held: bool, repeat: bool, focused: bool, linked_result: bool) {
+        // Focus changes later in this event drain cannot make a background
+        // press eligible. Always accept release so it cannot leave a held key.
+        if !held || focused || !linked_result {
+            self.set_confirm(held, repeat);
+        }
+    }
+
     fn set_confirm(&mut self, held: bool, repeat: bool) {
         self.confirm_edge |= held && !self.confirm && !repeat;
         self.confirm = held;
@@ -1647,6 +1666,10 @@ pub(super) struct PreviewExit {
     pub(super) old_site_save: Option<OldSiteEarned>,
     pub(super) completed: bool,
     pub(super) advance: bool,
+}
+
+fn accepts_room_reset(held: bool, repeat: bool, campaign: bool, exit: &PreviewExit) -> bool {
+    held && !repeat && !(campaign && exit.completed)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2177,6 +2200,8 @@ pub fn play(
     }
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     let mut pause = None::<preview_pause_save::Pause<'_>>;
+    let mut room_pause = preview_pause_save::RoomPause::default();
+    let mut ordinary_pause_cleared_keys = false;
     let mut resume_escape = preview_pause_save::ResumeEscape::default();
     let mut earned = None;
     let mut registration = old_site_save;
@@ -2187,7 +2212,7 @@ pub fn play(
         let mut event = Event { pad: [0; 7] };
         while input_source.poll(
             &mut event,
-            if pause.is_some() {
+            if pause.is_some() || room_pause.active() {
                 gameplay_pad::PadContext::Pause
             } else if ridge_first {
                 gameplay_pad::PadContext::RidgeFirstPage
@@ -2212,21 +2237,17 @@ pub fn play(
                         p.focus(false);
                     }
                 }
-                EVENT_WINDOW
-                    if (ridge_first || old_site_save.is_some())
-                        && unsafe { event.bytes[12] } == FOCUS_GAINED =>
-                {
-                    // SDL_WINDOWEVENT_FOCUS_GAINED starts a new eligible edge.
-                    ridge_focused = true;
+                EVENT_WINDOW if unsafe { event.bytes[12] } == FOCUS_GAINED => {
                     pause_focused = true;
-                    if let Some(p) = pause.as_mut() {
-                        p.focus(true);
+                    if ridge_first || old_site_save.is_some() {
+                        // SDL_WINDOWEVENT_FOCUS_GAINED starts a new eligible edge.
+                        ridge_focused = true;
+                        if let Some(p) = pause.as_mut() {
+                            p.focus(true);
+                        }
+                    } else if core_session.is_some() {
+                        core_preview_focused = true;
                     }
-                }
-                EVENT_WINDOW
-                    if core_session.is_some() && unsafe { event.bytes[12] } == FOCUS_GAINED =>
-                {
-                    core_preview_focused = true;
                 }
                 kind @ (EVENT_KEY_DOWN | EVENT_KEY_UP) => {
                     let bytes = unsafe { event.bytes };
@@ -2282,11 +2303,42 @@ pub fn play(
                         next = Instant::now();
                         continue;
                     }
+                    if scancode == SCAN_P && old_site_save.is_none() && room.has_ordinary_dash() {
+                        if room_pause.press(
+                            held,
+                            repeat,
+                            pause_focused
+                                && !input_restarted
+                                && !ended
+                                && !exit.completed
+                                && !chapter_results_visible(
+                                    city_results_age,
+                                    resort_results_age,
+                                    ridge_results_age,
+                                ),
+                        ) {
+                            room_pause.toggle(&window, title);
+                            keys = Keys::default();
+                            ordinary_pause_cleared_keys = true;
+                            ridge_space_edge = false;
+                            core_right_permit = None;
+                            input_source.discard_held();
+                            input_restarted = true;
+                            next = Instant::now();
+                        }
+                        continue;
+                    }
+                    if room_pause.active() && scancode != SCAN_ESCAPE {
+                        continue;
+                    }
+                    // A repeat may arrive in a later drain, after pause cleared
+                    // the held keys. Only a fresh keydown can rearm gameplay.
                     if held
-                        && bytes[13] != 0
+                        && repeat
                         && (summit_intro.is_some()
                             || reflection_preview
-                            || ((room.has_resort_c_preview_dust()
+                            || ((ordinary_pause_cleared_keys
+                                || room.has_resort_c_preview_dust()
                                 || temple_b_return
                                 || ridge_first)
                                 && scancode != SCAN_ESCAPE))
@@ -2320,18 +2372,19 @@ pub fn play(
                                 keys.jump = held;
                             }
                         }
-                        SCAN_RETURN if !ridge_first => keys.set_confirm(held, bytes[13] != 0),
+                        SCAN_RETURN if !ridge_first => keys.capture_confirm(
+                            held,
+                            repeat,
+                            pause_focused,
+                            campaign && exit.completed,
+                        ),
                         SCAN_X => keys.set_dash(held, bytes[13] != 0),
                         SCAN_C => keys.set_crouch_dash(held, bytes[13] != 0),
                         SCAN_UP => keys.up = held,
                         SCAN_DOWN => keys.down = held,
                         SCAN_LEFT_SHIFT => keys.left_shift = held,
                         SCAN_RIGHT_SHIFT => keys.right_shift = held,
-                        SCAN_R
-                            if held
-                                && bytes[13] == 0
-                                && !(campaign && exit.completed && ridge_results_age.is_some()) =>
-                        {
+                        SCAN_R if accepts_room_reset(held, repeat, campaign, &exit) => {
                             heart_cue.retire();
                             registration = None;
                             earned = None;
@@ -2419,6 +2472,11 @@ pub fn play(
         }
         let now = Instant::now();
         if now >= next {
+            if room_pause.active() {
+                room_pause.draw(&renderer)?;
+                next = now + FRAME;
+                continue;
+            }
             if let Some(p) = pause.as_mut() {
                 p.draw(&renderer, &window, earned.is_some())?;
                 next = now + FRAME;
@@ -4129,6 +4187,56 @@ mod tests {
     use strawberry_parity::atlas::SpriteRect;
 
     #[test]
+    fn earned_linked_result_keeps_its_room_until_fresh_confirm_or_close() {
+        for campaign in [false, true] {
+            for completed in [false, true] {
+                let exit = PreviewExit {
+                    completed,
+                    ..Default::default()
+                };
+                for held in [false, true] {
+                    for repeat in [false, true] {
+                        assert_eq!(
+                            accepts_room_reset(held, repeat, campaign, &exit),
+                            held && !repeat && (!campaign || !completed)
+                        );
+                    }
+                }
+                assert_eq!(exit.completed, completed);
+                assert!(!exit.advance);
+            }
+        }
+        let mut keys = Keys::default();
+        keys.set_confirm(true, true);
+        assert!(!keys.confirm_edge);
+        keys.set_confirm(false, false);
+        keys.set_confirm(true, false);
+        assert!(keys.confirm_edge);
+    }
+
+    #[test]
+    fn linked_result_confirm_only_admits_fresh_focused_presses() {
+        let mut keys = Keys::default();
+        keys.capture_confirm(true, false, false, true);
+        assert!(!keys.confirm);
+        assert!(!keys.confirm_edge);
+
+        keys.capture_confirm(true, false, true, true);
+        assert!(keys.confirm);
+        assert!(std::mem::take(&mut keys.confirm_edge));
+        keys.capture_confirm(true, true, true, true);
+        assert!(!keys.confirm_edge);
+        keys.capture_confirm(false, false, false, true);
+        assert!(!keys.confirm);
+        keys.capture_confirm(true, false, true, true);
+        assert!(std::mem::take(&mut keys.confirm_edge));
+
+        let mut standalone = Keys::default();
+        standalone.capture_confirm(true, false, false, false);
+        assert!(standalone.confirm_edge);
+    }
+
+    #[test]
     fn terminal_title_distinguishes_no_side_exit() {
         assert_eq!(
             preview_terminal_title(None),
@@ -4156,6 +4264,30 @@ mod tests {
         assert_eq!(resort_rain_light(RESORT_RAIN_TICKS), 0.0);
         let [x, y, len, speed] = resort_rain_drop(0, 20);
         assert_eq!(resort_rain_drop(0, 21), [x, y + speed, len, speed]);
+    }
+
+    #[test]
+    fn result_presentation_is_distinct_from_the_preceding_transition() {
+        let before_wipe = Some(ChapterResults::WIPE_TICKS - 1);
+        let before_rain = Some(RESORT_RAIN_TICKS - 1);
+        assert!(!chapter_results_visible(None, None, None));
+        assert!(!chapter_results_visible(
+            before_wipe,
+            before_rain,
+            before_wipe
+        ));
+        assert!(chapter_results_visible(
+            Some(ChapterResults::WIPE_TICKS),
+            None,
+            None
+        ));
+        assert!(chapter_results_visible(None, Some(RESORT_RAIN_TICKS), None));
+        assert!(chapter_results_visible(
+            None,
+            None,
+            Some(ChapterResults::WIPE_TICKS)
+        ));
+        assert!(chapter_results_visible(None, None, Some(u16::MAX)));
     }
 
     #[test]
