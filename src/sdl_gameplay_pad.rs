@@ -12,6 +12,8 @@ const INIT_GAMECONTROLLER: u32 = 0x2000;
 const AXIS_MOTION: u32 = 0x650;
 const BUTTON_DOWN: u32 = 0x651;
 const BUTTON_UP: u32 = 0x652;
+const START: u8 = 6;
+pub(super) const ORDINARY_PAUSE_START: u32 = u32::MAX;
 const DEVICE_ADDED: u32 = 0x653;
 const DEVICE_REMOVED: u32 = 0x654;
 
@@ -107,6 +109,7 @@ impl StickAxis {
 struct Pad {
     handle: NonNull<c_void>,
     buttons: ButtonState,
+    start_held: bool,
     // SDL mapped LEFTX and LEFTY. Positive Y is down.
     stick: [StickAxis; 2],
 }
@@ -219,6 +222,8 @@ impl InputSource {
         let mut pad = Pad {
             handle,
             buttons: ButtonState::default(),
+            start_held: unsafe { SDL_GameControllerGetButton(handle.as_ptr(), i32::from(START)) }
+                != 0,
             stick: Default::default(),
         };
         let joystick = unsafe { SDL_GameControllerGetJoystick(pad.handle.as_ptr()) };
@@ -261,7 +266,12 @@ impl InputSource {
         (self.pressed, self.released) = self.holds.pad_edges(before, self.pad_mask());
     }
 
-    pub(super) fn poll(&mut self, event: &mut Event, context: PadContext) -> i32 {
+    pub(super) fn poll(
+        &mut self,
+        event: &mut Event,
+        context: PadContext,
+        ordinary_pause: bool,
+    ) -> i32 {
         if !self.enabled {
             return unsafe { SDL_PollEvent(event) };
         }
@@ -334,6 +344,19 @@ impl InputSource {
                     let scan = if i == 0 { SCAN_LEFT } else { SCAN_UP };
                     pad.stick[i].event(value, self.focused && context.accepts(scan));
                     self.queue_edges(before);
+                }
+                BUTTON_DOWN | BUTTON_UP if bytes[12] == START => {
+                    let id = i32::from_ne_bytes(bytes[8..12].try_into().unwrap());
+                    let Some(pad) = self.pads.get_mut(&id) else {
+                        continue;
+                    };
+                    let down = kind == BUTTON_DOWN;
+                    let previously_held = std::mem::replace(&mut pad.start_held, down);
+                    if down && !previously_held && self.focused && ordinary_pause {
+                        // Internal signal; never push it back into SDL.
+                        event.kind = ORDINARY_PAUSE_START;
+                        return rc;
+                    }
                 }
                 BUTTON_DOWN | BUTTON_UP => {
                     let Some(i) = BINDS.iter().position(|&(button, _)| button == bytes[12]) else {

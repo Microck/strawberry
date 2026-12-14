@@ -2219,6 +2219,7 @@ pub fn play(
             } else {
                 gameplay_pad::PadContext::Room
             },
+            old_site_save.is_none() && room.has_ordinary_dash(),
         ) == 1
         {
             // SDL always writes the event type at offset zero. SDL_KeyboardEvent stores
@@ -2249,11 +2250,16 @@ pub fn play(
                         core_preview_focused = true;
                     }
                 }
-                kind @ (EVENT_KEY_DOWN | EVENT_KEY_UP) => {
+                kind @ (EVENT_KEY_DOWN | EVENT_KEY_UP | gameplay_pad::ORDINARY_PAUSE_START) => {
                     let bytes = unsafe { event.bytes };
-                    let scancode = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
-                    let held = kind == EVENT_KEY_DOWN;
-                    let repeat = bytes[13] != 0;
+                    let controller_pause = kind == gameplay_pad::ORDINARY_PAUSE_START;
+                    let scancode = if controller_pause {
+                        SCAN_P
+                    } else {
+                        i32::from_ne_bytes(bytes[16..20].try_into().unwrap())
+                    };
+                    let held = controller_pause || kind == EVENT_KEY_DOWN;
+                    let repeat = !controller_pause && bytes[13] != 0;
                     if old_site_save.is_some()
                         && resume_escape.consumes(scancode, held, repeat, pause_focused)
                     {
@@ -2304,19 +2310,21 @@ pub fn play(
                         continue;
                     }
                     if scancode == SCAN_P && old_site_save.is_none() && room.has_ordinary_dash() {
-                        if room_pause.press(
-                            held,
-                            repeat,
-                            pause_focused
-                                && !input_restarted
-                                && !ended
-                                && !exit.completed
-                                && !chapter_results_visible(
-                                    city_results_age,
-                                    resort_results_age,
-                                    ridge_results_age,
-                                ),
-                        ) {
+                        let eligible = pause_focused
+                            && !input_restarted
+                            && !ended
+                            && !exit.completed
+                            && !chapter_results_visible(
+                                city_results_age,
+                                resort_results_age,
+                                ridge_results_age,
+                            );
+                        let toggle = if controller_pause {
+                            room_pause.accepts_start(eligible)
+                        } else {
+                            room_pause.press(held, repeat, eligible)
+                        };
+                        if toggle {
                             room_pause.toggle(&window, title);
                             keys = Keys::default();
                             ordinary_pause_cleared_keys = true;
