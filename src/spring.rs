@@ -214,9 +214,11 @@ macro_rules! wall_spring {
             let mut a = r.actor;
             let x = a.horizontal.position();
             let blocked = |probe, x: i32, y: i32| {
-                x.checked_sub(r.bounds.left)
-                    .zip(y.checked_sub(r.bounds.top))
-                    .is_none_or(|(x, y)| r.collision.blocks_standing(probe, x, y))
+                // A snap may align within this room, never cross its seam.
+                !r.bounds.contains(x, y)
+                    || x.checked_sub(r.bounds.left)
+                        .zip(y.checked_sub(r.bounds.top))
+                        .is_none_or(|(x, y)| r.collision.blocks_standing(probe, x, y))
             };
             let v = a.vertical.axis.advance_until_blocked(dy as f32, |y| {
                 blocked(if dy < 0 { P::Up } else { P::Down }, x, y)
@@ -254,6 +256,108 @@ pub(crate) use wall_spring;
 mod wall_tests {
     use super::*;
     use crate::{movement::PixelAxis, vertical::NormalVertical};
+
+    #[test]
+    fn wall_alignment_keeps_valid_room_positions_and_refuses_atomically() {
+        use crate::{
+            map::Map,
+            movement::Direction,
+            room_run::{DashButtons, GripInput, LifecycleEvent, RoomInput, RoomRun},
+        };
+
+        fn node(
+            name: &'static str,
+            attributes: Vec<(&'static str, Value<'static>)>,
+            children: Vec<Node<'static>>,
+        ) -> Node<'static> {
+            Node {
+                name,
+                attributes,
+                children,
+            }
+        }
+        fn step(map: &Map<'_>, room: &mut RoomRun) {
+            let (row, event) = room
+                .step_with_dash_buttons_lifecycle(
+                    map,
+                    RoomInput {
+                        direction: Direction::Neutral,
+                        jump_held: false,
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .expect("ordinary step remains valid");
+            assert_eq!(event, LifecycleEvent::Active);
+            assert!(!row.left_bounds && row.side_exit.is_none());
+        }
+
+        // The signed room spans [-80, -16) by [-48, 16). A spring
+        // may align the center to the inclusive left edge, not the
+        // exclusive right edge. Vertical alignment also cannot cross
+        // either vertical edge, even if the horizontal destination is clear.
+        for (kind, anchor_x, anchor_y, start_y, expected) in [
+            ("wallSpringRight", 2, 24, -24, None),
+            ("wallSpringRight", 2, 24, -26, None),
+            ("wallSpringLeft", 62, 24, -24, None),
+            ("wallSpringLeft", 54, 24, -24, None),
+            ("wallSpringRight", 10, 24, -24, Some((-80, -24))),
+            ("wallSpringLeft", 53, 24, -24, Some((-17, -24))),
+            ("wallSpringLeft", 24, -2, -46, None),
+            ("wallSpringLeft", 24, 64, 14, None),
+            ("wallSpringRight", 24, 24, -26, Some((-66, -24))),
+        ] {
+            let bounds = vec![
+                ("name", Value::Text("lvl_invented".into())),
+                ("x", Value::Int(-80)),
+                ("y", Value::Int(-48)),
+                ("width", Value::Int(64)),
+                ("height", Value::Int(64)),
+            ];
+            let spring = node(
+                kind,
+                vec![("x", Value::Int(anchor_x)), ("y", Value::Int(anchor_y))],
+                vec![],
+            );
+            let room_node = node(
+                "level",
+                bounds,
+                vec![node("entities", vec![], vec![spring])],
+            );
+            let map = Map {
+                name: "invented signed spring room",
+                root: node("Map", vec![], vec![node("levels", vec![], vec![room_node])]),
+            };
+            let start = NormalLocomotion {
+                horizontal: PixelAxis::new(-80 + anchor_x),
+                horizontal_speed: 0.0,
+                vertical: NormalVertical::new(PixelAxis::new(start_y), 0.0),
+            };
+            let mut active = RoomRun::load(&map, "lvl_invented", start).unwrap();
+            active.enable_ordinary_dash();
+            active.enable_floor_springs(&map).unwrap();
+            let mut control = RoomRun::load(&map, "lvl_invented", start).unwrap();
+            control.enable_ordinary_dash();
+            step(&map, &mut active);
+            step(&map, &mut control);
+            if let Some((x, y)) = expected {
+                let a = active.actor;
+                assert_eq!(
+                    (a.horizontal.position(), a.vertical.axis.position()),
+                    (x, y)
+                );
+                assert_eq!(a.vertical.speed, -140.0);
+            } else {
+                assert_eq!(
+                    active.actor, control.actor,
+                    "{kind} at {anchor_x},{anchor_y}"
+                );
+                step(&map, &mut active);
+                step(&map, &mut control);
+                assert_eq!(active.actor, control.actor);
+            }
+        }
+    }
 
     #[test]
     fn exact_tangencies_and_signed_speed_threshold() {
