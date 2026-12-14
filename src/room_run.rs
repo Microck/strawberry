@@ -34,7 +34,7 @@ use crate::{
     room_collision::{coord, BridgeSimulation, DashBlock, DreamRect, RoomCollision, SolidRect},
     room_lock::{self, KeyInventory, RoomLock},
     spikes::{SpikeField, TriggerStrip},
-    spring::FloorSpring,
+    spring::{wall_spring, SpringSet},
     story::{self, BridgeRescue, BridgeTutorialDash, Encounter, ScriptedWalk, WalkTarget},
     swap_block::SwapBlock,
     switch_gate::SwitchGate,
@@ -635,7 +635,7 @@ pub struct RoomRun {
     core_a_onward_closed: bool,
     core_preview_session: Option<Box<core_runtime_session::Binding>>,
     automatic_jump: bool,
-    floor_springs: Option<Vec<FloorSpring>>,
+    floor_springs: Option<SpringSet>,
     dash_refills: Option<Vec<DashRefill>>,
     refill_freeze: u8,
     zip_movers: Option<Vec<ZipMotor>>,
@@ -2510,7 +2510,7 @@ impl RoomRun {
             .flat_map(|n| &n.children)
             .find(|n| room_name(n) == Ok(self.name.as_str()))
             .ok_or(TerrainError("missing spring room"))?;
-        self.floor_springs = Some(FloorSpring::from_room(level)?);
+        self.floor_springs = Some(SpringSet::from_room(level, true)?);
         Ok(())
     }
 
@@ -4615,7 +4615,9 @@ impl RoomRun {
                     return Ok((row, LifecycleEvent::Died));
                 }
                 if !handing_off && !row.left_bounds && row.side_exit.is_none() {
-                    self.bounce_from_floor_spring()?;
+                    if !self.bounce_from_floor_spring()? && !dash_frozen {
+                        let _ = wall_spring!(&mut *self);
+                    }
                     if !dash_frozen {
                         self.advance_dash_refills();
                         self.observe_boosters();
@@ -4720,7 +4722,7 @@ impl RoomRun {
                         fresh.enable_spike_respawn(map)?;
                     }
                 }
-                if self.floor_springs.is_some() {
+                if self.floor_springs.as_ref().is_some_and(|s| s.has_floor) {
                     fresh.enable_floor_springs(map)?;
                 }
                 if self.zip_movers.is_some() {
@@ -5534,7 +5536,7 @@ impl RoomRun {
             .map(|path| path.position())
     }
 
-    fn bounce_from_floor_spring(&mut self) -> Result<(), TerrainError> {
+    fn bounce_from_floor_spring(&mut self) -> Result<bool, TerrainError> {
         const BAD: TerrainError = TerrainError("invalid spring bounce displacement");
         let Some(spring) = self
             .floor_springs
@@ -5543,7 +5545,7 @@ impl RoomRun {
             .find(|spring| spring.catches(self.actor, self.grip.crouched))
             .copied()
         else {
-            return Ok(());
+            return Ok(false);
         };
         let mut actor = self.actor;
         let x = actor
@@ -5574,7 +5576,7 @@ impl RoomRun {
             control.active = None;
             control.charged = true;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Call after actor movement, before drawing or the next actor update.

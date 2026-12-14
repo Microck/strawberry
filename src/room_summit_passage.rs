@@ -6,7 +6,7 @@ use super::{
     coord, room_bounds, room_temple_crystal::TempleCrystal, DashButtons, GripInput, LifecycleEvent,
     Map, Node, RoomInput, RoomRun, RoomTick, SideExit, TerrainError, Value, REFERENCE_DT,
 };
-use crate::room_summit_intro::SUMMIT_CHECKPOINT_ROOM;
+use crate::{room_summit_intro::SUMMIT_CHECKPOINT_ROOM, spring::SpringSet};
 
 const EAST: &str = "lvl_a-01";
 const ONWARD: &str = "lvl_a-02";
@@ -96,7 +96,13 @@ impl SummitPassage {
         }
         // Replace the preview's partial roster atomically. The first measured
         // crystal is already in the map and must not be drawn or sampled twice.
+        let springs = (onward && room.name == ONWARD)
+            .then(|| SpringSet::from_room(level, false))
+            .transpose()?;
         room.temple_crystals = crystals;
+        if let Some(springs) = springs {
+            room.floor_springs = Some(springs);
+        }
         Ok(())
     }
 
@@ -138,6 +144,9 @@ impl SummitPassage {
         }
         let crossing = room.horizontal_handoff.is_some();
         let before = room.ordinary_dash.ok_or(BAD)?;
+        if let Some(springs) = room.floor_springs.as_mut() {
+            springs.wall_launched = false;
+        }
         let (row, phase) = room.step_with_dash_buttons_lifecycle(map, input, grip, buttons)?;
         if phase == LifecycleEvent::Spawned {
             // The runner rebuilt this room at its own current retry point.
@@ -153,7 +162,11 @@ impl SummitPassage {
             // Replenish the reserve on the runner's own empty-to-ready
             // transition, including a collected refill in the receiving
             // room. No pickup is inferred from location or button timing.
-            if !before.charged && dash.charged {
+            let wall_launched = room
+                .floor_springs
+                .as_mut()
+                .is_some_and(|springs| std::mem::take(&mut springs.wall_launched));
+            if wall_launched || (!before.charged && dash.charged) {
                 self.reserve = true;
             }
             if before.active.is_some() {
@@ -589,6 +602,148 @@ mod tests {
                     DashButtons::default(),
                 )
                 .is_err());
+        }
+    }
+
+    #[test]
+    fn third_room_wall_mount_uses_only_fresh_directional_ownership() {
+        for charged in [false, true] {
+            for sign in [-1, 1] {
+                let mut map = third_fixture(ONWARD);
+                let entities = &mut map.root.children[0].children[2].children[1].children;
+                let kind = if sign > 0 {
+                    "wallSpringLeft"
+                } else {
+                    "wallSpringRight"
+                };
+                entities.push(entity(kind, 150, 140));
+                entities.push(entity("spring", 150, 180));
+
+                let mut room = load(&map);
+                let mut passage = SummitPassage::begin_onward(&map, &mut room).unwrap();
+                assert!(room.floor_springs.is_none());
+                earn_east_exit(&mut passage, &map, &mut room);
+                room = passage
+                    .follow(&room, &map, SideExit::Right)
+                    .unwrap()
+                    .unwrap();
+                assert!(room.floor_springs.is_none());
+                earn_east_exit(&mut passage, &map, &mut room);
+                room = passage
+                    .follow(&room, &map, SideExit::Right)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(room.spring_rectangles().count(), 0);
+                assert!(!room.floor_springs.as_ref().unwrap().has_floor);
+                let idle = RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                };
+                for _ in 0..40 {
+                    passage
+                        .step(
+                            &mut room,
+                            &map,
+                            idle,
+                            GripInput::default(),
+                            DashButtons::default(),
+                        )
+                        .unwrap();
+                }
+                assert!(room.horizontal_handoff.is_none());
+                // Set an invented pose inside the independently mounted wall,
+                // away from all hazards and the regular ground refill.
+                room.actor = NormalLocomotion {
+                    horizontal: PixelAxis::new(1110),
+                    horizontal_speed: 0.0,
+                    vertical: NormalVertical::new(PixelAxis::new(108), 0.0),
+                };
+                passage.reserve = false;
+                room.ordinary_dash.as_mut().unwrap().charged = charged;
+                let (_, step) = passage
+                    .step(
+                        &mut room,
+                        &map,
+                        idle,
+                        GripInput::default(),
+                        DashButtons::default(),
+                    )
+                    .unwrap();
+                assert_eq!(step, LifecycleEvent::Active);
+                assert_eq!(room.actor.horizontal_speed, sign as f32 * 240.0);
+                assert_eq!(room.actor.vertical.speed, -140.0);
+                assert!(passage.reserve && room.ordinary_dash.unwrap().charged);
+                assert!(!room.floor_springs.as_ref().unwrap().wall_launched);
+
+                // Next tick, not in overlap any more, must not reuse receipt.
+                passage.reserve = false;
+                passage
+                    .step(
+                        &mut room,
+                        &map,
+                        idle,
+                        GripInput::default(),
+                        DashButtons::default(),
+                    )
+                    .unwrap();
+                assert!(!passage.reserve);
+
+                // Exercise the real Spawned branch without inventing a hazard.
+                room.recovery = super::super::Recovery::Absent {
+                    ticks: 1,
+                    spawn: RoomRun::spawn_at(&map, ONWARD, 0).unwrap(),
+                    fell: false,
+                };
+                let (_, step) = passage
+                    .step(
+                        &mut room,
+                        &map,
+                        idle,
+                        GripInput::default(),
+                        DashButtons::default(),
+                    )
+                    .unwrap();
+                assert_eq!(step, LifecycleEvent::Spawned);
+                assert!(passage.reserve);
+                assert_eq!(room.spring_rectangles().count(), 0);
+                assert!(!room.floor_springs.as_ref().unwrap().wall_launched);
+                for remaining in (0..=super::super::RESPAWN_LOCK_TICKS).rev() {
+                    let (_, event) = passage
+                        .step(
+                            &mut room,
+                            &map,
+                            idle,
+                            GripInput::default(),
+                            DashButtons::default(),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        event,
+                        if remaining == 0 {
+                            LifecycleEvent::ControlsReady
+                        } else {
+                            LifecycleEvent::Recovering
+                        }
+                    );
+                }
+                room.actor = NormalLocomotion {
+                    horizontal: PixelAxis::new(1110),
+                    horizontal_speed: 0.0,
+                    vertical: NormalVertical::new(PixelAxis::new(108), 0.0),
+                };
+                passage.reserve = false;
+                passage
+                    .step(
+                        &mut room,
+                        &map,
+                        idle,
+                        GripInput::default(),
+                        DashButtons::default(),
+                    )
+                    .unwrap();
+                assert_eq!(room.actor.horizontal_speed, sign as f32 * 240.0);
+                assert!(passage.reserve);
+            }
         }
     }
 
