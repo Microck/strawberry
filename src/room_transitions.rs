@@ -1194,3 +1194,235 @@ mod lateral_retry_tests {
         panic!("no actual spike retry");
     }
 }
+
+#[cfg(test)]
+mod ordinary_retry_redirect_tests {
+    use crate::{
+        locomotion::NormalLocomotion,
+        map::{Map, Node, Value},
+        movement::PixelAxis,
+        room_run::{GripInput, LifecycleEvent, RoomInput, RoomRun, SideExit},
+        vertical::NormalVertical,
+    };
+
+    fn node(
+        name: &'static str,
+        attrs: &[(&'static str, i32)],
+        children: Vec<Node<'static>>,
+    ) -> Node<'static> {
+        Node {
+            name,
+            attributes: attrs
+                .iter()
+                .map(|(key, value)| (*key, Value::Int(*value)))
+                .collect(),
+            children,
+        }
+    }
+    fn pos(name: &'static str, x: i32, y: i32) -> Node<'static> {
+        node(name, &[("x", x), ("y", y)], vec![])
+    }
+    fn named_room(
+        name: &'static str,
+        x: i32,
+        y: i32,
+        children: Vec<Node<'static>>,
+    ) -> Node<'static> {
+        let mut room = node(
+            "level",
+            &[("x", x), ("y", y), ("width", 128), ("height", 64)],
+            children,
+        );
+        room.attributes.push(("name", Value::Text(name.into())));
+        room
+    }
+    fn tiles(head_wall: bool) -> Node<'static> {
+        Node {
+            name: "solids",
+            attributes: vec![(
+                "innerText",
+                Value::Text(
+                    format!(
+                        "\n\n\n\n\n{}\n{}",
+                        if head_wall { "000000000000001" } else { "" },
+                        "1".repeat(16)
+                    )
+                    .into(),
+                ),
+            )],
+            children: vec![],
+        }
+    }
+    fn spike(x: i32) -> Node<'static> {
+        node("spikesUp", &[("x", x), ("y", 48), ("width", 8)], vec![])
+    }
+    #[derive(Clone, Copy, Debug)]
+    enum Target {
+        Clear,
+        HeadWall,
+        Spike,
+    }
+
+    fn fixture(
+        side: SideExit,
+        target: Target,
+        overlap: bool,
+    ) -> (Map<'static>, NormalLocomotion, [i32; 2]) {
+        let (source, x, y, actor) = match side {
+            SideExit::Right => (
+                named_room("lvl_origin", 0, 0, vec![tiles(false)]),
+                128,
+                0,
+                actor(104, 48, 0.),
+            ),
+            SideExit::Down => (
+                named_room("lvl_origin", 0, 0, vec![]),
+                0,
+                64,
+                actor(16, 63, 160.),
+            ),
+            _ => unreachable!(),
+        };
+        let mut entities = vec![pos("player", 16, 48), pos("player", 109, 48), spike(56)];
+        if matches!(target, Target::Spike) {
+            entities.push(spike(105));
+        }
+        let triggers = vec![node(
+            "changeRespawnTrigger",
+            &[
+                ("x", if overlap { 24 } else { 96 }),
+                ("y", 24),
+                ("width", 8),
+                ("height", 24),
+            ],
+            vec![pos("node", 109, 48)],
+        )];
+        let receiver = named_room(
+            "lvl_receiver",
+            x,
+            y,
+            vec![
+                tiles(matches!(target, Target::HeadWall)),
+                node("entities", &[], entities),
+                node("triggers", &[], triggers),
+            ],
+        );
+        (
+            Map {
+                name: "synthetic-ordinary-retry",
+                root: node(
+                    "Map",
+                    &[],
+                    vec![node("levels", &[], vec![source, receiver])],
+                ),
+            },
+            actor,
+            [x, y],
+        )
+    }
+
+    fn actor(x: i32, y: i32, vy: f32) -> NormalLocomotion {
+        NormalLocomotion {
+            horizontal: PixelAxis::new(x),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(y), vy),
+        }
+    }
+    fn step(room: &mut RoomRun, map: &Map<'_>, code: u8) -> (Option<SideExit>, LifecycleEvent) {
+        let (tick, phase) = room
+            .step_with_dash_lifecycle(
+                map,
+                RoomInput::from_code(code).unwrap(),
+                GripInput::default(),
+                false,
+            )
+            .unwrap();
+        (tick.side_exit, phase)
+    }
+
+    fn check(side: SideExit, target: Target, overlap: bool, expect_local_x: i32) {
+        let (map, actor, [x, y]) = fixture(side, target, overlap);
+        let mut source = RoomRun::load(&map, "lvl_origin", actor).unwrap();
+        source.enable_ordinary_dash();
+        source.enable_timed_side_handoffs();
+        let mut arrival = None;
+        for _ in 0..60 {
+            let (exit, phase) = step(
+                &mut source,
+                &map,
+                if side == SideExit::Right { b'2' } else { b'0' },
+            );
+            assert_eq!(phase, LifecycleEvent::Active);
+            if let Some(exit) = exit {
+                assert_eq!(exit, side);
+                arrival = Some(source.enter_side_room(&map, exit).unwrap());
+                break;
+            }
+        }
+        let mut room = arrival.expect("ordinary physical handoff");
+        assert_eq!(room.name, "lvl_receiver");
+        room.enable_spike_respawn(&map).unwrap();
+        assert_eq!(room.spike_respawn_point(), Some([x + 16, y + 48]));
+        for _ in 0..40 {
+            assert_eq!(step(&mut room, &map, b'2'), (None, LifecycleEvent::Active));
+            assert_eq!(
+                room.spike_respawn_point(),
+                Some([x + 16, y + 48]),
+                "redirect during locked handoff"
+            );
+        }
+        let mut died = false;
+        for _ in 0..200 {
+            let (exit, phase) = step(&mut room, &map, if died { b'0' } else { b'2' });
+            assert_eq!(exit, None);
+            match phase {
+                LifecycleEvent::Died => {
+                    assert!(!died);
+                    assert!(!room.is_fall_respawn());
+                    died = true;
+                }
+                LifecycleEvent::Spawned => {
+                    assert!(died, "must have physically hit the independent route spike");
+                    assert_eq!(
+                        [
+                            room.actor.horizontal.position(),
+                            room.actor.vertical.axis.position()
+                        ],
+                        [x + expect_local_x, y + 48],
+                        "{side:?} {target:?} overlap={overlap}"
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("no spike death and respawn for {side:?} {target:?} overlap={overlap}");
+    }
+
+    #[test]
+    fn horizontal_clear_redirect_and_miss_keep_behaving() {
+        check(SideExit::Right, Target::Clear, true, 109);
+        check(SideExit::Right, Target::Clear, false, 16);
+    }
+    #[test]
+    fn downward_clear_redirect_and_miss_keep_behaving() {
+        check(SideExit::Down, Target::Clear, true, 109);
+        check(SideExit::Down, Target::Clear, false, 16);
+    }
+    #[test]
+    fn horizontal_rejects_partially_obstructed_retry() {
+        check(SideExit::Right, Target::HeadWall, true, 16);
+    }
+    #[test]
+    fn downward_rejects_partially_obstructed_retry() {
+        check(SideExit::Down, Target::HeadWall, true, 16);
+    }
+    #[test]
+    fn horizontal_rejects_retry_on_spike() {
+        check(SideExit::Right, Target::Spike, true, 16);
+    }
+    #[test]
+    fn downward_rejects_retry_on_spike() {
+        check(SideExit::Down, Target::Spike, true, 16);
+    }
+}

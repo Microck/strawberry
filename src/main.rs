@@ -162,8 +162,10 @@ fn replay_room(
     let mut out = io::BufWriter::new(io::stdout().lock());
     let write_error = |e: io::Error| format!("writing replay: {e}");
     let mut columns = "tick\tx\ty\tvx-bits\tvy-bits\tcarry-x-bits\tcarry-y-bits\tblocked-x\tblocked-y\tgrounded\texit".to_string();
-    if with_grip {
+    if follow {
         columns.insert_str(0, "room\t");
+    }
+    if with_grip {
         columns.push_str("\tattached\tstamina-bits");
     }
     if story {
