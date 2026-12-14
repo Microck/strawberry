@@ -217,8 +217,8 @@ impl RidgeMover {
     }
 
     // A blocked forward step can use a small perpendicular correction.
-    // Probe the destination before moving either axis; keep the two exact
-    // displacements separate for riders and nearby actors.
+    // Both the lateral path and forward destination must be clear. Keep
+    // the two displacements separate for riders and nearby actors.
     fn try_corner(&mut self, blocked: impl Fn(SolidRect) -> bool) -> Option<Option<SolidRect>> {
         let secondary = 1 - self.primary;
         let start = self.offset.map(PixelAxis::position);
@@ -228,6 +228,13 @@ impl RidgeMover {
                 next[self.primary] += self.sign;
                 next[secondary] += side;
                 if next.iter().any(|v| v.unsigned_abs() > 32_768) || blocked(self.at(next)) {
+                    continue;
+                }
+                if (1..=amount).any(|distance| {
+                    let mut lateral = start;
+                    lateral[secondary] += distance * side.signum();
+                    blocked(self.at(lateral))
+                }) {
                     continue;
                 }
                 self.offset[secondary] =
@@ -398,5 +405,159 @@ mod tests {
             assert_eq!(mover.solid(), Some(home));
         }
         assert!(matches!(mover.phase, Phase::Breaking(_)));
+    }
+
+    #[test]
+    fn vertical_corner_intermediate_clearance() {
+        for sign in [-1, 1] {
+            for rear in [false, true] {
+                let mut mover = block(false);
+                mover.primary = 1;
+                mover.sign = sign;
+                mover.speed = 60.0;
+                mover.phase = Phase::Moving;
+                let home = mover.home();
+                let blocked = |rect: SolidRect| {
+                    let x = rect.left - home.left;
+                    let y = rect.top - home.top;
+                    (y * sign > 0 && x.abs() < 2) || (rear && y == 0 && x.abs() == 1)
+                };
+                let path = mover
+                    .step(true, None, REFERENCE_DT, blocked, away(), |_, _| false)
+                    .unwrap();
+                if rear {
+                    assert_eq!(mover.solid(), Some(home), "vertical sign {sign}");
+                } else {
+                    assert_eq!(path[1].unwrap().left, home.left + 2);
+                    let arrived = mover.solid().unwrap();
+                    assert_eq!(
+                        (arrived.left, arrived.top),
+                        (home.left + 2, home.top + sign)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod corner_in_room {
+    use crate::{
+        locomotion::NormalLocomotion,
+        map::{Map, Node, Value},
+        movement::PixelAxis,
+        room_run::{GripInput, LifecycleEvent, RoomInput, RoomRun},
+        vertical::NormalVertical,
+    };
+
+    #[test]
+    fn corner_correction_requires_clear_lateral_leg_in_both_directions() {
+        let cases = [
+            ("Right", [56, -40], 23, 5, 2, 1),
+            ("Left", [-72, 56], 40, 4, 7, -1),
+        ];
+        let mut unintended = vec![];
+        for (dir, origin, left, ahead, behind, sign) in cases {
+            for (rear_tile, mounted) in [(false, true), (true, false), (true, true)] {
+                let mut solids = [['0'; 12]; 12];
+                solids[2][ahead] = '1';
+                if rear_tile {
+                    solids[5][behind] = '1';
+                }
+                solids[10].fill('1');
+                let tiles = solids
+                    .into_iter()
+                    .map(|r| r.into_iter().collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let room = Node {
+                    name: "level",
+                    attributes: vec![
+                        ("name", Value::Text("lvl_invented".into())),
+                        ("x", Value::Int(origin[0])),
+                        ("y", Value::Int(origin[1])),
+                        ("width", Value::Int(96)),
+                        ("height", Value::Int(96)),
+                    ],
+                    children: vec![
+                        Node {
+                            name: "solids",
+                            attributes: vec![("innerText", Value::Text(tiles.into()))],
+                            children: vec![],
+                        },
+                        Node {
+                            name: "entities",
+                            attributes: vec![],
+                            children: vec![Node {
+                                name: "moveBlock",
+                                attributes: vec![
+                                    ("x", Value::Int(left)),
+                                    ("y", Value::Int(22)),
+                                    ("width", Value::Int(17)),
+                                    ("height", Value::Int(17)),
+                                    ("direction", Value::Text(dir.into())),
+                                ],
+                                children: vec![],
+                            }],
+                        },
+                    ],
+                };
+                let map = Map {
+                    name: "arrow-corner-synthetic",
+                    root: Node {
+                        name: "Map",
+                        attributes: vec![],
+                        children: vec![Node {
+                            name: "levels",
+                            attributes: vec![],
+                            children: vec![room],
+                        }],
+                    },
+                };
+                let mut run = RoomRun::load(
+                    &map,
+                    "lvl_invented",
+                    NormalLocomotion {
+                        horizontal: PixelAxis::new(origin[0] + if mounted { left + 8 } else { 80 }),
+                        horizontal_speed: 0.0,
+                        vertical: NormalVertical::new(
+                            PixelAxis::new(origin[1] + if mounted { 22 } else { 80 }),
+                            0.0,
+                        ),
+                    },
+                )
+                .unwrap();
+                let home = run.ridge_mover_rectangles().next().unwrap();
+                let mut moved = None;
+                for tick in 1..=28 {
+                    let event = run
+                        .step_with_lifecycle(
+                            &map,
+                            RoomInput::from_code(b'0').unwrap(),
+                            GripInput::default(),
+                        )
+                        .unwrap()
+                        .1;
+                    assert_eq!(event, LifecycleEvent::Active);
+                    let pos = run.ridge_mover_rectangles().next().unwrap();
+                    if pos != home {
+                        moved = Some((tick, pos[0] - home[0], pos[1] - home[1]));
+                        assert_eq!(i64::from(run.actor.vertical.axis.position()), pos[1]);
+                        break;
+                    }
+                }
+                if !rear_tile {
+                    assert_eq!(moved.map(|(_, dx, dy)| (dx, dy)), Some((sign, 2)));
+                } else if !mounted {
+                    assert_eq!(moved, None);
+                } else if let Some(first) = moved {
+                    unintended.push((dir, first));
+                }
+            }
+        }
+        assert!(
+            unintended.is_empty(),
+            "first through-solid correction (tick, dx, dy): {unintended:?}"
+        );
     }
 }
