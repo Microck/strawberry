@@ -13,6 +13,8 @@ use super::{
     WIDTH, WINDOW_CENTERED, WINDOW_RESIZABLE,
 };
 
+const SCAN_KP_ENTER: i32 = 88; // SDL_SCANCODE_KP_ENTER
+
 const LABELS: [&str; PLAYABLE_CHAPTERS] = [
     "Prologue",
     "Forsaken City",
@@ -45,7 +47,7 @@ fn keyboard_action(kind: u32, bytes: &[u8; 56]) -> Option<MenuAction> {
     match i32::from_ne_bytes(bytes[16..20].try_into().unwrap()) {
         SCAN_UP => Some(MenuAction::Up),
         SCAN_DOWN => Some(MenuAction::Down),
-        SCAN_RETURN => Some(MenuAction::Confirm),
+        SCAN_RETURN | SCAN_KP_ENTER => Some(MenuAction::Confirm),
         SCAN_ESCAPE => Some(MenuAction::Cancel),
         _ => None,
     }
@@ -377,5 +379,25 @@ pub(crate) fn select(content: &Path, mut cursor: ChapterCursor) -> Result<Option
             cursor,
             pads.as_ref().is_some_and(gamepad::Gamepads::connected),
         )?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_enter_keys_confirm_only_on_fresh_keydown() {
+        for scan in [SCAN_RETURN, SCAN_KP_ENTER] {
+            let mut bytes = [0; 56];
+            bytes[16..20].copy_from_slice(&scan.to_ne_bytes());
+            assert_eq!(
+                keyboard_action(EVENT_KEY_DOWN, &bytes),
+                Some(MenuAction::Confirm)
+            );
+            assert_eq!(keyboard_action(super::super::EVENT_KEY_UP, &bytes), None);
+            bytes[13] = 1;
+            assert_eq!(keyboard_action(EVENT_KEY_DOWN, &bytes), None);
+        }
     }
 }
