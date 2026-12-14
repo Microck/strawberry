@@ -15,6 +15,39 @@ use super::{
 
 const SCAN_KP_ENTER: i32 = 88; // SDL_SCANCODE_KP_ENTER
 
+const WINDOW_INPUT_FOCUS: u32 = 0x0000_0200; // SDL_WINDOW_INPUT_FOCUS
+
+extern "C" {
+    fn SDL_GetWindowID(window: *mut std::ffi::c_void) -> u32;
+    fn SDL_GetWindowFlags(window: *mut std::ffi::c_void) -> u32;
+}
+
+struct PickerFocus {
+    window_id: u32,
+    focused: bool,
+}
+
+impl PickerFocus {
+    fn owns(&self, bytes: &[u8; 56]) -> bool {
+        self.window_id != 0
+            && u32::from_ne_bytes(bytes[8..12].try_into().unwrap()) == self.window_id
+    }
+
+    fn observe(&mut self, kind: u32, bytes: &[u8; 56]) {
+        if kind == super::EVENT_WINDOW && self.owns(bytes) {
+            match bytes[12] {
+                super::FOCUS_GAINED => self.focused = true,
+                super::FOCUS_LOST => self.focused = false,
+                _ => {}
+            }
+        }
+    }
+
+    fn permits(&self, action: MenuAction) -> bool {
+        self.focused || !matches!(action, MenuAction::Confirm | MenuAction::Cancel)
+    }
+}
+
 const LABELS: [&str; PLAYABLE_CHAPTERS] = [
     "Prologue",
     "Forsaken City",
@@ -328,6 +361,10 @@ pub(crate) fn select(content: &Path, mut cursor: ChapterCursor) -> Result<Option
         })
         .ok_or_else(sdl_error)?,
     );
+    let mut focus = PickerFocus {
+        window_id: unsafe { SDL_GetWindowID(window.0.as_ptr()) },
+        focused: unsafe { SDL_GetWindowFlags(window.0.as_ptr()) } & WINDOW_INPUT_FOCUS != 0,
+    };
     let renderer = Renderer(
         NonNull::new(unsafe { SDL_CreateRenderer(window.0.as_ptr(), -1, RENDER_SOFTWARE) })
             .ok_or_else(sdl_error)?,
@@ -348,8 +385,16 @@ pub(crate) fn select(content: &Path, mut cursor: ChapterCursor) -> Result<Option
             if kind == EVENT_QUIT {
                 return Ok(None);
             }
-            let action = keyboard_action(kind, &bytes)
-                .or_else(|| pads.as_mut().and_then(|pads| pads.action(kind, &bytes)));
+            focus.observe(kind, &bytes);
+            let key = if focus.owns(&bytes) {
+                keyboard_action(kind, &bytes)
+            } else {
+                None
+            };
+            // Always consume controller edges and hotplug updates, even when
+            // this window cannot accept a selection or cancellation.
+            let pad = pads.as_mut().and_then(|pads| pads.action(kind, &bytes));
+            let action = key.or(pad).filter(|&action| focus.permits(action));
             match action {
                 Some(MenuAction::Cancel) => return Ok(None),
                 Some(MenuAction::Confirm) => return Ok(Some(cursor.selected())),
@@ -385,6 +430,32 @@ pub(crate) fn select(content: &Path, mut cursor: ChapterCursor) -> Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_owned_window_events_change_terminal_admission() {
+        let mut focus = PickerFocus {
+            window_id: 7,
+            focused: false,
+        };
+        let mut bytes = [0; 56];
+        let terminal = [MenuAction::Confirm, MenuAction::Cancel];
+        for (window, event, focused) in [
+            (0_u32, super::super::FOCUS_GAINED, false),
+            (8, super::super::FOCUS_GAINED, false),
+            (7, super::super::FOCUS_GAINED, true),
+            (8, super::super::FOCUS_LOST, true),
+            (7, super::super::FOCUS_LOST, false),
+        ] {
+            bytes[8..12].copy_from_slice(&window.to_ne_bytes());
+            bytes[12] = event;
+            assert_eq!(focus.owns(&bytes), window == 7);
+            focus.observe(super::super::EVENT_WINDOW, &bytes);
+            assert!(terminal
+                .into_iter()
+                .all(|action| focus.permits(action) == focused));
+            assert!(focus.permits(MenuAction::Up));
+        }
+    }
 
     #[test]
     fn both_enter_keys_confirm_only_on_fresh_keydown() {
