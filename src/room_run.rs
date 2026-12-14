@@ -593,6 +593,7 @@ pub struct RoomRun {
     red_boosters: Vec<room_booster::RedBooster>,
     active_red_booster: Option<usize>,
     carried_red_booster: Option<room_booster::RedPhase>,
+    temple_c10_gate: Option<room_temple_gate::TempleC10Gate>,
     temple_gate: Option<room_temple_gate::TemplePassage>,
     temple_behind_gate: Option<room_temple_gate::TempleBehindGate>,
     temple_b16_floor_switches: [Option<room_temple_gate::TempleFloorButton>; 2],
@@ -899,6 +900,15 @@ impl RoomRun {
             }))
         .then(|| Some((bounds.left.checked_add(860)?, bounds.top.checked_add(128)?)))
         .flatten();
+        let temple_c10_gate = if (map.name, name) == ("5-MirrorTemple", "lvl_c-10") {
+            room_temple_gate::TempleC10Gate::load(
+                room,
+                bounds.right.saturating_sub(bounds.left),
+                bounds.bottom.saturating_sub(bounds.top),
+            )
+        } else {
+            None
+        };
         let temple_gate = match (map.name, name) {
             ("5-MirrorTemple", "lvl_a-00") => room_temple_gate::TemplePassage::load(room)?,
             ("5-MirrorTemple", "lvl_b-09") => room_temple_gate::TemplePassage::load_b09(room),
@@ -938,6 +948,9 @@ impl RoomRun {
         }
         if let Some(gates) = &temple_ceiling {
             collision.temple_passage_solids = gates.solids();
+        }
+        if let Some(gate) = &temple_c10_gate {
+            collision.temple_passage_solids[0] = gate.solid();
         }
         let temple_b16_floor_switches = if map.name == "5-MirrorTemple" && name == "lvl_b-16" {
             [32, 272].map(|x| room_temple_gate::TempleFloorButton::load_b16(room, x))
@@ -1106,6 +1119,7 @@ impl RoomRun {
             active_red_booster: None,
             carried_red_booster: None,
             boost_auto_pause: false,
+            temple_c10_gate,
             temple_gate,
             temple_behind_gate,
             temple_b16_floor_switches,
@@ -1360,11 +1374,18 @@ impl RoomRun {
     /// Drive the first authored scene's entry and scripted settling.
     /// Cues must be supplied by the caller; this method does not render dialogue.
     pub fn step_with_story(&mut self, input: RoomInput, grip: GripInput) -> Option<RoomTick> {
+        let eligible = self.c10_direct_update_eligible();
+        let row = self.step_story_motion(input, grip)?;
+        self.advance_c10_gate_after_motion(&row, eligible);
+        Some(row)
+    }
+
+    fn step_story_motion(&mut self, input: RoomInput, grip: GripInput) -> Option<RoomTick> {
         if self.ended || !self.in_bounds() {
             return None;
         }
         if self.story_completed || !self.encounter.is_some_and(Encounter::locked) {
-            let tick = self.step_with_grip(input, grip)?;
+            let tick = self.step_grip_motion(input, grip)?;
             let x = self.actor.horizontal.position();
             let y = self.actor.vertical.axis.position();
             if let Some(encounter) = self.encounter.as_mut().filter(|_| !self.story_completed) {
@@ -3117,7 +3138,7 @@ impl RoomRun {
         dash_pressed: bool,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
         self.advance_lifecycle(map, input, grip, dash_pressed, |runner, input, grip| {
-            runner.step_with_dash(input, grip, dash_pressed)
+            runner.step_dash_motion(input, grip, dash_pressed, None)
         })
     }
 
@@ -3154,7 +3175,7 @@ impl RoomRun {
             input,
             grip,
             buttons.ordinary.pressed,
-            |runner, input, grip| runner.step_dash_button(input, grip, false, Some(buttons)),
+            |runner, input, grip| runner.step_dash_motion(input, grip, false, Some(buttons)),
         )
     }
 
@@ -3591,7 +3612,7 @@ impl RoomRun {
         input: RoomInput,
         grip: GripInput,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
-        self.advance_lifecycle(map, input, grip, false, Self::step_with_story)
+        self.advance_lifecycle(map, input, grip, false, Self::step_story_motion)
     }
 
     /// Run the measured bridge lifecycle without enabling scripted story cues.
@@ -3601,7 +3622,7 @@ impl RoomRun {
         input: RoomInput,
         grip: GripInput,
     ) -> Result<(RoomTick, LifecycleEvent), TerrainError> {
-        self.advance_lifecycle(map, input, grip, false, Self::step_with_grip)
+        self.advance_lifecycle(map, input, grip, false, Self::step_grip_motion)
     }
 
     /// Optional prologue preview. Detect the authored bird and bring the
@@ -4467,6 +4488,7 @@ impl RoomRun {
                     self.advance_falling_blocks()?;
                 }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
+                    self.advance_c10_gate_after_motion(&row, true);
                     self.advance_switch_gate()?;
                     self.update_spike_checkpoint();
                     if row.motion.before_move_grounded
@@ -5582,7 +5604,14 @@ impl RoomRun {
     /// Drive ordinary movement and stationary-wall grip. Dynamic surfaces,
     /// jump/dash from a grip, and special regrabs are not supported.
     pub fn step_with_grip(&mut self, input: RoomInput, grip_input: GripInput) -> Option<RoomTick> {
-        self.step_with_grip_dt(input, grip_input, REFERENCE_DT, false)
+        let eligible = self.c10_direct_update_eligible();
+        let row = self.step_grip_motion(input, grip_input)?;
+        self.advance_c10_gate_after_motion(&row, eligible);
+        Some(row)
+    }
+
+    fn step_grip_motion(&mut self, input: RoomInput, grip: GripInput) -> Option<RoomTick> {
+        self.step_with_grip_dt(input, grip, REFERENCE_DT, false)
     }
 
     /// Turn on the stationary-room dash preview, independent of scripted scenes.
@@ -5607,7 +5636,26 @@ impl RoomRun {
         grip: GripInput,
         pressed: bool,
     ) -> Option<RoomTick> {
-        self.step_dash_button(input, grip, pressed, None)
+        let eligible = self.c10_direct_update_eligible();
+        let row = self.step_dash_motion(input, grip, pressed, None)?;
+        self.advance_c10_gate_after_motion(&row, eligible);
+        Some(row)
+    }
+
+    // The lifecycle supplies its own settled-world update. In particular,
+    // a dash call without a dash owner must not re-enter the public grip wrapper.
+    fn step_dash_motion(
+        &mut self,
+        input: RoomInput,
+        grip: GripInput,
+        pressed: bool,
+        buttons: Option<DashButtons>,
+    ) -> Option<RoomTick> {
+        if self.ordinary_dash.is_none() {
+            self.step_grip_motion(input, grip)
+        } else {
+            self.step_dash_button(input, grip, pressed, buttons)
+        }
     }
 
     fn step_dream_flight(
