@@ -1509,6 +1509,14 @@ struct Keys {
 }
 
 impl Keys {
+    fn capture_confirm(&mut self, held: bool, repeat: bool, focused: bool, linked_result: bool) {
+        // Focus changes later in this event drain cannot make a background
+        // press eligible. Always accept release so it cannot leave a held key.
+        if !held || focused || !linked_result {
+            self.set_confirm(held, repeat);
+        }
+    }
+
     fn set_confirm(&mut self, held: bool, repeat: bool) {
         self.confirm_edge |= held && !self.confirm && !repeat;
         self.confirm = held;
@@ -2364,7 +2372,12 @@ pub fn play(
                                 keys.jump = held;
                             }
                         }
-                        SCAN_RETURN if !ridge_first => keys.set_confirm(held, bytes[13] != 0),
+                        SCAN_RETURN if !ridge_first => keys.capture_confirm(
+                            held,
+                            repeat,
+                            pause_focused,
+                            campaign && exit.completed,
+                        ),
                         SCAN_X => keys.set_dash(held, bytes[13] != 0),
                         SCAN_C => keys.set_crouch_dash(held, bytes[13] != 0),
                         SCAN_UP => keys.up = held,
@@ -4199,6 +4212,28 @@ mod tests {
         keys.set_confirm(false, false);
         keys.set_confirm(true, false);
         assert!(keys.confirm_edge);
+    }
+
+    #[test]
+    fn linked_result_confirm_only_admits_fresh_focused_presses() {
+        let mut keys = Keys::default();
+        keys.capture_confirm(true, false, false, true);
+        assert!(!keys.confirm);
+        assert!(!keys.confirm_edge);
+
+        keys.capture_confirm(true, false, true, true);
+        assert!(keys.confirm);
+        assert!(std::mem::take(&mut keys.confirm_edge));
+        keys.capture_confirm(true, true, true, true);
+        assert!(!keys.confirm_edge);
+        keys.capture_confirm(false, false, false, true);
+        assert!(!keys.confirm);
+        keys.capture_confirm(true, false, true, true);
+        assert!(std::mem::take(&mut keys.confirm_edge));
+
+        let mut standalone = Keys::default();
+        standalone.capture_confirm(true, false, false, false);
+        assert!(standalone.confirm_edge);
     }
 
     #[test]
