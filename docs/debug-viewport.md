@@ -40,6 +40,13 @@ Use `play-route` with the same arguments to follow an unobstructed
 side exit. The debug camera switches to the next room immediately.
 This does not reproduce the original transition animation or timing.
 
+In live ordinary-dash gameplay, P pauses. Release P and press it again
+once the pause card is shown to resume the same room and player. Release
+held gameplay keys and press them again to move after resuming. Chapter
+results do not open the ordinary pause card. This pause does not save
+anything. Escape still closes the viewport, and the separate Old Site
+Save & Quit option keeps its own controls.
+
 Select an installed B- or C-side for a staged geometry preview without
 typing room names or coordinates:
 
