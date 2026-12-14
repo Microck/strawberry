@@ -1660,6 +1660,10 @@ pub(super) struct PreviewExit {
     pub(super) advance: bool,
 }
 
+fn accepts_room_reset(held: bool, repeat: bool, campaign: bool, exit: &PreviewExit) -> bool {
+    held && !repeat && !(campaign && exit.completed)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TempleBRedStop {
     Continue,
@@ -2367,11 +2371,7 @@ pub fn play(
                         SCAN_DOWN => keys.down = held,
                         SCAN_LEFT_SHIFT => keys.left_shift = held,
                         SCAN_RIGHT_SHIFT => keys.right_shift = held,
-                        SCAN_R
-                            if held
-                                && bytes[13] == 0
-                                && !(campaign && exit.completed && ridge_results_age.is_some()) =>
-                        {
+                        SCAN_R if accepts_room_reset(held, repeat, campaign, &exit) => {
                             heart_cue.retire();
                             registration = None;
                             earned = None;
@@ -4172,6 +4172,34 @@ fn preview_terminal_title(side_exit: Option<SideExit>) -> &'static CStr {
 mod tests {
     use super::*;
     use strawberry_parity::atlas::SpriteRect;
+
+    #[test]
+    fn earned_linked_result_keeps_its_room_until_fresh_confirm_or_close() {
+        for campaign in [false, true] {
+            for completed in [false, true] {
+                let exit = PreviewExit {
+                    completed,
+                    ..Default::default()
+                };
+                for held in [false, true] {
+                    for repeat in [false, true] {
+                        assert_eq!(
+                            accepts_room_reset(held, repeat, campaign, &exit),
+                            held && !repeat && (!campaign || !completed)
+                        );
+                    }
+                }
+                assert_eq!(exit.completed, completed);
+                assert!(!exit.advance);
+            }
+        }
+        let mut keys = Keys::default();
+        keys.set_confirm(true, true);
+        assert!(!keys.confirm_edge);
+        keys.set_confirm(false, false);
+        keys.set_confirm(true, false);
+        assert!(keys.confirm_edge);
+    }
 
     #[test]
     fn terminal_title_distinguishes_no_side_exit() {
