@@ -593,7 +593,7 @@ pub struct RoomRun {
     red_boosters: Vec<room_booster::RedBooster>,
     active_red_booster: Option<usize>,
     carried_red_booster: Option<room_booster::RedPhase>,
-    temple_c10_gate: Option<crate::room_temple_c10_switch::TempleC10Gate>,
+    temple_c10_gate: Option<room_temple_gate::TempleC10Gate>,
     temple_gate: Option<room_temple_gate::TemplePassage>,
     temple_behind_gate: Option<room_temple_gate::TempleBehindGate>,
     temple_b16_floor_switches: [Option<room_temple_gate::TempleFloorButton>; 2],
@@ -901,7 +901,7 @@ impl RoomRun {
         .then(|| Some((bounds.left.checked_add(860)?, bounds.top.checked_add(128)?)))
         .flatten();
         let temple_c10_gate = if (map.name, name) == ("5-MirrorTemple", "lvl_c-10") {
-            crate::room_temple_c10_switch::TempleC10Gate::load(
+            room_temple_gate::TempleC10Gate::load(
                 room,
                 bounds.right.saturating_sub(bounds.left),
                 bounds.bottom.saturating_sub(bounds.top),

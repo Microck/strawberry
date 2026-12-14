@@ -1682,6 +1682,304 @@ impl RoomRun {
     }
 }
 
+pub(super) use c10::TempleC10Gate;
+
+mod c10 {
+    //! Room-visit owner for the central Mirror Temple touch-switch gate.
+
+    use crate::{
+        map::{Node, Value},
+        room_collision::{coord, SolidRect},
+    };
+
+    const RADIUS: i64 = 15;
+    const READY_SECONDS: f32 = 0.5;
+    const OPEN_SECONDS: f32 = 0.2;
+
+    #[derive(Clone, Copy)]
+    enum GatePhase {
+        Collecting(u8),
+        PendingStart,
+        Waiting(f32),
+        Opening(f32),
+        Open,
+    }
+
+    pub(crate) struct TempleC10Gate {
+        closed: SolidRect,
+        switches: Option<[[i32; 2]; 2]>,
+        phase: GatePhase,
+    }
+
+    impl TempleC10Gate {
+        pub(crate) fn load(room: &Node<'_>, width: i32, height: i32) -> Option<Self> {
+            let entities = room
+                .children
+                .iter()
+                .filter(|n| n.name == "entities")
+                .flat_map(|g| &g.children);
+            let mut gates = entities.clone().filter(|n| {
+                n.name == "templeGate"
+                    && n.attributes.iter().any(|(key, value)| {
+                        *key == "type"
+                            && matches!(value, Value::Text(kind) if kind == "TouchSwitches")
+                    })
+            });
+            let gate = gates.next()?;
+            if gates.next().is_some()
+                || gate.attributes.iter().filter(|(k, _)| *k == "type").count() != 1
+            {
+                return None;
+            }
+            let number = |n: &Node<'_>, key: &str| {
+                (n.attributes.iter().filter(|(k, _)| *k == key).count() == 1)
+                    .then(|| coord(n, key))
+                    .flatten()
+            };
+            let left = number(gate, "x")?;
+            let top = number(gate, "y")?;
+            let h = number(gate, "height")?;
+            let right = left.checked_add(8)?;
+            let bottom = top.checked_add(h)?;
+            if left < 0 || top < 0 || h <= 0 || right > width || bottom > height {
+                return None;
+            }
+            let mut switches = entities.filter(|n| n.name == "touchSwitch");
+            let owner = |switch: &Node<'_>| {
+                let id = number(switch, "id")?;
+                let x = number(switch, "x")?;
+                let y = number(switch, "y")?;
+                (id >= 0 && (0..width).contains(&x) && (0..height).contains(&y))
+                    .then_some((id, [x, y]))
+            };
+            let mut pair = || -> Option<[[i32; 2]; 2]> {
+                let (a_id, a) = owner(switches.next()?)?;
+                let (b_id, b) = owner(switches.next()?)?;
+                (a_id != b_id && a != b && switches.next().is_none()).then_some([a, b])
+            };
+            Some(Self {
+                closed: SolidRect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                switches: pair(),
+                phase: GatePhase::Collecting(0),
+            })
+        }
+
+        pub(crate) fn solid(&self) -> Option<SolidRect> {
+            (!matches!(self.phase, GatePhase::Open)).then_some(self.closed)
+        }
+
+        pub(crate) fn step(&mut self, standing_feet: Option<[i64; 2]>, dt: f32) {
+            self.phase = match self.phase {
+                GatePhase::Collecting(mut seen) => {
+                    if let (Some(switches), Some([x, y])) = (self.switches, standing_feet) {
+                        for (i, [sx, sy]) in switches.into_iter().enumerate() {
+                            let dx = (i64::from(sx) - x).abs().saturating_sub(4).max(0);
+                            let dy = (y - 11 - i64::from(sy)).max(i64::from(sy) - (y - 2)).max(0);
+                            if dx < RADIUS && dy < RADIUS {
+                                seen |= 1 << i;
+                            }
+                        }
+                    }
+                    if seen == 0b11 {
+                        GatePhase::PendingStart
+                    } else {
+                        GatePhase::Collecting(seen)
+                    }
+                }
+                // The first wait starts on the next live update. After decrementing
+                // either wait, resume its work only on a subsequent live update.
+                GatePhase::PendingStart => GatePhase::Waiting(READY_SECONDS),
+                GatePhase::Waiting(remaining) if remaining <= 0.0 => {
+                    GatePhase::Opening(OPEN_SECONDS)
+                }
+                GatePhase::Waiting(remaining) => GatePhase::Waiting(remaining - dt),
+                GatePhase::Opening(remaining) if remaining <= 0.0 => GatePhase::Open,
+                GatePhase::Opening(remaining) => GatePhase::Opening(remaining - dt),
+                GatePhase::Open => GatePhase::Open,
+            };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use crate::{
+            locomotion::NormalLocomotion,
+            map::{Map, Node, Value},
+            movement::PixelAxis,
+            room_run::{RoomInput, RoomRun},
+            vertical::NormalVertical,
+        };
+
+        fn map() -> Map<'static> {
+            Map {
+                name: "test",
+                root: Node {
+                    name: "Map",
+                    attributes: vec![],
+                    children: vec![Node {
+                        name: "levels",
+                        attributes: vec![],
+                        children: vec![Node {
+                            name: "level",
+                            attributes: vec![
+                                ("name", Value::Text("lvl_test".into())),
+                                ("x", Value::Short(-32)),
+                                ("y", Value::Byte(8)),
+                                ("width", Value::Byte(32)),
+                                ("height", Value::Byte(32)),
+                            ],
+                            children: vec![Node {
+                                name: "solids",
+                                attributes: vec![(
+                                    "innerText",
+                                    Value::Text("0000\n0000\n1111".into()),
+                                )],
+                                children: vec![],
+                            }],
+                        }],
+                    }],
+                },
+            }
+        }
+
+        fn checkpoint(x: i32, y: i32) -> NormalLocomotion {
+            NormalLocomotion {
+                horizontal: PixelAxis::new(x),
+                horizontal_speed: 0.0,
+                vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+            }
+        }
+
+        fn temple_c10_test_map(name: &'static str, pair: &[(i32, i32, i32)]) -> Map<'static> {
+            let mut m = map();
+            m.name = "5-MirrorTemple";
+            let level = &mut m.root.children[0].children[0];
+            level.attributes = vec![
+                ("name", Value::Text(name.into())),
+                ("x", Value::Int(-48)),
+                ("y", Value::Int(-24)),
+                ("width", Value::Int(160)),
+                ("height", Value::Int(64)),
+            ];
+            level.children[0].attributes[0].1 = Value::Text(
+                format!(
+                    "{}{}",
+                    "00000000000000000000\n".repeat(5),
+                    "11111111111111111111"
+                )
+                .into(),
+            );
+            let mut entities = vec![Node {
+                name: "templeGate",
+                attributes: vec![
+                    ("type", Value::Text("TouchSwitches".into())),
+                    ("x", Value::Int(136)),
+                    ("y", Value::Int(8)),
+                    ("height", Value::Int(32)),
+                ],
+                children: vec![],
+            }];
+            entities.extend(pair.iter().map(|&(id, x, y)| Node {
+                name: "touchSwitch",
+                attributes: vec![
+                    ("id", Value::Int(id)),
+                    ("x", Value::Int(x)),
+                    ("y", Value::Int(y)),
+                ],
+                children: vec![],
+            }));
+            level.children.push(Node {
+                name: "entities",
+                attributes: vec![],
+                children: entities,
+            });
+            m
+        }
+
+        fn step_temple_c10(run: &mut RoomRun, m: &Map<'_>, input: u8) {
+            run.step_with_lifecycle(m, RoomInput::from_code(input).unwrap(), Default::default())
+                .unwrap();
+        }
+
+        #[test]
+        fn temple_c10_two_ordinary_switches_open_after_both_waits_and_reload_is_closed() {
+            // This second switch only just overlaps both hurtbox axes at entry.
+            // The overlap is strict but outside a circular radius of 15.
+            let m = temple_c10_test_map("lvl_c-10", &[(3, 32, 34), (9, 96, 52)]);
+            let fresh = || RoomRun::load(&m, "lvl_c-10", checkpoint(-40, 16)).unwrap();
+            let mut run = fresh();
+            let closed = [88, -16, 96, 16];
+            assert_eq!(run.temple_passage_markers().next(), Some(closed));
+            for _ in 0..120 {
+                step_temple_c10(&mut run, &m, b'2');
+                if run.actor.horizontal.position() + 48 > 77 {
+                    break;
+                }
+            }
+            assert!(run.actor.horizontal.position() + 48 > 77);
+            for _ in 0..44 {
+                assert_eq!(run.temple_passage_markers().next(), Some(closed));
+                step_temple_c10(&mut run, &m, b'0');
+            }
+            assert_eq!(run.temple_passage_markers().next(), Some(closed));
+            step_temple_c10(&mut run, &m, b'0');
+            assert_eq!(run.temple_passage_markers().next(), None);
+            for _ in 0..120 {
+                step_temple_c10(&mut run, &m, b'2');
+                if run.actor.horizontal.position() > 96 {
+                    break;
+                }
+            }
+            assert!(run.actor.horizontal.position() > 96);
+            assert_eq!(fresh().temple_passage_markers().next(), Some(closed));
+        }
+
+        #[test]
+        fn temple_c10_tangent_omitted_malformed_and_foreign_bindings_do_not_open() {
+            type Case = (&'static str, &'static [(i32, i32, i32)], bool);
+            let cases: &[Case] = &[
+                ("lvl_c-10", &[(3, 32, 34), (9, 96, 53)], true),
+                ("lvl_c-10", &[(3, 32, 34)], true),
+                ("lvl_c-10", &[(3, 32, 34), (3, 96, 34)], true),
+                ("lvl_c-10", &[(3, 32, 34), (9, 160, 34)], true),
+                ("lvl_c-10", &[(3, 32, 34), (9, 32, 34)], true),
+                ("lvl_c-10", &[(3, 32, 34), (9, 96, 34), (10, 118, 34)], true),
+                ("lvl_c-11", &[(3, 32, 34), (9, 96, 34)], false),
+            ];
+            for &(name, pair, expected_solid) in cases {
+                let m = temple_c10_test_map(name, pair);
+                let mut run = RoomRun::load(&m, name, checkpoint(-40, 16)).unwrap();
+                for _ in 0..120 {
+                    if run.actor.horizontal.position() + 48 > 99 {
+                        break;
+                    }
+                    step_temple_c10(&mut run, &m, b'2');
+                }
+                assert!(run.actor.horizontal.position() + 48 > 99);
+                for _ in 0..60 {
+                    step_temple_c10(&mut run, &m, b'0');
+                }
+                assert_eq!(
+                    run.temple_passage_markers().next().is_some(),
+                    expected_solid,
+                    "{name} {pair:?}"
+                );
+                if expected_solid {
+                    for _ in 0..100 {
+                        step_temple_c10(&mut run, &m, b'2');
+                    }
+                    assert_eq!(run.actor.horizontal.position(), 84, "{name} {pair:?}");
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
