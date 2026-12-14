@@ -193,7 +193,9 @@ macro_rules! wall_spring {
         let r = $r;
         (|| -> Option<()> {
             let d = r.ordinary_dash.as_ref()?;
-            if r.grip.current.is_some()
+            if r.boost_hold.is_some()
+                || r.red_booster_driving()
+                || r.grip.current.is_some()
                 || r.grip.wall_retention.is_some()
                 || r.grip.crouched
                 || r.collider_height() != 11
@@ -220,13 +222,19 @@ macro_rules! wall_spring {
                         .zip(y.checked_sub(r.bounds.top))
                         .is_none_or(|(x, y)| r.collision.blocks_standing(probe, x, y))
             };
-            let v = a.vertical.axis.advance_until_blocked(dy as f32, |y| {
+            // Alignment is an exact translation, not a velocity update.
+            // Sweep a copy and retain both axes' existing fractional carry.
+            let y = a.vertical.axis.position();
+            let v = crate::room_run::carry_solid_rider(&mut a.vertical.axis, y, dy, |y| {
                 blocked(if dy < 0 { P::Up } else { P::Down }, x, y)
             })?;
-            let h = a.horizontal.advance_until_blocked(dx as f32, |x| {
-                blocked(P::Horizontal, x, a.vertical.axis.position())
+            if v != y.checked_add(dy)? {
+                return None;
+            }
+            let h = crate::room_run::carry_solid_rider(&mut a.horizontal, x, dx, |x| {
+                blocked(P::Horizontal, x, v)
             })?;
-            if v.blocked || h.blocked || v.moved != dy || h.moved != dx {
+            if h != x.checked_add(dx)? {
                 return None;
             }
             a.horizontal_speed = if dx > 0 { 240. } else { -240. };
@@ -255,7 +263,12 @@ pub(crate) use wall_spring;
 #[cfg(test)]
 mod wall_tests {
     use super::*;
-    use crate::{movement::PixelAxis, vertical::NormalVertical};
+    use crate::{
+        map::Map,
+        movement::{Direction, PixelAxis},
+        room_run::{DashButtons, GripInput, LifecycleEvent, RoomInput, RoomRun},
+        vertical::NormalVertical,
+    };
 
     #[test]
     fn wall_alignment_keeps_valid_room_positions_and_refuses_atomically() {
@@ -385,6 +398,163 @@ mod wall_tests {
                 assert!(!s.accepts(241. * mul));
                 assert!(s.accepts(-241. * mul));
                 assert!(!s.accepts(f32::NAN));
+            }
+        }
+    }
+
+    fn invented_spring_room(kind: &str, with_wall: bool, booster: Option<bool>) -> Map<'static> {
+        let room_name = if booster == Some(true) {
+            "lvl_a-03"
+        } else {
+            "lvl_spring"
+        };
+        let map_name = if booster == Some(true) {
+            "5-MirrorTemple"
+        } else {
+            "invented"
+        };
+        fn group(name: &'static str, children: Vec<Node<'static>>) -> Node<'static> {
+            Node {
+                name,
+                attributes: vec![],
+                children,
+            }
+        }
+        fn placed(name: &'static str, x: i32, y: i32) -> Node<'static> {
+            Node {
+                name,
+                attributes: vec![("x", Value::Int(x + 160)), ("y", Value::Int(y + 64))],
+                children: vec![],
+            }
+        }
+        let mut entities = Vec::new();
+        if let Some(red) = booster {
+            let mut b = placed("booster", -24, 0);
+            b.attributes.push(("red", Value::Bool(red)));
+            entities.push(b);
+        }
+        if with_wall {
+            let kind = match kind {
+                "wallSpringLeft" => "wallSpringLeft",
+                "wallSpringRight" => "wallSpringRight",
+                _ => unreachable!(),
+            };
+            entities.push(placed(kind, if booster.is_some() { -21 } else { -20 }, 7));
+        }
+        let level = Node {
+            name: "level",
+            attributes: vec![
+                ("name", Value::Text(room_name.into())),
+                ("x", Value::Int(-160)),
+                ("y", Value::Int(-64)),
+                ("width", Value::Int(320)),
+                ("height", Value::Int(192)),
+            ],
+            children: vec![group("entities", entities)],
+        };
+        Map {
+            name: map_name,
+            root: group("Map", vec![group("levels", vec![level])]),
+        }
+    }
+
+    fn spring_runner(map: &Map<'_>, x: i32, carry: f32) -> RoomRun {
+        let name = if map.name == "5-MirrorTemple" {
+            "lvl_a-03"
+        } else {
+            "lvl_spring"
+        };
+        let actor = NormalLocomotion {
+            horizontal: PixelAxis::from_snapshot(x, carry).unwrap(),
+            horizontal_speed: 0.0,
+            vertical: NormalVertical::new(PixelAxis::new(7), 0.0),
+        };
+        let mut room = RoomRun::load(map, name, actor).unwrap();
+        room.enable_ordinary_dash();
+        room.enable_floor_springs(map).unwrap();
+        room
+    }
+
+    fn idle_spring_tick(map: &Map<'_>, room: &mut RoomRun) {
+        let (row, event) = room
+            .step_with_dash_buttons_lifecycle(
+                map,
+                RoomInput {
+                    direction: Direction::Neutral,
+                    jump_held: false,
+                },
+                GripInput::default(),
+                DashButtons::default(),
+            )
+            .unwrap();
+        assert_eq!(event, LifecycleEvent::Active);
+        assert!(!row.left_bounds && row.side_exit.is_none());
+    }
+
+    #[test]
+    fn wall_snap_preserves_horizontal_and_vertical_half_pixel_carry() {
+        for (kind, sign) in [("wallSpringLeft", 1), ("wallSpringRight", -1)] {
+            let map = invented_spring_room(kind, true, None);
+            for remainder in [-0.5, 0.0, 0.5] {
+                let mut room = spring_runner(&map, -20 + sign, remainder);
+                idle_spring_tick(&map, &mut room);
+                assert_eq!(room.actor.horizontal.position(), -20 + 10 * sign);
+                assert_eq!(room.actor.horizontal.remainder(), remainder);
+                assert_eq!(room.actor.vertical.speed, -140.0);
+            }
+        }
+
+        let neutral = invented_spring_room("wallSpringLeft", false, None);
+        // Choose a valid starting carry whose ordinary gravity tick retains a half pixel.
+        let bits = 0.249999_f32.to_bits();
+        let carry = (bits - 16..=bits + 16)
+            .map(f32::from_bits)
+            .find(|&r| {
+                let mut control = spring_runner(&neutral, -19, 0.0);
+                control.actor.vertical.axis = PixelAxis::from_snapshot(7, r).unwrap();
+                idle_spring_tick(&neutral, &mut control);
+                control.actor.vertical.axis == PixelAxis::from_snapshot(7, 0.5).unwrap()
+            })
+            .unwrap();
+        for goal_y in [6, 8] {
+            let mut map = invented_spring_room("wallSpringLeft", true, None);
+            let wall = &mut map.root.children[0].children[0].children[0].children[0];
+            wall.attributes
+                .iter_mut()
+                .find(|(k, _)| *k == "y")
+                .unwrap()
+                .1 = Value::Int(goal_y + 64);
+            let mut room = spring_runner(&map, -19, 0.0);
+            room.actor.vertical.axis = PixelAxis::from_snapshot(7, carry).unwrap();
+            idle_spring_tick(&map, &mut room);
+            assert_eq!(
+                room.actor.vertical.axis,
+                PixelAxis::from_snapshot(goal_y, 0.5).unwrap()
+            );
+            assert_eq!(room.actor.vertical.speed, -140.0);
+        }
+    }
+
+    #[test]
+    fn green_and_red_booster_holds_own_motion_until_release() {
+        for red in [false, true] {
+            let with_wall = invented_spring_room("wallSpringLeft", true, Some(red));
+            let without_wall = invented_spring_room("wallSpringLeft", false, Some(red));
+            let mut left = spring_runner(&with_wall, -32, 0.0);
+            let mut right = spring_runner(&without_wall, -32, 0.0);
+            let markers = |room: &RoomRun| {
+                if red {
+                    room.red_booster_markers().count()
+                } else {
+                    room.green_booster_markers().count()
+                }
+            };
+            assert_eq!((markers(&left), markers(&right)), (1, 1));
+            for _ in 0..15 {
+                idle_spring_tick(&with_wall, &mut left);
+                idle_spring_tick(&without_wall, &mut right);
+                assert_eq!((markers(&left), markers(&right)), (0, 0));
+                assert_eq!(left.actor, right.actor);
             }
         }
     }
