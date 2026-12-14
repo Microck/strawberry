@@ -593,6 +593,7 @@ pub struct RoomRun {
     red_boosters: Vec<room_booster::RedBooster>,
     active_red_booster: Option<usize>,
     carried_red_booster: Option<room_booster::RedPhase>,
+    temple_c10_gate: Option<crate::room_temple_c10_switch::TempleC10Gate>,
     temple_gate: Option<room_temple_gate::TemplePassage>,
     temple_behind_gate: Option<room_temple_gate::TempleBehindGate>,
     temple_b16_floor_switches: [Option<room_temple_gate::TempleFloorButton>; 2],
@@ -899,6 +900,15 @@ impl RoomRun {
             }))
         .then(|| Some((bounds.left.checked_add(860)?, bounds.top.checked_add(128)?)))
         .flatten();
+        let temple_c10_gate = if (map.name, name) == ("5-MirrorTemple", "lvl_c-10") {
+            crate::room_temple_c10_switch::TempleC10Gate::load(
+                room,
+                bounds.right.saturating_sub(bounds.left),
+                bounds.bottom.saturating_sub(bounds.top),
+            )
+        } else {
+            None
+        };
         let temple_gate = match (map.name, name) {
             ("5-MirrorTemple", "lvl_a-00") => room_temple_gate::TemplePassage::load(room)?,
             ("5-MirrorTemple", "lvl_b-09") => room_temple_gate::TemplePassage::load_b09(room),
@@ -938,6 +948,9 @@ impl RoomRun {
         }
         if let Some(gates) = &temple_ceiling {
             collision.temple_passage_solids = gates.solids();
+        }
+        if let Some(gate) = &temple_c10_gate {
+            collision.temple_passage_solids[0] = gate.solid();
         }
         let temple_b16_floor_switches = if map.name == "5-MirrorTemple" && name == "lvl_b-16" {
             [32, 272].map(|x| room_temple_gate::TempleFloorButton::load_b16(room, x))
@@ -1106,6 +1119,7 @@ impl RoomRun {
             active_red_booster: None,
             carried_red_booster: None,
             boost_auto_pause: false,
+            temple_c10_gate,
             temple_gate,
             temple_behind_gate,
             temple_b16_floor_switches,
@@ -4467,6 +4481,18 @@ impl RoomRun {
                     self.advance_falling_blocks()?;
                 }
                 if !handing_off && !dash_frozen && !row.left_bounds && row.side_exit.is_none() {
+                    if let Some(gate) = &mut self.temple_c10_gate {
+                        let feet = (!self.grip.crouched).then(|| {
+                            [
+                                i64::from(self.actor.horizontal.position())
+                                    - i64::from(self.bounds.left),
+                                i64::from(self.actor.vertical.axis.position())
+                                    - i64::from(self.bounds.top),
+                            ]
+                        });
+                        gate.step(feet, REFERENCE_DT);
+                        self.collision.temple_passage_solids[0] = gate.solid();
+                    }
                     self.advance_switch_gate()?;
                     self.update_spike_checkpoint();
                     if row.motion.before_move_grounded

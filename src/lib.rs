@@ -304,6 +304,7 @@ mod room_lock;
 pub mod room_run;
 pub mod room_strawberry;
 pub mod room_summit_intro;
+mod room_temple_c10_switch;
 pub mod room_water;
 mod story;
 mod swap_block;
