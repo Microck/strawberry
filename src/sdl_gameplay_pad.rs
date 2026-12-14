@@ -166,7 +166,12 @@ struct Holds {
 }
 
 impl Holds {
-    fn keyboard(&mut self, bit: u8, down: bool, pads: u8) -> bool {
+    fn keyboard(&mut self, bit: u8, down: bool, repeat: bool, pads: u8) -> bool {
+        // An SDL repeat can arrive after focus or pause discarded the real
+        // down event. It cannot retake ownership or mask a fresh pad edge.
+        if down && repeat && self.keyboard & bit == 0 {
+            return false;
+        }
         if down {
             self.keyboard |= bit;
         } else {
@@ -318,7 +323,10 @@ impl InputSource {
                         return rc;
                     };
                     let mask = self.pad_mask();
-                    if self.holds.keyboard(1 << i, kind == EVENT_KEY_DOWN, mask) {
+                    if self
+                        .holds
+                        .keyboard(1 << i, kind == EVENT_KEY_DOWN, bytes[13] != 0, mask)
+                    {
                         return rc;
                     }
                 }
@@ -473,14 +481,31 @@ mod tests {
     #[test]
     fn mixed_keyboard_and_pad_edges_do_not_release_the_other_source() {
         let mut state = Holds::default();
-        assert!(state.keyboard(1, true, 0));
+        assert!(state.keyboard(1, true, false, 0));
         assert_eq!(state.pad_edges(0, 3), (2, 0));
-        assert!(!state.keyboard(1, false, 3));
+        assert!(!state.keyboard(1, false, false, 3));
         assert_eq!(state.pad_edges(3, 0), (0, 3));
-        assert!(!state.keyboard(2, true, 2));
+        assert!(!state.keyboard(2, true, false, 2));
         assert_eq!(state.pad_edges(3, 0), (0, 1));
-        assert!(state.keyboard(2, false, 0));
+        assert!(state.keyboard(2, false, false, 0));
     }
+    #[test]
+    fn keyboard_repeat_cannot_reclaim_discarded_ownership() {
+        let mut state = Holds::default();
+        for bit in [1, 2, 1 << 4] {
+            assert!(!state.keyboard(bit, true, true, 0));
+            assert_eq!(state.pad_edges(0, bit), (bit, 0));
+            assert!(!state.keyboard(bit, true, true, bit));
+            assert_eq!(state.pad_edges(bit, 0), (0, bit));
+            assert!(state.keyboard(bit, true, false, 0));
+            assert!(state.keyboard(bit, true, true, 0));
+            assert_eq!(state.pad_edges(0, bit), (0, 0));
+            assert!(state.keyboard(bit, false, false, 0));
+            assert!(!state.keyboard(bit, true, true, 0));
+            assert_eq!(state.pad_edges(0, bit), (bit, 0));
+        }
+    }
+
     #[test]
     fn overlay_button_cannot_steal_keyboard_or_rearm_across_resume() {
         let i = BINDS
@@ -493,8 +518,8 @@ mod tests {
             state.event(bit, true, context.accepts(SCAN_SPACE));
             assert_eq!(state.held, 0);
             let mut keys = Holds::default();
-            assert!(keys.keyboard(bit, true, state.held));
-            assert!(keys.keyboard(bit, false, state.held));
+            assert!(keys.keyboard(bit, true, false, state.held));
+            assert!(keys.keyboard(bit, false, false, state.held));
             state.event(bit, true, PadContext::Room.accepts(SCAN_SPACE));
             assert_eq!(state.held, 0);
             state.event(bit, false, context.accepts(SCAN_SPACE));
