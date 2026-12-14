@@ -367,7 +367,7 @@ mod old_site_c_preview;
 enum SideContinuation {
     #[default]
     None,
-    RidgeBFirst,
+    RidgeBOnward,
     RidgeCFirst,
     CityBFirst,
     ResortBFirst,
@@ -390,7 +390,10 @@ impl SideContinuation {
     ) -> Option<&'static str> {
         use strawberry_parity::room_run::SideExit;
         match (self, room, side) {
-            (Self::RidgeBFirst, "lvl_a-00", SideExit::Right) => Some("lvl_a-01"),
+            (Self::RidgeBOnward, "lvl_a-00", SideExit::Right) => Some("lvl_a-01"),
+            // One more same-actor handoff is qualified; this route does not
+            // start in the receiver or continue beyond its ordinary entry.
+            (Self::RidgeBOnward, "lvl_a-01", SideExit::Right) => Some("lvl_a-02"),
             (
                 Self::CityBFirst | Self::ResortCNorth | Self::ResortCFirstShelf,
                 "lvl_00",
@@ -695,7 +698,7 @@ fn side_preview_options(
             Some("--ridge-b-onward") if !options.ordinary_dash && selection.0 == *b"4H-" => {
                 options.ordinary_dash = true;
                 options.follow = true;
-                options.side_continuation = SideContinuation::RidgeBFirst;
+                options.side_continuation = SideContinuation::RidgeBOnward;
             }
             Some("--ridge-c-first-booster") if !options.ordinary_dash && selection.0 == *b"4X-" => {
                 options.ordinary_dash = true;
@@ -744,7 +747,7 @@ fn qualify_side_actor_entry(
         SideContinuation::ResortCFirstShelf if (map, room) != ("3X-CelestialResort", "lvl_00") => {
             Err(RESORT_C_NORTH_ERROR.replace("--resort-c-north", "--resort-c-first-sinking-shelf"))
         }
-        SideContinuation::RidgeBFirst if (map, room) != ("4H-GoldenRidge", "lvl_a-00") => {
+        SideContinuation::RidgeBOnward if (map, room) != ("4H-GoldenRidge", "lvl_a-00") => {
             Err("--ridge-b-onward requires the authored Golden Ridge B starting room".into())
         }
         SideContinuation::RidgeCFirst if (map, room) != ("4X-GoldenRidge", "lvl_00") => {
@@ -921,7 +924,7 @@ fn play_side_preview(
     let (room, [x, y]) = side_preview_spawn(&map)?;
     qualify_side_actor_entry(&options, map.name, room)?;
     match options.side_continuation {
-        SideContinuation::RidgeBFirst => qualify_ridge_b_west_start(&map, room, [x, y])?,
+        SideContinuation::RidgeBOnward => qualify_ridge_b_west_start(&map, room, [x, y])?,
         SideContinuation::RidgeCFirst => qualify_ridge_c_first(&bytes, [x, y])?,
         SideContinuation::CityBFirst => qualify_city_b_start(&map, room)?,
         SideContinuation::ResortBFirst => qualify_resort_b_first(&bytes, &map, room, [x, y])?,
@@ -1771,7 +1774,7 @@ fn play_viewport(
                 let mut next = room.enter_side_room(map, side).map_err(|e| e.to_string())?;
                 if side_destination.is_some_and(|name| next.name != name) {
                     return Err(match options.side_continuation {
-                        SideContinuation::RidgeBFirst => {
+                        SideContinuation::RidgeBOnward => {
                             "unsupported Golden Ridge B receiving room"
                         }
                         SideContinuation::CityBFirst => {
@@ -2176,7 +2179,7 @@ mod side_preview_tests {
     }
 
     #[test]
-    fn ridge_b_onward_is_opt_in_and_confines_the_first_seam() {
+    fn ridge_b_onward_is_opt_in_and_confines_both_east_seams() {
         use strawberry_parity::room_run::SideExit;
         let options = |chapter, side, flags: &[&str]| {
             let selection = SidePreview::parse(OsStr::new(chapter), OsStr::new(side)).unwrap();
@@ -2189,10 +2192,11 @@ mod side_preview_tests {
         assert_eq!(plain.side_continuation, SideContinuation::None);
         assert!(!plain.follow && !plain.ordinary_dash);
         let mode = options("4", "b", &["--ridge-b-onward", "--grab-mode", "hold"]).unwrap();
-        assert_eq!(mode.side_continuation, SideContinuation::RidgeBFirst);
+        assert_eq!(mode.side_continuation, SideContinuation::RidgeBOnward);
         assert!(mode.follow && mode.ordinary_dash && !mode.campaign);
         assert!(qualify_side_actor_entry(&mode, "4H-GoldenRidge", "lvl_a-00").is_ok());
         assert!(qualify_side_actor_entry(&mode, "4H-GoldenRidge", "lvl_a-01").is_err());
+        assert!(qualify_side_actor_entry(&mode, "4H-GoldenRidge", "lvl_a-02").is_err());
         assert!(qualify_side_actor_entry(&mode, "4X-GoldenRidge", "lvl_a-00").is_err());
         for side in [
             SideExit::Right,
@@ -2204,7 +2208,12 @@ mod side_preview_tests {
                 mode.side_continuation.destination("lvl_a-00", side),
                 (side == SideExit::Right).then_some("lvl_a-01")
             );
-            assert_eq!(mode.side_continuation.destination("lvl_a-01", side), None);
+            assert_eq!(
+                mode.side_continuation.destination("lvl_a-01", side),
+                (side == SideExit::Right).then_some("lvl_a-02")
+            );
+            assert_eq!(mode.side_continuation.destination("lvl_a-02", side), None);
+            assert_eq!(mode.side_continuation.destination("lvl_a-03", side), None);
         }
         for (c, s) in [("4", "C"), ("1", "C"), ("1", "B"), ("5", "B")] {
             assert!(options(c, s, &["--ridge-b-onward"]).is_err());
