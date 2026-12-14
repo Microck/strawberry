@@ -799,6 +799,23 @@ impl<'a> DialogueAssets<'a> {
             };
         let text_x = text_x + TEXT_PAD;
         let text_y = center[1] - (TEXT_LINE_HEIGHT * TEXT_LINES) as f32 * ease * 0.5;
+        let marker_ready = matches!(scene.phase, Phase::Ready { gate } if gate <= 0.0)
+            || matches!(scene.phase, Phase::CabinContinuationReady(_));
+        let marker_right = BOX_MARGIN + BOX_WIDTH
+            - if right {
+                PORTRAIT_SIZE + PORTRAIT_PAD
+            } else {
+                0.0
+            };
+        let marker_rect = |pad| {
+            trimmed_rect(
+                self.button.sprite,
+                [marker_right - pad, top + BOX_HEIGHT - 40.0],
+                [1.0, 1.0],
+                false,
+            )
+        };
+        let mut marker = marker_ready.then(|| marker_rect(48.0));
         for glyph in page.glyphs.iter().take_while(|glyph| glyph.part < shown) {
             let [r, g, b] = glyph.color;
             let rect = hud_rect(
@@ -808,25 +825,23 @@ impl<'a> DialogueAssets<'a> {
                 ],
                 [glyph.dest.w as f32, glyph.dest.h as f32 * ease],
             );
+            // Full-width third lines can intersect the normal confirm marker.
+            // Keep the ordinary spot unless a visible glyph needs those pixels.
+            // The adjacent gutter starts beyond the maximum layout ink bounds
+            // on either portrait side, including the allowed glyph overhang.
+            if marker.is_some_and(|m| {
+                m.x < rect.x + rect.w
+                    && rect.x < m.x + m.w
+                    && m.y < rect.y + rect.h
+                    && rect.y < m.y + m.h
+            }) {
+                marker = Some(marker_rect(
+                    f32::from(self.button.sprite.untrimmed_size[0]) * 0.5,
+                ));
+            }
             self.texture.draw_region(&glyph.source, &rect, (r, g, b))?;
         }
-        if matches!(scene.phase, Phase::Ready { gate } if gate <= 0.0)
-            || matches!(scene.phase, Phase::CabinContinuationReady(_))
-        {
-            let inset = if right {
-                PORTRAIT_SIZE + PORTRAIT_PAD
-            } else {
-                0.0
-            };
-            let rect = trimmed_rect(
-                self.button.sprite,
-                [
-                    BOX_MARGIN + BOX_WIDTH - inset - 48.0,
-                    top + BOX_HEIGHT - 40.0,
-                ],
-                [1.0, 1.0],
-                false,
-            );
+        if let Some(rect) = marker {
             self.button.draw_scaled(&rect, false)?;
         }
         Ok(())
@@ -2229,6 +2244,256 @@ mod tests {
         let right = trimmed_rect(sprite, [600.0, 300.0], [1.0, 1.0], true);
         assert_eq!((left.x, right.x, left.w, right.w), (93, 99, 8, 8));
         assert_eq!((left.y, right.y, left.h, right.h), (44, 44, 8, 8));
+    }
+
+    #[test]
+    fn confirm_marker_preserves_the_revealed_last_line_in_sdl() {
+        use std::{ffi::c_void, ptr::NonNull};
+        use strawberry_parity::{
+            locomotion::NormalLocomotion,
+            map::{Map, Node, Value},
+            movement::PixelAxis,
+            room_run::{GripInput, RoomInput},
+            vertical::NormalVertical,
+        };
+
+        // A software surface exercises the live SDL draw path without a
+        // display server, installed GUI atlas or licensed dialogue.
+        extern "C" {
+            fn SDL_CreateRGBSurfaceWithFormat(
+                flags: u32,
+                w: i32,
+                h: i32,
+                depth: i32,
+                format: u32,
+            ) -> *mut c_void;
+            fn SDL_FreeSurface(surface: *mut c_void);
+            fn SDL_CreateSoftwareRenderer(surface: *mut c_void) -> *mut c_void;
+            fn SDL_RenderReadPixels(
+                renderer: *mut c_void,
+                rect: *const Rect,
+                format: u32,
+                pixels: *mut c_void,
+                pitch: i32,
+            ) -> i32;
+        }
+
+        struct Surface(NonNull<c_void>);
+        impl Drop for Surface {
+            fn drop(&mut self) {
+                unsafe { SDL_FreeSurface(self.0.as_ptr()) };
+            }
+        }
+
+        let node = |name, attributes, children| Node {
+            name,
+            attributes,
+            children,
+        };
+        let level = node(
+            "level",
+            vec![
+                ("name", Value::Text("lvl_fixture".into())),
+                ("x", Value::Int(0)),
+                ("y", Value::Int(0)),
+                ("width", Value::Int(232)),
+                ("height", Value::Int(64)),
+            ],
+            vec![
+                node(
+                    "solids",
+                    vec![(
+                        "innerText",
+                        Value::Text(format!("\n\n\n{}", "1".repeat(29)).into()),
+                    )],
+                    vec![],
+                ),
+                node(
+                    "entities",
+                    vec![],
+                    vec![node(
+                        "npc",
+                        vec![
+                            ("npc", Value::Text("granny_00_house".into())),
+                            ("x", Value::Int(144)),
+                            ("y", Value::Int(24)),
+                        ],
+                        vec![],
+                    )],
+                ),
+            ],
+        );
+        let map = Map {
+            name: "Synthetic",
+            root: node("Map", vec![], vec![node("levels", vec![], vec![level])]),
+        };
+
+        const FONT: &[u8] = br#"<font>
+<info size="64"/>
+<common pages="1" scaleW="64" lineHeight="63" scaleH="64"/>
+<pages>
+<page id="0" file="fixture.png"/>
+</pages>
+<chars count="1">
+<char id="65" x="0" y="0" width="60" height="60" xoffset="12" yoffset="18" xadvance="60" page="0"/>
+</chars>
+</font>"#;
+        let font = BitmapFont::from_xml(FONT).unwrap();
+        fn texture(
+            renderer: &Renderer,
+            [width, height]: [u16; 2],
+            pixel: [u8; 4],
+        ) -> (Sprite, FrameTexture<'_>) {
+            let sprite = Sprite {
+                page: 0,
+                rect: SpriteRect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                },
+                draw_offset: [0; 2],
+                untrimmed_size: [width, height],
+            };
+            let pixels = vec![pixel; usize::from(width) * usize::from(height)];
+            (sprite, renderer.upload(sprite, &pixels).unwrap())
+        }
+        let mut damaged = Vec::new();
+        for [w, h] in [[WIDTH, HEIGHT], [WIDTH * 2, HEIGHT * 2]] {
+            let surface = Surface(
+                NonNull::new(unsafe {
+                    SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, super::super::RGBA32)
+                })
+                .unwrap(),
+            );
+            let renderer = Renderer(
+                NonNull::new(unsafe { SDL_CreateSoftwareRenderer(surface.0.as_ptr()) }).unwrap(),
+            );
+            super::super::check(unsafe {
+                super::super::SDL_RenderSetLogicalSize(renderer.0.as_ptr(), WIDTH, HEIGHT)
+            })
+            .unwrap();
+            let pixels = |assets: &DialogueAssets<'_>, scene: &DialogueScene<'_>| {
+                renderer.color((0, 0, 0)).unwrap();
+                super::super::check(unsafe { super::super::SDL_RenderClear(renderer.0.as_ptr()) })
+                    .unwrap();
+                assets.draw(scene).unwrap();
+                let mut pixels = vec![[0u8; 4]; (w * h) as usize];
+                super::super::check(unsafe {
+                    SDL_RenderReadPixels(
+                        renderer.0.as_ptr(),
+                        std::ptr::null(),
+                        super::super::RGBA32,
+                        pixels.as_mut_ptr().cast(),
+                        4 * w,
+                    )
+                })
+                .unwrap();
+                pixels
+            };
+
+            for side in [Side::Left, Side::Right] {
+                for align_bottom in [false, true] {
+                    let mut room = RoomRun::load(
+                        &map,
+                        "lvl_fixture",
+                        NormalLocomotion {
+                            horizontal: PixelAxis::new(100),
+                            horizontal_speed: 0.0,
+                            vertical: NormalVertical::new(PixelAxis::new(24), 0.0),
+                        },
+                    )
+                    .unwrap();
+                    for _ in 0..6 {
+                        room.step_with_story(
+                            RoomInput::from_code(b'0').unwrap(),
+                            GripInput::default(),
+                        )
+                        .unwrap();
+                    }
+                    assert!(room.story_locked());
+                    let glyph = RevealPart::Glyph {
+                        character: 'A',
+                        delay: 0.0,
+                        wave: false,
+                        color: Some([0, 255, 0]),
+                    };
+                    let (font_sprite, font_texture) = texture(&renderer, [64, 64], [255; 4]);
+                    let page = |parts: Vec<RevealPart>| {
+                        Step::Page(Page {
+                            speaker: Speaker::Granny,
+                            side,
+                            flip: false,
+                            portrait: "synthetic".into(),
+                            glyphs: layout(&font, font_sprite, &parts).unwrap(),
+                            parts,
+                        })
+                    };
+                    let mut text = vec![glyph, RevealPart::LineBreak, glyph, RevealPart::LineBreak];
+                    text.extend([glyph; 22]);
+                    let assets = DialogueAssets {
+                        texture: font_texture,
+                        button: texture(&renderer, [40, 40], [255, 0, 0, 255]).1,
+                        skins: BTreeMap::from([(
+                            Speaker::Granny,
+                            texture(&renderer, [1688, 272], [0, 0, 40, 255]).1,
+                        )]),
+                        portraits: BTreeMap::from([(
+                            "synthetic".into(),
+                            texture(&renderer, [160, 160], [0, 0, 80, 255]).1,
+                        )]),
+                        end_card: vec![],
+                        steps: vec![page(text), page(vec![glyph])],
+                        align_bottom,
+                    };
+                    let mut scene = DialogueScene::new(&assets, DialogueKind::Prologue);
+                    for (page_index, long) in [(0, true), (1, false)] {
+                        for _ in 0..100 {
+                            scene.advance(&mut room, false).unwrap();
+                            if matches!(scene.phase, Phase::Ready { gate } if gate > 0.0) {
+                                break;
+                            }
+                        }
+                        assert!(matches!(scene.phase, Phase::Ready { gate } if gate > 0.0));
+                        assert_eq!(scene.index, page_index);
+                        let before = pixels(&assets, &scene);
+                        for _ in 0..12 {
+                            scene.advance(&mut room, false).unwrap();
+                        }
+                        assert!(matches!(scene.phase, Phase::Ready { gate } if gate <= 0.0));
+                        let ready = pixels(&assets, &scene);
+                        let green = [0, 255, 0, 255];
+                        let red = [255, 0, 0, 255];
+                        assert!(before.contains(&green) && !before.contains(&red));
+                        assert!(ready.contains(&red));
+                        let overwritten = before
+                            .iter()
+                            .zip(&ready)
+                            .filter(|(a, b)| **a == green && **b != green)
+                            .count();
+                        if long {
+                            damaged.push((w, align_bottom, side == Side::Right, overwritten));
+                            scene.advance(&mut room, true).unwrap();
+                        } else {
+                            assert_eq!(overwritten, 0);
+                            let min_x = ready
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, p)| **p == red)
+                                .map(|(i, _)| i % w as usize)
+                                .min()
+                                .unwrap();
+                            let expected = if side == Side::Right { 247 } else { 289 };
+                            assert_eq!(min_x, expected * w as usize / WIDTH as usize);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            damaged.iter().all(|(_, _, _, count)| *count == 0),
+            "glyph pixels overwritten (width, bottom, right, count): {damaged:?}"
+        );
     }
 
     #[test]
