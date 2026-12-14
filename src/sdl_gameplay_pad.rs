@@ -14,6 +14,7 @@ const BUTTON_DOWN: u32 = 0x651;
 const BUTTON_UP: u32 = 0x652;
 const DEVICE_ADDED: u32 = 0x653;
 const DEVICE_REMOVED: u32 = 0x654;
+const DEVICE_REMAPPED: u32 = 0x655;
 
 // SDL_GameControllerButton: D-pad, A, X, right shoulder. Keep extra binds
 // and menu/dialogue buttons out of this gameplay adapter.
@@ -112,6 +113,14 @@ struct Pad {
 }
 
 impl Pad {
+    fn block_mapped_state(&mut self) {
+        let handle = self.handle.as_ptr();
+        (self.buttons, self.stick) = blocked_snapshot(
+            |button| (unsafe { SDL_GameControllerGetButton(handle, i32::from(button)) }) != 0,
+            |axis| unsafe { SDL_GameControllerGetAxis(handle, axis as i32) },
+        );
+    }
+
     fn held(&self) -> u8 {
         self.buttons.held
             | match self.stick[0].direction {
@@ -125,6 +134,24 @@ impl Pad {
                 _ => 0,
             }
     }
+}
+
+fn blocked_snapshot(
+    button_down: impl Fn(u8) -> bool,
+    axis_value: impl Fn(usize) -> i16,
+) -> (ButtonState, [StickAxis; 2]) {
+    let mut buttons = ButtonState::default();
+    for (i, (button, _)) in BINDS.into_iter().enumerate() {
+        if button_down(button) {
+            buttons.event(1 << i, true, false);
+        }
+    }
+    let stick = std::array::from_fn(|i| {
+        let mut axis = StickAxis::default();
+        axis.event(axis_value(i), false);
+        axis
+    });
+    (buttons, stick)
 }
 
 impl Drop for Pad {
@@ -224,15 +251,7 @@ impl InputSource {
         if id < 0 || self.pads.contains_key(&id) {
             return;
         }
-        for (i, (button, _)) in BINDS.into_iter().enumerate() {
-            if unsafe { SDL_GameControllerGetButton(pad.handle.as_ptr(), i32::from(button)) } != 0 {
-                pad.buttons.blocked |= 1 << i;
-            }
-        }
-        for (i, axis) in pad.stick.iter_mut().enumerate() {
-            let value = unsafe { SDL_GameControllerGetAxis(pad.handle.as_ptr(), i as i32) };
-            axis.event(value, false);
-        }
+        pad.block_mapped_state();
         self.pads.insert(id, pad);
     }
 
@@ -312,6 +331,17 @@ impl InputSource {
                         .remove(&i32::from_ne_bytes(bytes[8..12].try_into().unwrap()));
                     self.queue_edges(before);
                 }
+                DEVICE_REMAPPED => {
+                    let before = self.pad_mask();
+                    let id = i32::from_ne_bytes(bytes[8..12].try_into().unwrap());
+                    if let Some(pad) = self.pads.get_mut(&id) {
+                        // SDL can change the logical binding without sending a
+                        // release for its old action. Retire only this device's
+                        // holds and require a fresh edge in the new mapping.
+                        pad.block_mapped_state();
+                        self.queue_edges(before);
+                    }
+                }
                 AXIS_MOTION => {
                     let i = usize::from(bytes[12]);
                     if i >= 2 {
@@ -362,6 +392,24 @@ fn key_event(index: usize, down: bool) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapping_snapshot_keeps_held_controls_disarmed_until_neutral() {
+        let (mut buttons, [mut x, mut y]) = blocked_snapshot(
+            |button| button == 0,
+            |axis| if axis == 0 { 28_000 } else { 0 },
+        );
+        let jump = 1 << 4;
+        buttons.event(jump, true, true);
+        x.event(30_000, true);
+        y.event(-30_000, true);
+        assert_eq!((buttons.held, x.direction, y.direction), (0, 0, -1));
+        buttons.event(jump, false, true);
+        x.event(0, true);
+        buttons.event(jump, true, true);
+        x.event(30_000, true);
+        assert_eq!((buttons.held, x.direction), (jump, 1));
+    }
 
     #[test]
     fn left_stick_requires_deliberate_motion_and_releases_at_neutral() {
