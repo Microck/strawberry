@@ -10,6 +10,7 @@ use crate::{room_summit_intro::SUMMIT_CHECKPOINT_ROOM, spring::SpringSet};
 
 const EAST: &str = "lvl_a-01";
 const ONWARD: &str = "lvl_a-02";
+const RECEIVER: &str = "lvl_a-03";
 const BAD: TerrainError = TerrainError("unsupported Summit checkpoint passage");
 
 pub struct SummitPassage {
@@ -23,7 +24,7 @@ impl SummitPassage {
         Self::begin_inner(map, room, false)
     }
 
-    /// Opt in to the verified third-room approach from the same starting state.
+    /// Opt in to the verified onward seams from the same starting state.
     pub fn begin_onward(map: &Map<'_>, room: &mut RoomRun) -> Result<Self, TerrainError> {
         Self::begin_inner(map, room, true)
     }
@@ -55,7 +56,8 @@ impl SummitPassage {
     }
 
     fn admits(room: &str, onward: bool) -> bool {
-        matches!(room, SUMMIT_CHECKPOINT_ROOM | EAST) || (onward && room == ONWARD)
+        matches!(room, SUMMIT_CHECKPOINT_ROOM | EAST)
+            || (onward && matches!(room, ONWARD | RECEIVER))
     }
 
     fn mount(map: &Map<'_>, room: &mut RoomRun, onward: bool) -> Result<(), TerrainError> {
@@ -86,7 +88,7 @@ impl SummitPassage {
             let bounds = room.bounds;
             let x = bounds.left.checked_add(center[0]).ok_or(BAD)?;
             let y = bounds.top.checked_add(center[1]).ok_or(BAD)?;
-            let perimeter = matches!(room.name.as_str(), EAST | ONWARD)
+            let perimeter = matches!(room.name.as_str(), EAST | ONWARD | RECEIVER)
                 && (bounds.left.saturating_sub(8)..=bounds.right.saturating_add(8)).contains(&x)
                 && (bounds.top.saturating_sub(8)..=bounds.bottom.saturating_add(8)).contains(&y);
             if !(bounds.contains(x, y) || perimeter) {
@@ -120,10 +122,14 @@ impl SummitPassage {
         let target = match room.name.as_str() {
             SUMMIT_CHECKPOINT_ROOM => EAST,
             EAST if self.onward => ONWARD,
+            ONWARD if self.onward => RECEIVER,
             _ => return Ok(None),
         };
         let mut next = room.enter_side_room(map, side)?;
-        if next.name != target || next.horizontal_handoff.is_none() {
+        if next.name != target
+            || next.horizontal_handoff.is_none()
+            || (target == RECEIVER && next.actor != room.actor)
+        {
             return Err(BAD);
         }
         next.enable_spike_respawn(map)?;
@@ -584,10 +590,7 @@ mod tests {
             assert_eq!(third.temple_crystal_centers().count(), 1);
             assert!(third.horizontal_handoff.is_some());
             assert!(SummitPassage::begin_onward(&map, &mut third).is_err());
-            assert!(passage
-                .follow(&third, &map, SideExit::Right)
-                .unwrap()
-                .is_none());
+            assert!(passage.follow(&third, &map, SideExit::Right).is_err());
             let mut first_default = load(&map);
             let mut default = SummitPassage::begin(&map, &mut first_default).unwrap();
             assert!(default
@@ -603,6 +606,96 @@ mod tests {
                 )
                 .is_err());
         }
+    }
+
+    fn fourth_fixture(destination: &'static str) -> Map<'static> {
+        let mut map = third_fixture(ONWARD);
+        let mut room = fixture(vec![entity("spinner", 104, 264)]);
+        let mut fourth = room.root.children[0].children.pop().unwrap();
+        for (name, value) in &mut fourth.attributes {
+            match *name {
+                "name" => *value = Value::Text(destination.into()),
+                "x" => *value = Value::Int(1472),
+                _ => {}
+            }
+        }
+        map.root.children[0].children.push(fourth);
+        map
+    }
+
+    fn from_third(map: &Map<'_>) -> (SummitPassage, RoomRun) {
+        let mut first = load(map);
+        let mut passage = SummitPassage::begin_onward(map, &mut first).unwrap();
+        earn_east_exit(&mut passage, map, &mut first);
+        let mut second = passage
+            .follow(&first, map, SideExit::Right)
+            .unwrap()
+            .unwrap();
+        earn_east_exit(&mut passage, map, &mut second);
+        let third = passage
+            .follow(&second, map, SideExit::Right)
+            .unwrap()
+            .unwrap();
+        (passage, third)
+    }
+
+    #[test]
+    fn only_earned_third_east_exit_admits_the_timed_receiving_visit() {
+        let map = fourth_fixture(RECEIVER);
+        let (mut passage, mut third) = from_third(&map);
+        assert!(passage.follow(&third, &map, SideExit::Right).is_err());
+        let mut default_room = load(&map);
+        let default = SummitPassage::begin(&map, &mut default_room).unwrap();
+        earn_east_exit(&mut passage, &map, &mut third);
+        assert!(default
+            .follow(&third, &map, SideExit::Right)
+            .unwrap()
+            .is_none());
+        assert!(passage
+            .follow(&third, &map, SideExit::Left)
+            .unwrap()
+            .is_none());
+        assert!(passage
+            .follow(&third, &map, SideExit::Up)
+            .unwrap()
+            .is_none());
+        let mut fourth = passage
+            .follow(&third, &map, SideExit::Right)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fourth.name, RECEIVER);
+        assert_eq!(fourth.actor, third.actor);
+        assert_eq!(fourth.temple_crystal_centers().count(), 1);
+        assert!(fourth.floor_springs.is_none());
+        for t in 1..=41 {
+            let (row, event) = passage
+                .step(
+                    &mut fourth,
+                    &map,
+                    RoomInput {
+                        direction: Direction::Right,
+                        jump_held: t == 7 || t == 41,
+                    },
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+            assert_eq!(fourth.horizontal_handoff.is_some(), t < 40);
+            assert_eq!(row.motion.jumped, t == 41);
+        }
+        assert!(passage
+            .follow(&fourth, &map, SideExit::Right)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn unexpected_fourth_receiver_fails_closed_even_after_earned_east_exit() {
+        let map = fourth_fixture("unrelated-room");
+        let (mut passage, mut third) = from_third(&map);
+        earn_east_exit(&mut passage, &map, &mut third);
+        assert!(passage.follow(&third, &map, SideExit::Right).is_err());
     }
 
     #[test]
