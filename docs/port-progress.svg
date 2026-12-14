@@ -1209,17 +1209,17 @@
 <rect x="825.776" y="503.919" width="8.224" height="6.067"><title>sdl_gameplay_pad::queue_edges (src/sdl_gameplay_pad.rs:260) · 3 source lines · Not assessed</title></rect>
 <rect x="575.407" y="509.987" width="38.505" height="40.602"><title>sdl_gameplay_pad::poll (src/sdl_gameplay_pad.rs:264) · 94 source lines · Not assessed</title></rect>
 <rect x="613.912" y="509.987" width="8.076" height="18.536"><title>sdl_gameplay_pad::key_event (src/sdl_gameplay_pad.rs:360) · 9 source lines · Not assessed</title></rect>
-<rect x="621.987" y="509.987" width="10.767" height="18.536" fill="url(#p)"><title>sdl_menu::keyboard_action (src/sdl_menu.rs:41) · 12 source lines · In progress</title></rect>
-<rect x="613.912" y="528.522" width="18.843" height="9.709" fill="url(#p)"><title>sdl_menu::update (src/sdl_menu.rs:87) · 11 source lines · In progress</title></rect>
-<rect x="613.912" y="538.231" width="4.038" height="12.357" fill="url(#p)"><title>sdl_menu::drop (src/sdl_menu.rs:106) · 3 source lines · In progress</title></rect>
-<rect x="617.95" y="538.231" width="14.805" height="12.357" fill="url(#p)"><title>sdl_menu::open (src/sdl_menu.rs:114) · 11 source lines · In progress</title></rect>
-<rect x="575.407" y="550.589" width="25.615" height="18.83" fill="url(#p)"><title>sdl_menu::add (src/sdl_menu.rs:126) · 29 source lines · In progress</title></rect>
-<rect x="601.021" y="550.589" width="2.65" height="18.83" fill="url(#p)"><title>sdl_menu::connected (src/sdl_menu.rs:156) · 3 source lines · In progress</title></rect>
-<rect x="575.407" y="569.419" width="15.278" height="21.772" fill="url(#p)"><title>sdl_menu::action (src/sdl_menu.rs:160) · 20 source lines · In progress</title></rect>
-<rect x="590.685" y="569.419" width="12.986" height="21.772" fill="url(#p)"><title>sdl_menu::load (src/sdl_menu.rs:220) · 17 source lines · In progress</title></rect>
-<rect x="603.671" y="550.589" width="29.084" height="18.3" fill="url(#p)"><title>sdl_menu::draw (src/sdl_menu.rs:238) · 32 source lines · In progress</title></rect>
-<rect x="603.671" y="568.888" width="29.084" height="22.303" fill="url(#p)"><title>sdl_menu::draw_menu (src/sdl_menu.rs:272) · 39 source lines · In progress</title></rect>
-<rect x="632.755" y="509.987" width="39.031" height="29.829" fill="url(#p)"><title>sdl_menu::select (src/sdl_menu.rs:312) · 70 source lines · In progress</title></rect>
+<rect x="621.987" y="509.987" width="10.767" height="18.536" fill="url(#p)"><title>sdl_menu::keyboard_action (src/sdl_menu.rs:43) · 12 source lines · In progress</title></rect>
+<rect x="613.912" y="528.522" width="18.843" height="9.709" fill="url(#p)"><title>sdl_menu::update (src/sdl_menu.rs:89) · 11 source lines · In progress</title></rect>
+<rect x="613.912" y="538.231" width="4.038" height="12.357" fill="url(#p)"><title>sdl_menu::drop (src/sdl_menu.rs:108) · 3 source lines · In progress</title></rect>
+<rect x="617.95" y="538.231" width="14.805" height="12.357" fill="url(#p)"><title>sdl_menu::open (src/sdl_menu.rs:116) · 11 source lines · In progress</title></rect>
+<rect x="575.407" y="550.589" width="25.615" height="18.83" fill="url(#p)"><title>sdl_menu::add (src/sdl_menu.rs:128) · 29 source lines · In progress</title></rect>
+<rect x="601.021" y="550.589" width="2.65" height="18.83" fill="url(#p)"><title>sdl_menu::connected (src/sdl_menu.rs:158) · 3 source lines · In progress</title></rect>
+<rect x="575.407" y="569.419" width="15.278" height="21.772" fill="url(#p)"><title>sdl_menu::action (src/sdl_menu.rs:162) · 20 source lines · In progress</title></rect>
+<rect x="590.685" y="569.419" width="12.986" height="21.772" fill="url(#p)"><title>sdl_menu::load (src/sdl_menu.rs:222) · 17 source lines · In progress</title></rect>
+<rect x="603.671" y="550.589" width="29.084" height="18.3" fill="url(#p)"><title>sdl_menu::draw (src/sdl_menu.rs:240) · 32 source lines · In progress</title></rect>
+<rect x="603.671" y="568.888" width="29.084" height="22.303" fill="url(#p)"><title>sdl_menu::draw_menu (src/sdl_menu.rs:274) · 39 source lines · In progress</title></rect>
+<rect x="632.755" y="509.987" width="39.031" height="29.829" fill="url(#p)"><title>sdl_menu::select (src/sdl_menu.rs:314) · 70 source lines · In progress</title></rect>
 <rect x="632.755" y="539.815" width="39.031" height="10.653" fill="url(#p)"><title>sdl_terrain::load (src/sdl_terrain.rs:38) · 25 source lines · In progress</title></rect>
 <rect x="671.786" y="509.987" width="9.373" height="8.873" fill="url(#p)"><title>sdl_terrain::rules (src/sdl_terrain.rs:64) · 5 source lines · In progress</title></rect>
 <rect x="681.158" y="509.987" width="20.62" height="8.873" fill="url(#p)"><title>sdl_terrain::prepare (src/sdl_terrain.rs:70) · 11 source lines · In progress</title></rect>
