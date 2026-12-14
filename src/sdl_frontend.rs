@@ -837,6 +837,16 @@ impl<'a> ChapterResults<'a> {
 
 const RESORT_RAIN_TICKS: u16 = 252;
 
+fn chapter_results_visible(
+    city_age: Option<u16>,
+    resort_age: Option<u16>,
+    ridge_age: Option<u16>,
+) -> bool {
+    city_age.is_some_and(|age| age >= ChapterResults::WIPE_TICKS)
+        || resort_age.is_some_and(|age| age >= RESORT_RAIN_TICKS)
+        || ridge_age.is_some_and(|age| age >= ChapterResults::WIPE_TICKS)
+}
+
 fn resort_rain_light(age: u16) -> f32 {
     let in_fraction = f32::from(age.min(24)) / 24.0;
     let out_fraction = f32::from(RESORT_RAIN_TICKS.saturating_sub(age).min(42)) / 42.0;
@@ -2179,6 +2189,7 @@ pub fn play(
     unsafe { SDL_RenderPresent(renderer.0.as_ptr()) };
     let mut pause = None::<preview_pause_save::Pause<'_>>;
     let mut room_pause = preview_pause_save::RoomPause::default();
+    let mut ordinary_pause_cleared_keys = false;
     let mut resume_escape = preview_pause_save::ResumeEscape::default();
     let mut earned = None;
     let mut registration = old_site_save;
@@ -2284,10 +2295,19 @@ pub fn play(
                         if room_pause.press(
                             held,
                             repeat,
-                            pause_focused && !input_restarted && !ended && !exit.completed,
+                            pause_focused
+                                && !input_restarted
+                                && !ended
+                                && !exit.completed
+                                && !chapter_results_visible(
+                                    city_results_age,
+                                    resort_results_age,
+                                    ridge_results_age,
+                                ),
                         ) {
                             room_pause.toggle(&window, title);
                             keys = Keys::default();
+                            ordinary_pause_cleared_keys = true;
                             ridge_space_edge = false;
                             core_right_permit = None;
                             input_source.discard_held();
@@ -2299,11 +2319,14 @@ pub fn play(
                     if room_pause.active() && scancode != SCAN_ESCAPE {
                         continue;
                     }
+                    // A repeat may arrive in a later drain, after pause cleared
+                    // the held keys. Only a fresh keydown can rearm gameplay.
                     if held
-                        && bytes[13] != 0
+                        && repeat
                         && (summit_intro.is_some()
                             || reflection_preview
-                            || ((room.has_resort_c_preview_dust()
+                            || ((ordinary_pause_cleared_keys
+                                || room.has_resort_c_preview_dust()
                                 || temple_b_return
                                 || ridge_first)
                                 && scancode != SCAN_ESCAPE))
@@ -4178,6 +4201,30 @@ mod tests {
         assert_eq!(resort_rain_light(RESORT_RAIN_TICKS), 0.0);
         let [x, y, len, speed] = resort_rain_drop(0, 20);
         assert_eq!(resort_rain_drop(0, 21), [x, y + speed, len, speed]);
+    }
+
+    #[test]
+    fn result_presentation_is_distinct_from_the_preceding_transition() {
+        let before_wipe = Some(ChapterResults::WIPE_TICKS - 1);
+        let before_rain = Some(RESORT_RAIN_TICKS - 1);
+        assert!(!chapter_results_visible(None, None, None));
+        assert!(!chapter_results_visible(
+            before_wipe,
+            before_rain,
+            before_wipe
+        ));
+        assert!(chapter_results_visible(
+            Some(ChapterResults::WIPE_TICKS),
+            None,
+            None
+        ));
+        assert!(chapter_results_visible(None, Some(RESORT_RAIN_TICKS), None));
+        assert!(chapter_results_visible(
+            None,
+            None,
+            Some(ChapterResults::WIPE_TICKS)
+        ));
+        assert!(chapter_results_visible(None, None, Some(u16::MAX)));
     }
 
     #[test]
