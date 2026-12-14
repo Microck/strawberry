@@ -267,12 +267,11 @@ campaign progress. The side preview without this flag is unchanged.
 ## Golden Ridge B opening
 
 `play-side-preview <content-dir> 4 B --ridge-b-onward` starts at the
-authored west entry with ordinary movement and green bubbles. The
-first right exit follows into the adjacent room and returns ordinary
-control after the normal handoff. R resets to the west entry. The
-preview does not follow another exit, unlock the side, or change
-campaign progress. Without the flag, the existing side preview is
-unchanged.
+authored west entry with ordinary movement and green bubbles. Earn the
+first two right exits to follow `lvl_a-00` → `lvl_a-01` → `lvl_a-02`.
+Ordinary control returns after each handoff. The preview does not follow
+any exit from `lvl_a-02`, unlock the side, or change campaign progress.
+R resets to the west entry. Without the flag, the side preview is unchanged.
 
 `play-side-preview <content-dir> 9 B --core-b-onward` starts from the same
 authored Core B opener and follows only its first east room handoff.
