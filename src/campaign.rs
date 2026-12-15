@@ -125,6 +125,12 @@ fn validate_path(path: &Path) -> io::Result<()> {
     }
 }
 
+fn save_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 // The campaign preview is Linux-only. Lock the already opened parent
 // directory rather than leaving a sidecar lock file next to the save.
 fn lock_save_dir(path: &Path) -> io::Result<File> {
@@ -152,7 +158,33 @@ fn lock_dir(dir: &File) -> io::Result<()> {
 
 impl CampaignProgress {
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
-        Ok(Self::read_checkpoint(path)?.unwrap_or_default())
+        if let Some(checkpoint) = Self::read_checkpoint(path)? {
+            return Ok(checkpoint);
+        }
+        // Opening a fresh slot is read-only, but it still needs somewhere
+        // to write its first clear. A missing parent otherwise looks like
+        // a missing save file and admits an unsavable campaign.
+        let dir = save_dir(path);
+        let parent = fs::metadata(dir).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                io::Error::new(
+                    error.kind(),
+                    format!("preview save directory does not exist: {}", dir.display()),
+                )
+            } else {
+                error
+            }
+        })?;
+        if !parent.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                format!(
+                    "preview save directory is not a directory: {}",
+                    dir.display()
+                ),
+            ));
+        }
+        Ok(Self::default())
     }
 
     fn read_checkpoint(path: &Path) -> io::Result<Option<Self>> {
@@ -304,10 +336,7 @@ impl CampaignProgress {
 
     pub(crate) fn save(self, path: &Path) -> io::Result<()> {
         validate_path(path)?;
-        let dir = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        let dir = save_dir(path);
         let locked_dir = lock_save_dir(dir)?;
         // Read under the same lock as replacement: two preview windows must not
         // both approve their writes against the same earlier checkpoint.
