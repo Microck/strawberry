@@ -73,15 +73,14 @@ impl SpringSet {
         Self::from_room_with(room, has_floor, |_, _, _| true)
     }
 
-    pub(crate) fn leftward_owner(
+    pub(crate) fn directional_owners(
         room: &Node<'_>,
-        id: i32,
-        anchor: [i32; 2],
+        owners: &[(i32, i32, [i32; 2])],
     ) -> Result<Option<Self>, TerrainError> {
         let springs = Self::from_room_with(room, false, |entity, sign, position| {
-            sign == -1 && coord(entity, "id") == Some(id) && position == anchor
+            coord(entity, "id").is_some_and(|id| owners.contains(&(id, sign, position)))
         })?;
-        Ok((springs.walls.len() == 1).then_some(springs))
+        Ok((!springs.walls.is_empty()).then_some(springs))
     }
 
     fn from_room_with(
@@ -292,7 +291,7 @@ mod wall_tests {
     };
 
     #[test]
-    fn leftward_owner_selects_only_one_matching_authored_marker() {
+    fn directional_owners_mount_only_matching_authored_markers() {
         let marker = |name, id, x| Node {
             name,
             attributes: vec![
@@ -314,20 +313,35 @@ mod wall_tests {
                 ],
             }],
         };
-        let spring = SpringSet::leftward_owner(&room, 8, [-16, 24])
+        let spring = SpringSet::directional_owners(&room, &[(8, -1, [-16, 24])])
             .unwrap()
             .unwrap();
         assert_eq!(spring.walls.len(), 1);
         assert_eq!((spring.walls[0].face, spring.walls[0].sign), (-22, -1));
         for (id, anchor) in [(7, [-16, 24]), (8, [-17, 24]), (9, [4, 24])] {
-            assert!(SpringSet::leftward_owner(&room, id, anchor)
+            assert!(SpringSet::directional_owners(&room, &[(id, -1, anchor)])
                 .unwrap()
                 .is_none());
         }
+        let both = SpringSet::directional_owners(&room, &[(8, -1, [-16, 24]), (9, 1, [4, 24])])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            both.walls
+                .iter()
+                .map(|spring| (spring.face, spring.sign))
+                .collect::<Vec<_>>(),
+            [(-22, -1), (10, 1)]
+        );
+        let other_direction =
+            SpringSet::directional_owners(&room, &[(8, -1, [-16, 24]), (9, -1, [4, 24])])
+                .unwrap()
+                .unwrap();
+        assert_eq!(other_direction.walls.len(), 1);
         room.children[0]
             .children
             .push(marker("wallSpringRight", 8, 50));
-        assert!(SpringSet::leftward_owner(&room, 8, [-16, 24])
+        assert!(SpringSet::directional_owners(&room, &[(8, -1, [-16, 24])])
             .unwrap()
             .is_none());
     }
