@@ -107,6 +107,7 @@ impl SummitPassage {
                     (12, -1, [1352, -728]),
                     (17, 1, [1384, -720]),
                     (15, -1, [1624, -728]),
+                    (18, 1, [1656, -704]),
                 ],
             )?,
             _ => None,
@@ -701,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn earned_receiving_room_launches_only_its_three_owned_wall_springs() {
+    fn earned_receiving_room_launches_only_its_four_owned_wall_springs() {
         let mut map = fourth_fixture(RECEIVER);
         // Keep the invented walkable seams intact while placing the
         // receiver around the world coordinates used by its owner keys.
@@ -718,7 +719,8 @@ mod tests {
             (12, "wallSpringRight", 1352, -728, -240.0),
             (17, "wallSpringLeft", 1384, -720, 240.0),
             (15, "wallSpringRight", 1624, -728, -240.0),
-            (18, "wallSpringLeft", 1656, -704, 0.0),
+            (18, "wallSpringLeft", 1656, -704, 240.0),
+            (99, "wallSpringRight", 1744, -718, 0.0),
         ];
         let entities = &mut map.root.children[0].children[3].children[1].children;
         for (id, name, x, y, _) in markers {
