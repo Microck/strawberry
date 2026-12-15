@@ -98,9 +98,12 @@ impl SummitPassage {
         }
         // Replace the preview's partial roster atomically. The first measured
         // crystal is already in the map and must not be drawn or sampled twice.
-        let springs = (onward && room.name == ONWARD)
-            .then(|| SpringSet::from_room(level, false))
-            .transpose()?;
+        let springs = match (onward, room.name.as_str()) {
+            (true, ONWARD) => Some(SpringSet::from_room(level, false)?),
+            // Only the first verified opposing spring belongs to this visit.
+            (true, RECEIVER) => SpringSet::leftward_owner(level, 12, [1352, -728])?,
+            _ => None,
+        };
         room.temple_crystals = crystals;
         if let Some(springs) = springs {
             room.floor_springs = Some(springs);
