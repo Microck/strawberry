@@ -100,10 +100,14 @@ impl SummitPassage {
         // crystal is already in the map and must not be drawn or sampled twice.
         let springs = match (onward, room.name.as_str()) {
             (true, ONWARD) => Some(SpringSet::from_room(level, false)?),
-            // Mount only the two verified opposing springs in this visit.
+            // Mount only the verified opposing springs in this visit.
             (true, RECEIVER) => SpringSet::directional_owners(
                 level,
-                &[(12, -1, [1352, -728]), (17, 1, [1384, -720])],
+                &[
+                    (12, -1, [1352, -728]),
+                    (17, 1, [1384, -720]),
+                    (15, -1, [1624, -728]),
+                ],
             )?,
             _ => None,
         };

@@ -310,6 +310,8 @@ mod wall_tests {
                 children: vec![
                     marker("wallSpringRight", 8, 24),
                     marker("wallSpringLeft", 9, 44),
+                    marker("wallSpringRight", 10, 64),
+                    marker("wallSpringLeft", 11, 84),
                 ],
             }],
         };
@@ -332,6 +334,20 @@ mod wall_tests {
                 .map(|spring| (spring.face, spring.sign))
                 .collect::<Vec<_>>(),
             [(-22, -1), (10, 1)]
+        );
+        let three = SpringSet::directional_owners(
+            &room,
+            &[(8, -1, [-16, 24]), (9, 1, [4, 24]), (10, -1, [24, 24])],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            three
+                .walls
+                .iter()
+                .map(|s| (s.face, s.sign))
+                .collect::<Vec<_>>(),
+            [(-22, -1), (10, 1), (18, -1)]
         );
         let other_direction =
             SpringSet::directional_owners(&room, &[(8, -1, [-16, 24]), (9, -1, [4, 24])])
