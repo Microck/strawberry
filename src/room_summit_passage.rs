@@ -11,6 +11,7 @@ use crate::{room_summit_intro::SUMMIT_CHECKPOINT_ROOM, spring::SpringSet};
 const EAST: &str = "lvl_a-01";
 const ONWARD: &str = "lvl_a-02";
 const RECEIVER: &str = "lvl_a-03";
+const FIFTH: &str = "lvl_a-04";
 const BAD: TerrainError = TerrainError("unsupported Summit checkpoint passage");
 
 pub struct SummitPassage {
@@ -57,7 +58,7 @@ impl SummitPassage {
 
     fn admits(room: &str, onward: bool) -> bool {
         matches!(room, SUMMIT_CHECKPOINT_ROOM | EAST)
-            || (onward && matches!(room, ONWARD | RECEIVER))
+            || (onward && matches!(room, ONWARD | RECEIVER | FIFTH))
     }
 
     fn mount(map: &Map<'_>, room: &mut RoomRun, onward: bool) -> Result<(), TerrainError> {
@@ -88,7 +89,7 @@ impl SummitPassage {
             let bounds = room.bounds;
             let x = bounds.left.checked_add(center[0]).ok_or(BAD)?;
             let y = bounds.top.checked_add(center[1]).ok_or(BAD)?;
-            let perimeter = matches!(room.name.as_str(), EAST | ONWARD | RECEIVER)
+            let perimeter = matches!(room.name.as_str(), EAST | ONWARD | RECEIVER | FIFTH)
                 && (bounds.left.saturating_sub(8)..=bounds.right.saturating_add(8)).contains(&x)
                 && (bounds.top.saturating_sub(8)..=bounds.bottom.saturating_add(8)).contains(&y);
             if !(bounds.contains(x, y) || perimeter) {
@@ -134,12 +135,13 @@ impl SummitPassage {
             SUMMIT_CHECKPOINT_ROOM => EAST,
             EAST if self.onward => ONWARD,
             ONWARD if self.onward => RECEIVER,
+            RECEIVER if self.onward => FIFTH,
             _ => return Ok(None),
         };
         let mut next = room.enter_side_room(map, side)?;
         if next.name != target
             || next.horizontal_handoff.is_none()
-            || (target == RECEIVER && next.actor != room.actor)
+            || (matches!(target, RECEIVER | FIFTH) && next.actor != room.actor)
         {
             return Err(BAD);
         }
@@ -695,10 +697,77 @@ mod tests {
             assert_eq!(fourth.horizontal_handoff.is_some(), t < 40);
             assert_eq!(row.motion.jumped, t == 41);
         }
-        assert!(passage
-            .follow(&fourth, &map, SideExit::Right)
-            .unwrap()
-            .is_none());
+        assert!(passage.follow(&fourth, &map, SideExit::Right).is_err());
+    }
+
+    fn fifth_fixture(destination: &'static str) -> Map<'static> {
+        let mut map = fourth_fixture(RECEIVER);
+        let mut fixture_room = fixture(vec![entity("spinner", 104, 264)]);
+        let mut fifth = fixture_room.root.children[0].children.pop().unwrap();
+        for (name, value) in &mut fifth.attributes {
+            match *name {
+                "name" => *value = Value::Text(destination.into()),
+                "x" => *value = Value::Int(1792),
+                _ => {}
+            }
+        }
+        map.root.children[0].children.push(fifth);
+        map
+    }
+
+    #[test]
+    fn fifth_room_requires_the_earned_east_exit_and_releases_the_same_actor() {
+        for destination in [FIFTH, "lvl_unexpected"] {
+            let map = fifth_fixture(destination);
+            let (mut passage, mut third) = from_third(&map);
+            earn_east_exit(&mut passage, &map, &mut third);
+            let mut fourth = passage
+                .follow(&third, &map, SideExit::Right)
+                .unwrap()
+                .unwrap();
+            assert!(passage.follow(&fourth, &map, SideExit::Right).is_err());
+            earn_east_exit(&mut passage, &map, &mut fourth);
+            let mut first = load(&map);
+            let default = SummitPassage::begin(&map, &mut first).unwrap();
+            assert!(default
+                .follow(&fourth, &map, SideExit::Right)
+                .unwrap()
+                .is_none());
+            for wrong in [SideExit::Left, SideExit::Up, SideExit::Down] {
+                assert!(passage.follow(&fourth, &map, wrong).unwrap().is_none());
+            }
+            let candidate = passage.follow(&fourth, &map, SideExit::Right);
+            if destination != FIFTH {
+                assert!(candidate.is_err());
+                continue;
+            }
+            let mut fifth = candidate.unwrap().unwrap();
+            assert_eq!(fifth.name, FIFTH);
+            assert_eq!(fifth.actor, fourth.actor);
+            assert_eq!(fifth.temple_crystal_centers().count(), 1);
+            assert!(fifth.floor_springs.is_none());
+            for tick in 1..=41 {
+                let (row, phase) = passage
+                    .step(
+                        &mut fifth,
+                        &map,
+                        RoomInput {
+                            direction: Direction::Right,
+                            jump_held: tick == 6 || tick == 41,
+                        },
+                        GripInput::default(),
+                        DashButtons::default(),
+                    )
+                    .unwrap();
+                assert_eq!(phase, LifecycleEvent::Active);
+                assert_eq!(fifth.horizontal_handoff.is_some(), tick < 40);
+                assert_eq!(row.motion.jumped, tick == 41);
+            }
+            assert!(passage
+                .follow(&fifth, &map, SideExit::Right)
+                .unwrap()
+                .is_none());
+        }
     }
 
     #[test]
