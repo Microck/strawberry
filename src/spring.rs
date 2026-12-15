@@ -70,6 +70,25 @@ pub(crate) struct SpringSet {
 
 impl SpringSet {
     pub(crate) fn from_room(room: &Node<'_>, has_floor: bool) -> Result<Self, TerrainError> {
+        Self::from_room_with(room, has_floor, |_, _, _| true)
+    }
+
+    pub(crate) fn leftward_owner(
+        room: &Node<'_>,
+        id: i32,
+        anchor: [i32; 2],
+    ) -> Result<Option<Self>, TerrainError> {
+        let springs = Self::from_room_with(room, false, |entity, sign, position| {
+            sign == -1 && coord(entity, "id") == Some(id) && position == anchor
+        })?;
+        Ok((springs.walls.len() == 1).then_some(springs))
+    }
+
+    fn from_room_with(
+        room: &Node<'_>,
+        has_floor: bool,
+        select: impl Fn(&Node<'_>, i32, [i32; 2]) -> bool,
+    ) -> Result<Self, TerrainError> {
         let floor = if has_floor {
             FloorSpring::from_room(room)?
         } else {
@@ -130,11 +149,13 @@ impl SpringSet {
                 let Some(face) = x.checked_add(6 * sign) else {
                     return Ok(build(Vec::new()));
                 };
-                walls.push(WallSpring {
-                    face,
-                    center: y,
-                    sign,
-                });
+                if select(entity, sign, [x, y]) {
+                    walls.push(WallSpring {
+                        face,
+                        center: y,
+                        sign,
+                    });
+                }
             }
         }
         Ok(build(walls))
@@ -269,6 +290,47 @@ mod wall_tests {
         room_run::{DashButtons, GripInput, LifecycleEvent, RoomInput, RoomRun},
         vertical::NormalVertical,
     };
+
+    #[test]
+    fn leftward_owner_selects_only_one_matching_authored_marker() {
+        let marker = |name, id, x| Node {
+            name,
+            attributes: vec![
+                ("id", Value::Int(id)),
+                ("x", Value::Int(x)),
+                ("y", Value::Int(14)),
+            ],
+            children: vec![],
+        };
+        let mut room = Node {
+            name: "level",
+            attributes: vec![("x", Value::Int(-40)), ("y", Value::Int(10))],
+            children: vec![Node {
+                name: "entities",
+                attributes: vec![],
+                children: vec![
+                    marker("wallSpringRight", 8, 24),
+                    marker("wallSpringLeft", 9, 44),
+                ],
+            }],
+        };
+        let spring = SpringSet::leftward_owner(&room, 8, [-16, 24])
+            .unwrap()
+            .unwrap();
+        assert_eq!(spring.walls.len(), 1);
+        assert_eq!((spring.walls[0].face, spring.walls[0].sign), (-22, -1));
+        for (id, anchor) in [(7, [-16, 24]), (8, [-17, 24]), (9, [4, 24])] {
+            assert!(SpringSet::leftward_owner(&room, id, anchor)
+                .unwrap()
+                .is_none());
+        }
+        room.children[0]
+            .children
+            .push(marker("wallSpringRight", 8, 50));
+        assert!(SpringSet::leftward_owner(&room, 8, [-16, 24])
+            .unwrap()
+            .is_none());
+    }
 
     #[test]
     fn wall_alignment_keeps_valid_room_positions_and_refuses_atomically() {
