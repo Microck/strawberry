@@ -349,20 +349,19 @@ impl CampaignProgress {
             // to sync the directory. A retry must still make it durable.
             return locked_dir.sync_all();
         }
-        let dest = path.file_name().ok_or_else(|| {
+        path.file_name().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "expected a Strawberry preview save file",
             )
         })?;
-        let mut suffix = std::ffi::OsString::from(".");
-        suffix.push(dest);
-        suffix.push(format!(
-            ".{}-{}.tmp",
+        // A valid destination can already use the filesystem's entire
+        // filename allowance. Stage beside it with a bounded independent name.
+        let temp = dir.join(format!(
+            ".strawberry-{}-{}.tmp",
             std::process::id(),
             TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        let temp = dir.join(suffix);
         let mut f = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -853,6 +852,33 @@ mod tests {
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn ordinary_save_publishes_maximum_length_slots() {
+        for name in ["x".repeat(244), format!("{}xy", "é".repeat(121))] {
+            for existing in [false, true] {
+                let dir = TestDir::new();
+                let file = dir.file(&name);
+                assert_eq!(file.file_name().unwrap().len(), 255);
+                if existing {
+                    fs::write(&file, b"strawberry-campaign-preview-v1\ncomplete=0\n").unwrap();
+                }
+                let mut progress = CampaignProgress::load(&file).unwrap();
+                assert!(progress.record(0));
+                progress.save(&file).unwrap();
+                assert_eq!(CampaignProgress::load(&file).unwrap(), progress);
+
+                assert!(progress.record(1));
+                progress.save(&file).unwrap();
+                assert_eq!(CampaignProgress::load(&file).unwrap(), progress);
+                let entries = fs::read_dir(&dir.0)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .collect::<Vec<_>>();
+                assert_eq!(entries, [file]);
+            }
         }
     }
 
