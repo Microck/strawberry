@@ -12,6 +12,7 @@ const EAST: &str = "lvl_a-01";
 const ONWARD: &str = "lvl_a-02";
 const RECEIVER: &str = "lvl_a-03";
 const FIFTH: &str = "lvl_a-04";
+const SIXTH: &str = "lvl_a-05";
 const BAD: TerrainError = TerrainError("unsupported Summit checkpoint passage");
 
 pub struct SummitPassage {
@@ -58,7 +59,7 @@ impl SummitPassage {
 
     fn admits(room: &str, onward: bool) -> bool {
         matches!(room, SUMMIT_CHECKPOINT_ROOM | EAST)
-            || (onward && matches!(room, ONWARD | RECEIVER | FIFTH))
+            || (onward && matches!(room, ONWARD | RECEIVER | FIFTH | SIXTH))
     }
 
     fn mount(map: &Map<'_>, room: &mut RoomRun, onward: bool) -> Result<(), TerrainError> {
@@ -89,7 +90,7 @@ impl SummitPassage {
             let bounds = room.bounds;
             let x = bounds.left.checked_add(center[0]).ok_or(BAD)?;
             let y = bounds.top.checked_add(center[1]).ok_or(BAD)?;
-            let perimeter = matches!(room.name.as_str(), EAST | ONWARD | RECEIVER | FIFTH)
+            let perimeter = matches!(room.name.as_str(), EAST | ONWARD | RECEIVER | FIFTH | SIXTH)
                 && (bounds.left.saturating_sub(8)..=bounds.right.saturating_add(8)).contains(&x)
                 && (bounds.top.saturating_sub(8)..=bounds.bottom.saturating_add(8)).contains(&y);
             if !(bounds.contains(x, y) || perimeter) {
@@ -111,6 +112,8 @@ impl SummitPassage {
                     (18, 1, [1656, -704]),
                 ],
             )?,
+            // This launch is required by the verified upward/east route.
+            (true, FIFTH) => SpringSet::directional_owners(level, &[(26, 1, [2072, -816])])?,
             _ => None,
         };
         room.temple_crystals = crystals;
@@ -136,12 +139,13 @@ impl SummitPassage {
             EAST if self.onward => ONWARD,
             ONWARD if self.onward => RECEIVER,
             RECEIVER if self.onward => FIFTH,
+            FIFTH if self.onward => SIXTH,
             _ => return Ok(None),
         };
         let mut next = room.enter_side_room(map, side)?;
         if next.name != target
             || next.horizontal_handoff.is_none()
-            || (matches!(target, RECEIVER | FIFTH) && next.actor != room.actor)
+            || (matches!(target, RECEIVER | FIFTH | SIXTH) && next.actor != room.actor)
         {
             return Err(BAD);
         }
@@ -763,10 +767,76 @@ mod tests {
                 assert_eq!(fifth.horizontal_handoff.is_some(), tick < 40);
                 assert_eq!(row.motion.jumped, tick == 41);
             }
+            assert!(passage.follow(&fifth, &map, SideExit::Right).is_err());
+        }
+    }
+
+    #[test]
+    fn fifth_passage_mounts_one_owned_launch_and_requires_the_earned_sixth_seam() {
+        for name in [SIXTH, "neighbor-not-sixth"] {
+            let mut map = fifth_fixture(FIFTH);
+            for level in &mut map.root.children[0].children {
+                for (key, value) in &mut level.attributes {
+                    if *key == "y" {
+                        *value = Value::Int(-1048);
+                    }
+                }
+            }
+            // Keep the synthetic track flat. Only the entity identifiers and
+            // world anchors identify the launch owners under test.
+            let entities = &mut map.root.children[0].children[4].children[1].children;
+            for (id, kind, x, y) in [
+                (26, "wallSpringLeft", 2072, -816),
+                (25, "wallSpringRight", 2144, -784),
+            ] {
+                let mut spring = entity(kind, x - 1792, y + 1048);
+                spring.attributes.push(("id", Value::Int(id)));
+                entities.push(spring);
+            }
+            let mut source = fixture(vec![entity("spinner", 104, 264)]);
+            let mut sixth = source.root.children[0].children.pop().unwrap();
+            for (key, value) in &mut sixth.attributes {
+                match *key {
+                    "name" => *value = Value::Text(name.into()),
+                    "x" => *value = Value::Int(2304),
+                    "y" => *value = Value::Int(-1048),
+                    _ => {}
+                }
+            }
+            map.root.children[0].children.push(sixth);
+            let (mut passage, mut room) = from_third(&map);
+            for _ in 0..2 {
+                earn_east_exit(&mut passage, &map, &mut room);
+                room = passage
+                    .follow(&room, &map, SideExit::Right)
+                    .unwrap()
+                    .unwrap();
+            }
+            assert_eq!(room.name, FIFTH);
+            assert!(room.floor_springs.is_some());
+            assert!(passage.follow(&room, &map, SideExit::Right).is_err());
             assert!(passage
-                .follow(&fifth, &map, SideExit::Right)
+                .follow(&room, &map, SideExit::Left)
                 .unwrap()
                 .is_none());
+            earn_east_exit(&mut passage, &map, &mut room);
+            let mut first = load(&map);
+            let default = SummitPassage::begin(&map, &mut first).unwrap();
+            assert!(default
+                .follow(&room, &map, SideExit::Right)
+                .unwrap()
+                .is_none());
+            let next = passage.follow(&room, &map, SideExit::Right);
+            if name != SIXTH {
+                assert!(next.is_err());
+                continue;
+            }
+            let next = next.unwrap().unwrap();
+            assert_eq!(next.name, SIXTH);
+            assert_eq!(next.actor, room.actor);
+            assert!(next.horizontal_handoff.is_some());
+            assert_eq!(next.temple_crystal_centers().count(), 1);
+            assert!(next.floor_springs.is_none());
         }
     }
 
