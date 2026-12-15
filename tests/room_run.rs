@@ -1219,15 +1219,6 @@ fn dash_refill_room() -> Map<'static> {
                 attributes: vec![
                     ("x", Value::Byte(54)),
                     ("y", Value::Byte(112)),
-                    ("oneUse", Value::Bool(true)),
-                ],
-                children: vec![],
-            },
-            Node {
-                name: "refill",
-                attributes: vec![
-                    ("x", Value::Byte(54)),
-                    ("y", Value::Byte(112)),
                     ("twoDash", Value::Bool(true)),
                 ],
                 children: vec![],
