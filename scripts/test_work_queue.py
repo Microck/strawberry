@@ -134,6 +134,33 @@ class WorkQueueTests(unittest.TestCase):
         with self.assertRaises(QueueError):
             queue.check(2, 20)
 
+    def test_open_draft_blocks_the_overlap_but_not_the_remaining_claim(self):
+        fake = Fake([
+            issue(1, "need", "need", state="closed", reason="completed"),
+            issue(2, "first", "src/a.rs", deps="#1", comments=1),
+            issue(3, "middle", "src/a.rs, src/b.rs", comments=1),
+            issue(4, "last", "src/b.rs", comments=1),
+        ], {2: [comment(2, 20)], 3: [comment(3, 21, author="dot-b")],
+            4: [comment(4, 22, author="dot-c")]})
+        queue = Queue(fake, NOW)
+        self.assertEqual(queue.check(2, 20)["claim"], receipt(2, 20))
+        self.assertEqual(queue.check(4, 22)["claim"], receipt(4, 22))
+
+        fake.prs = [pr(5, 2, 20)]
+        fake.issues[0].update(state="open", state_reason="reopened")
+        queue = Queue(fake, NOW)
+        self.assertEqual(queue.status(2), "pull-request-open")
+        self.assertEqual(queue.status(3), "overlaps-#2")
+        self.assertEqual(queue.check(4, 22)["claim"], receipt(4, 22))
+        for number, cid in [(2, 20), (3, 21)]:
+            with self.assertRaises(QueueError):
+                queue.check(number, cid)
+
+        fake.prs = []
+        queue = Queue(fake, NOW)
+        self.assertEqual(queue.check(3, 21)["claim"], receipt(3, 21))
+        self.assertEqual(queue.status(4), "overlaps-#3")
+
     def test_duplicate_issue_cannot_win_scope_over_an_eligible_claim(self):
         fake = Fake([
             issue(1, "same", "other", state="closed", reason="completed"),
