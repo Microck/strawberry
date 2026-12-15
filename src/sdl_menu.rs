@@ -91,6 +91,8 @@ mod gamepad {
     use std::{collections::BTreeMap, ffi::c_void, ptr::NonNull};
 
     const INIT_GAMECONTROLLER: u32 = 0x2000;
+    const HINT_OVERRIDE: i32 = 2;
+    const BACKGROUND_EVENTS: &std::ffi::CStr = c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS";
     const BUTTON_DOWN: u32 = 0x651;
     const BUTTON_UP: u32 = 0x652;
     const DEVICE_ADDED: u32 = 0x653;
@@ -106,6 +108,11 @@ mod gamepad {
     // Linked by the parent SDL frontend. Use the same SDL2 version and lifecycle.
     extern "C" {
         fn SDL_InitSubSystem(flags: u32) -> i32;
+        fn SDL_SetHintWithPriority(
+            name: *const std::ffi::c_char,
+            value: *const std::ffi::c_char,
+            priority: i32,
+        ) -> i32;
         fn SDL_NumJoysticks() -> i32;
         fn SDL_IsGameController(index: i32) -> i32;
         fn SDL_GameControllerOpen(index: i32) -> *mut c_void;
@@ -147,6 +154,17 @@ mod gamepad {
 
     impl Gamepads {
         pub(super) fn open() -> Option<Self> {
+            // SDL otherwise suppresses background button-down before storing the
+            // state, and can report a held button as newly pressed on refocus.
+            // This picker owns a standalone SDL init/quit lifetime. SDL_Quit
+            // clears its temporary hint before the gameplay lifetime starts;
+            // it does not modify the caller's environment setting.
+            if unsafe {
+                SDL_SetHintWithPriority(BACKGROUND_EVENTS.as_ptr(), c"1".as_ptr(), HINT_OVERRIDE)
+            } == 0
+            {
+                return None;
+            }
             if unsafe { SDL_InitSubSystem(INIT_GAMECONTROLLER) } != 0 {
                 // A failed optional controller backend must not hide a working keyboard.
                 return None;
@@ -394,7 +412,11 @@ pub(crate) fn select(content: &Path, mut cursor: ChapterCursor) -> Result<Option
             // Always consume controller edges and hotplug updates, even when
             // this window cannot accept a selection or cancellation.
             let pad = pads.as_mut().and_then(|pads| pads.action(kind, &bytes));
-            let action = key.or(pad).filter(|&action| focus.permits(action));
+            // The picker requests background events for edge bookkeeping only;
+            // background D-pad events must not move its selection either.
+            let action = key
+                .or(pad.filter(|_| focus.focused))
+                .filter(|&action| focus.permits(action));
             match action {
                 Some(MenuAction::Cancel) => return Ok(None),
                 Some(MenuAction::Confirm) => return Ok(Some(cursor.selected())),
