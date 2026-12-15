@@ -701,6 +701,77 @@ mod tests {
     }
 
     #[test]
+    fn earned_receiving_room_launches_only_its_three_owned_wall_springs() {
+        let mut map = fourth_fixture(RECEIVER);
+        // Keep the invented walkable seams intact while placing the
+        // receiver around the world coordinates used by its owner keys.
+        for level in &mut map.root.children[0].children {
+            for (name, value) in &mut level.attributes {
+                match (*name, value) {
+                    ("x", Value::Int(x)) => *x -= 192,
+                    ("y", Value::Int(y)) => *y = -912,
+                    _ => {}
+                }
+            }
+        }
+        let markers = [
+            (12, "wallSpringRight", 1352, -728, -240.0),
+            (17, "wallSpringLeft", 1384, -720, 240.0),
+            (15, "wallSpringRight", 1624, -728, -240.0),
+            (18, "wallSpringLeft", 1656, -704, 0.0),
+        ];
+        let entities = &mut map.root.children[0].children[3].children[1].children;
+        for (id, name, x, y, _) in markers {
+            let mut spring = entity(name, x - 1280, y + 912);
+            spring.attributes.push(("id", Value::Int(id)));
+            entities.push(spring);
+        }
+        let idle = RoomInput {
+            direction: Direction::Neutral,
+            jump_held: false,
+        };
+        for (id, _, x, y, expected) in markers {
+            let (mut passage, mut third) = from_third(&map);
+            earn_east_exit(&mut passage, &map, &mut third);
+            let mut fourth = passage
+                .follow(&third, &map, SideExit::Right)
+                .unwrap()
+                .unwrap();
+            assert_eq!(fourth.name, RECEIVER);
+            for _ in 0..40 {
+                passage
+                    .step(
+                        &mut fourth,
+                        &map,
+                        idle,
+                        GripInput::default(),
+                        DashButtons::default(),
+                    )
+                    .unwrap();
+            }
+            assert!(fourth.horizontal_handoff.is_none());
+            // The seam is earned normally; only the contact pose is seeded,
+            // so this checks ownership rather than a full room route.
+            fourth.actor = NormalLocomotion {
+                horizontal: PixelAxis::new(x),
+                horizontal_speed: 0.0,
+                vertical: NormalVertical::new(PixelAxis::new(y), 0.0),
+            };
+            let (_, event) = passage
+                .step(
+                    &mut fourth,
+                    &map,
+                    idle,
+                    GripInput::default(),
+                    DashButtons::default(),
+                )
+                .unwrap();
+            assert_eq!(event, LifecycleEvent::Active);
+            assert_eq!(fourth.actor.horizontal_speed, expected, "marker {id}");
+        }
+    }
+
+    #[test]
     fn unexpected_fourth_receiver_fails_closed_even_after_earned_east_exit() {
         let map = fourth_fixture("unrelated-room");
         let (mut passage, mut third) = from_third(&map);
