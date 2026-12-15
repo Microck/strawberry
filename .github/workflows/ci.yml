@@ -19,6 +19,22 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --offline --all-targets --all-features -- -D warnings
       - run: cargo test --locked --offline
+      - name: Ensure Linux SDL2 runtime
+        shell: bash
+        run: |
+          sdl_available() {
+            /sbin/ldconfig -p | grep -E '^[[:space:]]*libSDL2-2\.0\.so\.0[[:space:]]' >/dev/null
+          }
+          if ! sdl_available; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libsdl2-2.0-0
+          fi
+          sdl_available
+      - name: Run SDL-enabled Rust tests
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: cargo test --locked --offline --all-features
       - run: python3 -m unittest discover -s scripts
       - name: Check allowed repository paths and fixture provenance
         run: python3 scripts/check_tracked.py
