@@ -19,7 +19,7 @@ enum Beat {
     Wait { until: u16, next: u8 },
     Walk { walk: ScriptedWalk, next: u8 },
     Dialogue,
-    Tail { until: u16 },
+    Tail { remaining: u16 },
     Done,
 }
 
@@ -159,7 +159,12 @@ impl PhoneScene {
                 (_, 5) => self.beat = Beat::Dialogue,
                 _ => (),
             },
-            Beat::Tail { until } if self.age >= until => self.beat = Beat::Done,
+            Beat::Tail { remaining: 1 } => self.beat = Beat::Done,
+            Beat::Tail { remaining } => {
+                self.beat = Beat::Tail {
+                    remaining: remaining - 1,
+                };
+            }
             _ => (),
         }
         match self.beat {
@@ -208,12 +213,14 @@ impl PhoneScene {
         if !self.dialogue() || (self.kind == PhoneKind::Dream && !self.shadow) {
             return false;
         }
+        // The player can leave a dialogue open indefinitely. Its scene age
+        // may already be saturated, but the acknowledged tail still runs in full.
         self.beat = Beat::Tail {
-            until: self.age.saturating_add(if self.kind == PhoneKind::Dream {
+            remaining: if self.kind == PhoneKind::Dream {
                 180
             } else {
                 30
-            }),
+            },
         };
         true
     }
@@ -238,6 +245,200 @@ mod tests {
             handset: false,
             shadow: false,
             beat: Beat::Outbound,
+        }
+    }
+
+    #[test]
+    fn dream_handoff_waits_its_full_tail_after_a_long_dialogue_idle() {
+        phone_handoff_waits_its_full_tail(PhoneKind::Dream);
+    }
+
+    #[test]
+    fn awake_handoff_waits_its_full_tail_after_a_long_dialogue_idle() {
+        phone_handoff_waits_its_full_tail(PhoneKind::Awake);
+    }
+
+    fn phone_handoff_waits_its_full_tail(kind: PhoneKind) {
+        use crate::{
+            locomotion::NormalLocomotion,
+            map::Map,
+            movement::PixelAxis,
+            room_run::{GripInput, LifecycleEvent, RoomInput, RoomRun},
+            vertical::NormalVertical,
+        };
+
+        let node = |name, attributes, children| Node {
+            name,
+            attributes,
+            children,
+        };
+        let fixture = |name, event| {
+            let room = |name, origin, mut children: Vec<Node<'static>>| {
+                children.push(node(
+                    "solids",
+                    vec![(
+                        "innerText",
+                        Value::Text("\n\n\n\n\n\n\n\n1111111111111111".into()),
+                    )],
+                    vec![],
+                ));
+                node(
+                    "level",
+                    vec![
+                        ("name", Value::Text(name)),
+                        ("x", Value::Int(origin)),
+                        ("y", Value::Int(0)),
+                        ("width", Value::Byte(128)),
+                        ("height", Value::Byte(96)),
+                    ],
+                    children,
+                )
+            };
+            let spawn = || {
+                node(
+                    "player",
+                    vec![("x", Value::Byte(16)), ("y", Value::Byte(64))],
+                    vec![],
+                )
+            };
+            let story_room = room(
+                name,
+                0,
+                vec![
+                    node(
+                        "entities",
+                        vec![],
+                        vec![
+                            spawn(),
+                            node(
+                                "payphone",
+                                vec![("x", Value::Byte(96)), ("y", Value::Byte(64))],
+                                vec![],
+                            ),
+                        ],
+                    ),
+                    node(
+                        "triggers",
+                        vec![],
+                        vec![node(
+                            "eventTrigger",
+                            vec![
+                                ("event", Value::Text(event)),
+                                ("x", Value::Byte(32)),
+                                ("y", Value::Byte(48)),
+                                ("width", Value::Byte(16)),
+                                ("height", Value::Byte(16)),
+                            ],
+                            vec![],
+                        )],
+                    ),
+                ],
+            );
+            Map {
+                name: "2-OldSite",
+                root: node(
+                    "Map",
+                    vec![],
+                    vec![node(
+                        "levels",
+                        vec![],
+                        vec![
+                            story_room,
+                            room(
+                                "lvl_end_0".into(),
+                                256,
+                                vec![node("entities", vec![], vec![spawn()])],
+                            ),
+                        ],
+                    )],
+                ),
+            }
+        };
+
+        let (name, event, duration, cue_wait) = match kind {
+            PhoneKind::Dream => ("lvl_13", "end_oldsite_dream", 180, 60),
+            PhoneKind::Awake => ("lvl_end_6", "end_oldsite_awake", 30, 0),
+        };
+        let map = fixture(name.into(), event.into());
+        let start = || {
+            let mut room = RoomRun::load(
+                &map,
+                name,
+                NormalLocomotion {
+                    horizontal: PixelAxis::new(16),
+                    horizontal_speed: 0.0,
+                    vertical: NormalVertical::new(PixelAxis::new(64), 0.0),
+                },
+            )
+            .unwrap();
+            room.enable_old_site_story(&map).unwrap();
+            room
+        };
+        let step = |room: &mut RoomRun, code| {
+            let (row, lifecycle) = room
+                .step_with_lifecycle(
+                    &map,
+                    RoomInput::from_code(code).unwrap(),
+                    GripInput::default(),
+                )
+                .unwrap();
+            assert_eq!(lifecycle, LifecycleEvent::Active);
+            assert!(!row.left_bounds && row.side_exit.is_none());
+        };
+
+        for confirmation_age in [None, Some(65_534), Some(65_535), Some(66_000)] {
+            let mut room = start();
+            assert!(!room.finish_old_site_phone());
+            for _ in 0..30 {
+                step(&mut room, b'2');
+                if room.old_site_phone_state() == Some((kind, true, false)) {
+                    break;
+                }
+            }
+            assert_eq!(room.old_site_phone_state(), Some((kind, true, false)));
+            let mut approach_ticks = 0;
+            for _ in 0..1_000 {
+                approach_ticks += 1;
+                step(&mut room, b'0');
+                if room.old_site_phone_dialogue(kind) {
+                    break;
+                }
+            }
+            assert!(room.old_site_phone_dialogue(kind));
+            let idle_ticks = confirmation_age.map_or(0, |age| age - approach_ticks - cue_wait);
+            for _ in 0..idle_ticks {
+                step(&mut room, b'0');
+            }
+            assert!(room.old_site_phone_dialogue(kind));
+            if kind == PhoneKind::Dream {
+                assert!(room.old_site_awake_room(&map).is_err());
+                assert!(!room.finish_old_site_phone());
+                assert_eq!(room.old_site_phone_cue(0), Some(60));
+                assert_eq!(room.old_site_phone_cue(0), None);
+                for _ in 0..cue_wait {
+                    step(&mut room, b'0');
+                }
+            }
+            assert!(room.finish_old_site_phone());
+            assert!(!room.finish_old_site_phone());
+            assert!(room.old_site_phone_ending());
+            let mut fresh = start();
+            assert_eq!(fresh.old_site_phone_state(), Some((kind, false, false)));
+            assert!(!fresh.finish_old_site_phone());
+            for elapsed in 1..=duration {
+                step(&mut room, b'0');
+                assert_eq!(
+                    room.old_site_phone_state(),
+                    Some((kind, true, elapsed == duration)),
+                    "{kind:?} confirmed at age {confirmation_age:?}, ending update {elapsed}",
+                );
+                if kind == PhoneKind::Dream && elapsed < duration {
+                    assert!(room.old_site_awake_room(&map).is_err());
+                }
+            }
+            if kind == PhoneKind::Dream {
+                assert_eq!(room.old_site_awake_room(&map).unwrap().name, "lvl_end_0");
+            }
         }
     }
 
