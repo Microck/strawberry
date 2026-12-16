@@ -5,6 +5,7 @@ use crate::{
     map::Node,
     room_collision::{coord, RoomCollision, SolidRect},
     room_run::{carry_solid_rider, REFERENCE_DT},
+    spikes::SpikeField,
     terrain::TerrainError,
 };
 
@@ -343,10 +344,31 @@ pub(crate) fn register_city_late_right_rider(
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct ZipControl {
-    pub quiet: bool,
-    pub side_facing: Option<i32>,
+pub(crate) fn mount_room_motors(
+    level: &Node<'_>,
+    (map, room): (&str, &str),
+    origin: [i32; 2],
+    up_handoff: bool,
+    spikes: Option<&mut SpikeField>,
+) -> Result<Vec<ZipMotor>, TerrainError> {
+    let city_up = (map, room) == ("1-ForsakenCity", "lvl_5") && up_handoff;
+    let mut motors: Vec<_> = ZipTrack::from_room(level)?
+        .into_iter()
+        .map(|track| ZipMotor::new_city_up_track(track, city_up))
+        .collect();
+    register_city_compact(&mut motors);
+    if (map, room) == ("1-ForsakenCity", "lvl_9b") {
+        if let Some(spikes) = spikes {
+            register_city_late_right_rider(&mut motors, |index, rect| {
+                spikes.attach_zip_top(index, rect, origin)
+            });
+        }
+    }
+    Ok(motors)
+}
+
+pub(crate) fn holds_hand(motors: Option<&[ZipMotor]>, side: i32, [x, y]: [i32; 2]) -> bool {
+    side == -1 && motors.is_some_and(|group| group.iter().any(|m| m.city_late_grip_hand(x, y)))
 }
 
 fn city_up_motor(motors: &[ZipMotor]) -> Option<(usize, &ZipMotor)> {
@@ -441,20 +463,21 @@ pub(crate) fn advance_room_motors(
     collision: &mut RoomCollision,
     lift: &mut ZipLift,
     origin: [i32; 2],
-    control: ZipControl,
+    (quiet, facing, spikes): (bool, Option<i32>, Option<&mut SpikeField>),
 ) -> Result<bool, TerrainError> {
     const BAD: TerrainError = TerrainError("zip mover coordinate overflow");
     let Some(motors) = motors else {
         return Ok(false);
     };
     let tagged = city_up_motor(motors).map(|(i, _)| i);
+    let mounted_zip = motors.iter().any(|m| m.city_late_right_rider);
     let mut carried = false;
     for (i, motor) in motors.iter_mut().enumerate() {
         let from = motor.solid();
         let (x, y) = local_actor(*actor, origin).ok_or(BAD)?;
         let rider = actor.vertical.speed >= 0.0 && from.supports(x, y);
         let side_rider = motor.city_late_right_rider
-            && control.side_facing == Some(-1)
+            && facing == Some(-1)
             && !*crouched
             && x.checked_sub(4) == Some(from.right)
             && y > from.top
@@ -476,7 +499,7 @@ pub(crate) fn advance_room_motors(
             })
             .ok_or(BAD)?;
             let up = to.top < from.top;
-            if control.quiet && up && to.left == from.left && current.vertical.speed == 0. {
+            if quiet && up && to.left == from.left && current.vertical.speed == 0. {
                 if stage == CityCompact::AwaitingLip
                     && !*crouched
                     && !collision.blocks_posture(CollisionProbe::Up, x, y, false)
@@ -545,6 +568,11 @@ pub(crate) fn advance_room_motors(
             }
         }
         collision.zip_solids[i] = Some(to);
+    }
+    if mounted_zip {
+        if let Some(spikes) = spikes {
+            spikes.position_zip(&collision.zip_solids);
+        }
     }
     Ok(carried)
 }
