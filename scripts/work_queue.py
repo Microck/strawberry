@@ -165,7 +165,13 @@ class Queue:
             info = self.meta.get(number)
             locks = {f"#{number}"}
             if info:
-                locks |= info[1] | {f"key:{info[0]}"}
+                key, scopes, deps, _ = info
+                # A non-actionable claim cannot reserve a lane. An open PR
+                # still protects its scope separately through self.prs.
+                if (self.canonical[key] != number or self.unresolved(deps)
+                        or self.other_pr_overlap(number, scopes) is not None):
+                    continue
+                locks |= scopes | {f"key:{key}"}
             if not occupied & locks:
                 occupied.update(locks)
                 self.winners[number] = cid
@@ -173,6 +179,11 @@ class Queue:
     def unresolved(self, numbers):
         return [n for n in numbers if self.issues.get(n, {}).get("state_reason") != "completed"
                 or self.issues[n]["state"] != "closed"]
+
+    def other_pr_overlap(self, number, scopes):
+        return next((other for other in self.prs
+                     if other != number and other in self.meta
+                     and scopes & self.meta[other][1]), None)
 
     def status(self, number):
         item = self.issues.get(number)
@@ -202,9 +213,8 @@ class Queue:
             key, scopes, deps, _ = self.meta[number]
             if self.canonical[key] != number or self.unresolved(deps):
                 raise QueueError("Issue is a duplicate or still has an unresolved prerequisite.")
-            for other in self.prs:
-                if other != number and other in self.meta and scopes & self.meta[other][1]:
-                    raise QueueError(f"Scope overlaps open PR work on #{other}.")
+            if (other := self.other_pr_overlap(number, scopes)) is not None:
+                raise QueueError(f"Scope overlaps open PR work on #{other}.")
         for pr in self.prs.get(number, ()):
             if ((str(number), str(cid)) not in CLAIM_URL.findall(pr.get("body") or "")
                     or login(pr) != self.claims[cid][2]):
