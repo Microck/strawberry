@@ -19,6 +19,11 @@ enum Points {
 enum Anchor {
     Falling(usize),
     SwitchGate,
+    Zip {
+        index: usize,
+        block_home: [i32; 2],
+        strip_home: [i64; 2],
+    },
     Arrow {
         index: usize,
         block_home: [i32; 2],
@@ -170,6 +175,67 @@ impl SpikeField {
             if s.anchor == Some(Anchor::Falling(index)) {
                 s.y += i64::from(delta);
                 s.present = present;
+            }
+        }
+    }
+
+    pub(crate) fn attach_zip_top(
+        &mut self,
+        index: usize,
+        rect: SolidRect,
+        origin: [i32; 2],
+    ) -> bool {
+        let home = [rect.left, rect.top];
+        let [ox, oy] = origin.map(i64::from);
+        let x = ox + i64::from(rect.left);
+        let top = oy + i64::from(rect.top);
+        let width = i64::from(rect.right) - i64::from(rect.left);
+        let matches = |s: &Strip| {
+            let at = match s.anchor {
+                Some(Anchor::Zip {
+                    index: i,
+                    block_home,
+                    strip_home,
+                }) if i == index && block_home == home => strip_home,
+                _ => [s.x, s.y],
+            };
+            s.points == Points::Up && at[0] == x && at[1] + s.height == top && s.width == width
+        };
+        let mut candidates = self.0.iter_mut().filter(|s| matches(s));
+        let Some(strip) = candidates.next() else {
+            return false;
+        };
+        let anchor = Anchor::Zip {
+            index,
+            block_home: home,
+            strip_home: [x, top - strip.height],
+        };
+        if candidates.next().is_some() || strip.anchor.is_some_and(|prior| prior != anchor) {
+            return false;
+        }
+        strip.anchor = Some(anchor);
+        strip.x = x;
+        strip.y = top - strip.height;
+        strip.present = true;
+        true
+    }
+
+    pub(crate) fn position_zip(&mut self, current: &[Option<SolidRect>]) {
+        for s in &mut self.0 {
+            let Some(Anchor::Zip {
+                index,
+                block_home,
+                strip_home,
+            }) = s.anchor
+            else {
+                continue;
+            };
+            if let Some(r) = current.get(index).copied().flatten() {
+                s.x = strip_home[0] + i64::from(r.left) - i64::from(block_home[0]);
+                s.y = strip_home[1] + i64::from(r.top) - i64::from(block_home[1]);
+                s.present = true;
+            } else {
+                s.present = false;
             }
         }
     }
@@ -401,6 +467,63 @@ impl TriggerStrip {
 mod tests {
     use super::*;
     use crate::{movement::PixelAxis, vertical::NormalVertical};
+
+    #[test]
+    fn zip_top_is_unique_absolute_and_shared_by_damage_and_render() {
+        let home = SolidRect {
+            left: 20,
+            top: 20,
+            right: 36,
+            bottom: 32,
+        };
+        let moved = SolidRect {
+            left: 60,
+            right: 76,
+            ..home
+        };
+        let strip = Strip {
+            x: 20,
+            y: 17,
+            width: 16,
+            height: 3,
+            points: Points::Up,
+            anchor: None,
+            present: true,
+        };
+        let sibling = Strip { x: 80, ..strip };
+        let mut field = SpikeField(vec![strip, sibling]);
+        assert!(field.attach_zip_top(1, home, [0, 0]));
+        let drop = |x| {
+            let mut a = actor(x, 0.0);
+            a.vertical.speed = 60.0;
+            a.vertical.axis = PixelAxis::new(21);
+            a
+        };
+        assert!(field.touches(drop(25), false));
+        for _ in 0..2 {
+            field.position_zip(&[None, Some(moved)]);
+            assert_eq!(
+                field.rectangles().collect::<Vec<_>>(),
+                [[60, 17, 76, 20], [80, 17, 96, 20]]
+            );
+            assert!(!field.touches(drop(25), false));
+            assert!(field.touches(drop(65), false));
+            assert!(field.touches(drop(85), false));
+        }
+        field.position_zip(&[]);
+        assert_eq!(field.rectangles().collect::<Vec<_>>(), [[80, 17, 96, 20]]);
+        assert!(field.attach_zip_top(1, home, [0, 0]));
+        assert!(field.touches(drop(25), false));
+        let mut duplicate = SpikeField(vec![strip, strip]);
+        assert!(!duplicate.attach_zip_top(1, home, [0, 0]));
+        assert!(duplicate.0.iter().all(|s| s.anchor.is_none()));
+        let mut contested = SpikeField(vec![Strip {
+            anchor: Some(Anchor::SwitchGate),
+            ..strip
+        }]);
+        assert!(!contested.attach_zip_top(1, home, [0, 0]));
+        assert_eq!(contested.0[0].anchor, Some(Anchor::SwitchGate));
+    }
 
     #[test]
     fn switch_gate_moves_only_spikes_mounted_flush_on_its_four_faces() {

@@ -2532,6 +2532,14 @@ impl RoomRun {
             .map(|track| ZipMotor::new_city_up_track(track, city_up))
             .collect();
         zip_mover::register_city_compact(&mut motors);
+        if map.name == "1-ForsakenCity" && self.name == "lvl_9b" {
+            let origin = [self.bounds.left, self.bounds.top];
+            if let Some(checkpoint) = &mut self.spike_checkpoint {
+                zip_mover::register_city_late_right_rider(&mut motors, |index, rect| {
+                    checkpoint.field.attach_zip_top(index, rect, origin)
+                });
+            }
+        }
         self.collision.zip_solids = motors.iter().map(|m| Some(m.solid())).collect();
         self.zip_movers = Some(motors);
         self.zip_lift = ZipLift::default();
@@ -5353,15 +5361,24 @@ impl RoomRun {
     }
 
     fn advance_zip_movers(&mut self, neutral: bool) -> Result<bool, TerrainError> {
-        zip_mover::advance_room_motors(
+        let carried = zip_mover::advance_room_motors(
             self.zip_movers.as_deref_mut(),
             &mut self.actor,
             &mut self.grip.crouched,
             &mut self.collision,
             &mut self.zip_lift,
             [self.bounds.left, self.bounds.top],
-            neutral,
-        )
+            zip_mover::ZipControl {
+                quiet: neutral,
+                side_facing: self.grip.current.map(|_| self.grip.facing),
+            },
+        )?;
+        if self.name == "lvl_9b" {
+            if let Some(checkpoint) = &mut self.spike_checkpoint {
+                checkpoint.field.position_zip(&self.collision.zip_solids);
+            }
+        }
+        Ok(carried)
     }
 
     fn advance_switch_gate(&mut self) -> Result<(), TerrainError> {
@@ -5878,6 +5895,12 @@ impl RoomRun {
                         block.climb_fall() && block.solid().is_some_and(|r| supports_hand(r, dy))
                     })
                     || swap_hand(dy, false)
+                    || (side == -1
+                        && self
+                            .zip_movers
+                            .iter()
+                            .flatten()
+                            .any(|motor| motor.city_late_grip_hand(hand_x, hand_y)))
             };
             let slips_if_idle = !on_rim && !hand(7) && !hand(11);
             let can_hop = grip_input.held
