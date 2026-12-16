@@ -5,6 +5,7 @@ use crate::{
     map::Node,
     room_collision::{coord, RoomCollision, SolidRect},
     room_run::{carry_solid_rider, REFERENCE_DT},
+    spikes::SpikeField,
     terrain::TerrainError,
 };
 
@@ -88,6 +89,7 @@ pub struct ZipMotor {
     position: [f32; 2],
     defer_first_outset: bool,
     city_up_track: bool,
+    city_late_right_rider: bool,
     compact: CityCompact,
 }
 
@@ -99,6 +101,7 @@ impl ZipMotor {
             position: track.start.map(|v| v as f32),
             defer_first_outset: false,
             city_up_track: false,
+            city_late_right_rider: false,
             compact: CityCompact::Off,
         }
     }
@@ -128,6 +131,13 @@ impl ZipMotor {
             Leg::FarHold(_) => end,
             _ => start,
         }
+    }
+
+    pub(crate) fn city_late_grip_hand(self, x: i32, y: i32) -> bool {
+        let rect = self.solid();
+        self.city_late_right_rider
+            && x.checked_add(1) == Some(rect.right)
+            && (rect.top..rect.bottom).contains(&y)
     }
 
     pub(crate) fn solid(self) -> SolidRect {
@@ -314,6 +324,53 @@ pub(crate) fn register_city_compact(motors: &mut [ZipMotor]) {
     }
 }
 
+pub(crate) fn register_city_late_right_rider(
+    motors: &mut [ZipMotor],
+    mut qualify: impl FnMut(usize, SolidRect) -> bool,
+) {
+    const TRACK: ZipTrack = ZipTrack {
+        start: [16, 72],
+        end: [80, 72],
+        size: [24, 32],
+    };
+    let mut group = motors
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, m)| m.track == TRACK);
+    if let Some((index, first)) = group.next() {
+        if group.next().is_none() && qualify(index, first.solid()) {
+            first.city_late_right_rider = true;
+        }
+    }
+}
+
+pub(crate) fn mount_room_motors(
+    level: &Node<'_>,
+    (map, room): (&str, &str),
+    origin: [i32; 2],
+    up_handoff: bool,
+    spikes: Option<&mut SpikeField>,
+) -> Result<Vec<ZipMotor>, TerrainError> {
+    let city_up = (map, room) == ("1-ForsakenCity", "lvl_5") && up_handoff;
+    let mut motors: Vec<_> = ZipTrack::from_room(level)?
+        .into_iter()
+        .map(|track| ZipMotor::new_city_up_track(track, city_up))
+        .collect();
+    register_city_compact(&mut motors);
+    if (map, room) == ("1-ForsakenCity", "lvl_9b") {
+        if let Some(spikes) = spikes {
+            register_city_late_right_rider(&mut motors, |index, rect| {
+                spikes.attach_zip_top(index, rect, origin)
+            });
+        }
+    }
+    Ok(motors)
+}
+
+pub(crate) fn holds_hand(motors: Option<&[ZipMotor]>, side: i32, [x, y]: [i32; 2]) -> bool {
+    side == -1 && motors.is_some_and(|group| group.iter().any(|m| m.city_late_grip_hand(x, y)))
+}
+
 fn city_up_motor(motors: &[ZipMotor]) -> Option<(usize, &ZipMotor)> {
     let mut tagged = motors.iter().enumerate().filter(|(_, m)| m.city_up_track);
     let first = tagged.next()?;
@@ -406,22 +463,29 @@ pub(crate) fn advance_room_motors(
     collision: &mut RoomCollision,
     lift: &mut ZipLift,
     origin: [i32; 2],
-    neutral: bool,
+    (quiet, facing, spikes): (bool, Option<i32>, Option<&mut SpikeField>),
 ) -> Result<bool, TerrainError> {
     const BAD: TerrainError = TerrainError("zip mover coordinate overflow");
     let Some(motors) = motors else {
         return Ok(false);
     };
     let tagged = city_up_motor(motors).map(|(i, _)| i);
+    let mounted_zip = motors.iter().any(|m| m.city_late_right_rider);
     let mut carried = false;
     for (i, motor) in motors.iter_mut().enumerate() {
         let from = motor.solid();
         let (x, y) = local_actor(*actor, origin).ok_or(BAD)?;
         let rider = actor.vertical.speed >= 0.0 && from.supports(x, y);
+        let side_rider = motor.city_late_right_rider
+            && facing == Some(-1)
+            && !*crouched
+            && x.checked_sub(4) == Some(from.right)
+            && y > from.top
+            && y.checked_sub(11).is_some_and(|head| head < from.bottom);
         let before = motor.world_position(origin);
         // The motor arms after the player's landing settles, not
         // while a downward step merely reaches the top plane.
-        motor.step(rider && actor.vertical.speed == 0.0);
+        motor.step((rider && actor.vertical.speed == 0.0) || side_rider);
         let to = motor.solid();
         let stage = motor.compact;
         if matches!(stage, CityCompact::Tucked | CityCompact::Toward(_)) {
@@ -435,7 +499,7 @@ pub(crate) fn advance_room_motors(
             })
             .ok_or(BAD)?;
             let up = to.top < from.top;
-            if neutral && up && to.left == from.left && current.vertical.speed == 0. {
+            if quiet && up && to.left == from.left && current.vertical.speed == 0. {
                 if stage == CityCompact::AwaitingLip
                     && !*crouched
                     && !collision.blocks_posture(CollisionProbe::Up, x, y, false)
@@ -490,7 +554,25 @@ pub(crate) fn advance_room_motors(
             }
             carried = true;
         }
+        if side_rider {
+            let delta = to.left - from.left;
+            let mut current = actor.horizontal;
+            let next_x = carry_solid_rider(&mut current, x, delta, |p| {
+                collision.blocks_posture(CollisionProbe::Horizontal, p, y, false)
+            })
+            .ok_or(BAD)?;
+            if next_x == x.checked_add(delta).ok_or(BAD)? {
+                actor.horizontal = current;
+                lift.renew(before, motor.world_position(origin), false);
+                carried |= delta != 0;
+            }
+        }
         collision.zip_solids[i] = Some(to);
+    }
+    if mounted_zip {
+        if let Some(spikes) = spikes {
+            spikes.position_zip(&collision.zip_solids);
+        }
     }
     Ok(carried)
 }

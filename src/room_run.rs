@@ -42,7 +42,7 @@ use crate::{
     travel_platform::TravelPlatform,
     vertical::{JumpInput, NormalVertical},
     wind::Wind,
-    zip_mover::{self, ZipLift, ZipMotor, ZipTrack},
+    zip_mover::{self, ZipLift, ZipMotor},
 };
 pub use crate::{
     phone_scene::PhoneKind,
@@ -2515,23 +2515,15 @@ impl RoomRun {
     }
 
     pub fn enable_zip_movers(&mut self, map: &Map<'_>) -> Result<(), TerrainError> {
-        let level = map
-            .root
-            .children
-            .iter()
-            .filter(|n| n.name == "levels")
-            .flat_map(|n| &n.children)
-            .find(|n| room_name(n) == Ok(self.name.as_str()))
-            .ok_or(TerrainError("missing zip mover room"))?;
-        let city_up = map.name == "1-ForsakenCity"
-            && self.name == "lvl_5"
-            && self.timed_side_handoffs
-            && self.up_handoff.is_some();
-        let mut motors: Vec<_> = ZipTrack::from_room(level)?
-            .into_iter()
-            .map(|track| ZipMotor::new_city_up_track(track, city_up))
-            .collect();
-        zip_mover::register_city_compact(&mut motors);
+        let origin = [self.bounds.left, self.bounds.top];
+        let field = self.spike_checkpoint.as_mut().map(|p| &mut p.field);
+        let motors = zip_mover::mount_room_motors(
+            Self::find_room(map, &self.name)?,
+            (map.name, &self.name),
+            origin,
+            self.timed_side_handoffs && self.up_handoff.is_some(),
+            field,
+        )?;
         self.collision.zip_solids = motors.iter().map(|m| Some(m.solid())).collect();
         self.zip_movers = Some(motors);
         self.zip_lift = ZipLift::default();
@@ -5353,6 +5345,8 @@ impl RoomRun {
     }
 
     fn advance_zip_movers(&mut self, neutral: bool) -> Result<bool, TerrainError> {
+        let facing = self.attached().then_some(self.grip.facing);
+        let field = self.spike_checkpoint.as_mut().map(|p| &mut p.field);
         zip_mover::advance_room_motors(
             self.zip_movers.as_deref_mut(),
             &mut self.actor,
@@ -5360,7 +5354,7 @@ impl RoomRun {
             &mut self.collision,
             &mut self.zip_lift,
             [self.bounds.left, self.bounds.top],
-            neutral,
+            (neutral, facing, field),
         )
     }
 
@@ -5878,6 +5872,7 @@ impl RoomRun {
                         block.climb_fall() && block.solid().is_some_and(|r| supports_hand(r, dy))
                     })
                     || swap_hand(dy, false)
+                    || zip_mover::holds_hand(self.zip_movers.as_deref(), side, [hand_x, hand_y])
             };
             let slips_if_idle = !on_rim && !hand(7) && !hand(11);
             let can_hop = grip_input.held
