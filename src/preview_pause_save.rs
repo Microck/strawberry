@@ -22,7 +22,11 @@ impl RoomPause {
             return false;
         }
         let was_held = std::mem::replace(&mut self.p_held, held);
-        eligible && held && !was_held && (!self.active() || self.shown)
+        held && !was_held && self.accepts_start(eligible)
+    }
+
+    pub(super) fn accepts_start(&self, eligible: bool) -> bool {
+        eligible && (!self.active() || self.shown)
     }
 
     pub(super) fn toggle(&mut self, window: &Window, fallback: &CStr) {
@@ -220,6 +224,21 @@ impl ResumeEscape {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ordinary_start_waits_for_pause_present_without_owning_keyboard_p() {
+        let mut pause = RoomPause::default();
+        assert!(pause.press(true, false, true));
+        assert!(pause.accepts_start(true));
+        pause.previous_title = Some(c"room".to_owned());
+        assert!(!pause.accepts_start(true));
+        pause.shown = true;
+        assert!(pause.accepts_start(true));
+        assert!(!pause.accepts_start(false));
+        assert!(!pause.press(true, false, true));
+        assert!(!pause.press(false, false, true));
+        assert!(pause.press(true, false, true));
+    }
+
     use super::*;
 
     #[test]
