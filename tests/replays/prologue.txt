@@ -1,0 +1,231 @@
+# The Prologue from a new save to its end. Buttons only.
+1152 
+118 right
+17 right jump
+20 right
+17 right jump
+23 right
+23 right up grab
+20 right
+17 right jump
+40 right
+17 right jump
+22 right
+2 right up grab
+17 right jump
+10 right
+17 right jump
+95 right
+17 right jump
+23 right
+17 right jump
+41 right up grab
+73 right
+17 right jump
+7 right
+45 right up grab
+21 right
+17 right jump
+49 right
+17 right jump
+12 right
+17 right jump
+41 right up grab
+96 right
+17 right jump
+7 right
+17 right jump
+12 right
+9 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+39 
+1 confirm
+22 
+5 right
+17 right jump
+399 right
+17 right jump
+182 right
+17 right jump
+10 right
+10 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+19 up right
+1 up right dash
+6 up right
+182 right
+31 

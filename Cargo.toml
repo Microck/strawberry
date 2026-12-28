@@ -1,0 +1,23 @@
+[package]
+name = "strawberry"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A native Rust reimplementation of Celeste that runs from your own copy of the game's content"
+repository = "https://github.com/Microck/strawberry"
+publish = false
+
+[features]
+default = ["display"]
+# Opt-in observation for the isolated save-order proof tests. Default builds
+# retain the original SaveStore layout and save path.
+save-proof = []
+# The SDL2 window, keyboard and controller. Turn it off to build the headless
+# runtime with no system libraries: `cargo test --no-default-features`.
+display = ["dep:sdl2"]
+
+[dependencies]
+# Reads the pages of the fonts that are not in an atlas.
+png = "0.18.1"
+# 0.39 needs SDL 2.28 or later, which Ubuntu 22.04 does not ship.
+sdl2 = { version = "0.38.1", optional = true }
