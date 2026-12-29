@@ -1028,6 +1028,11 @@ impl Keys {
         }
     }
 
+    /// Where the keys are, each of which gives off light until it is used.
+    pub fn lights(&self) -> impl Iterator<Item = Vec2> + '_ {
+        self.keys.iter().map(|key| key.position)
+    }
+
     /// What to draw, the furthest back first.
     pub fn pictures(&self) -> impl Iterator<Item = Picture> {
         let picture = |id: &EntityId, sprite: &Sprite, at, depth| Picture {

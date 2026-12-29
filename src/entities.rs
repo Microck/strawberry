@@ -494,6 +494,8 @@ pub struct Refill {
     pub one_use: bool,
     /// Seconds until it is back, or 0 while it is there.
     pub respawn_timer: f32,
+    /// Opacity of its light. It has no say in anything but the picture.
+    pub glow: f32,
     updated_before_player: bool,
 }
 
@@ -526,6 +528,12 @@ impl Refill {
     }
 
     fn update(&mut self, effects: &mut Effects) {
+        self.advance(effects);
+        let shown = f32::from(u8::from(self.respawn_timer <= 0.0));
+        self.glow = crate::runtime::calc::approach(self.glow, shown, 4.0 * DELTA);
+    }
+
+    fn advance(&mut self, effects: &mut Effects) {
         if self.respawn_timer <= 0.0 {
             return;
         }
@@ -1538,6 +1546,12 @@ impl StrawberryPoints {
         }
     }
 
+    /// Opacity of its light, which goes out within a quarter of a second.
+    fn glow(&self) -> f32 {
+        let age = f32::from(self.frame) * self.delay + self.timer;
+        (1.0 - 4.0 * age).max(0.0)
+    }
+
     fn advance(&mut self, delta: f32, camera: Point) {
         self.timer += delta;
         if self.timer >= self.delay {
@@ -1736,6 +1750,7 @@ impl Entities {
                 two_dashes: flag("twoDash", false),
                 one_use: flag("oneUse", false),
                 respawn_timer: 0.0,
+                glow: 1.0,
                 updated_before_player: false,
             })),
             "fallingBlock" => {
@@ -1858,6 +1873,12 @@ impl Entities {
                 berry.gone = true;
             }
         }
+    }
+
+    /// The scores that still glow: where, and how strongly from 0 to 1.
+    pub(crate) fn score_glows(&self) -> impl Iterator<Item = (Point, f32)> + '_ {
+        let scores = self.points.iter().map(|it| (it.position, it.glow()));
+        scores.filter(|(_, glow)| *glow > 0.0)
     }
 
     pub(crate) fn update_points(&mut self, clock: f32, camera: Point) -> u32 {
@@ -3234,6 +3255,8 @@ mod tests {
             assert_eq!(entities.points.len(), usize::from(turn == 21));
         }
         assert_eq!(entities.points[0].frame, 0);
+        let glow = |entities: &Entities| entities.score_glows().next().map(|it| it.1);
+        assert!(glow(&entities).is_some_and(|glow| glow > 0.9));
         entities.finish_transition();
         let mut entities =
             Entities::load(&room(&[], &[]), &save(), &mut next, entities.into_train());

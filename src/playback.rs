@@ -12,6 +12,7 @@ use super::{
     Sprite, State, TILE_SIZE, TalkPrompt, Text, TextStyle, Vec2, WIDTH, Zoom, audio, draw_text, fill, piece,
     runtime, solids, to_solids, vec2, whole,
 };
+use super::effects::Snapshot;
 use crate::dialog::Metrics;
 use crate::player::{Event, Jump};
 use crate::player_render::SpriteMode;
@@ -796,8 +797,8 @@ impl Sample {
 /// A trail keeps the silhouette captured at emission, independent of later
 /// changes to the actor's hair, direction or animation.
 struct Trail {
-    at: (i32, i32),
-    mask: Vec<(i8, i8, u8)>,
+    at: Vec2,
+    shape: Snapshot,
     color: [u8; 4],
     age: f32,
 }
@@ -810,46 +811,20 @@ impl Trail {
         textures: &[Image],
         color: [u8; 4],
     ) -> Self {
-        let at = (actor.at.x.floor() as i32, actor.at.y.floor() as i32);
-        let mut alpha = [0u8; 64 * 64];
-        actor
-            .sprite
-            .draw_pose(
-                art,
-                atlas,
-                textures,
-                (at.0 - 32, at.1 - 32),
-                &mut |x, y, pixel| {
-                    if x < 64 && y < 64 {
-                        let under = &mut alpha[(y * 64 + x) as usize];
-                        *under = pixel[3]
-                            + (u16::from(*under) * (255 - u16::from(pixel[3])) / 255) as u8;
-                    }
-                },
-            )
+        let at = vec2(actor.at.x.floor(), actor.at.y.floor());
+        let shape = Snapshot::of_pose(&actor.sprite, art, (atlas, textures), at)
             .expect("loaded tutorial textures");
-        let mask = alpha
-            .into_iter()
-            .enumerate()
-            .filter(|(_, a)| *a > 0)
-            .map(|(i, a)| ((i % 64) as i8 - 32, (i / 64) as i8 - 32, a))
-            .collect();
         Self {
             at,
-            mask,
+            shape,
             color,
             age: 0.0,
         }
     }
 
-    fn draw(&self, mut paint: impl FnMut(i32, i32, [u8; 4])) {
-        let opacity = 0.75 * (1.0 - self.age).powi(3);
-        for &(x, y, a) in &self.mask {
-            let color = self
-                .color
-                .map(|c| (c as f32 * opacity * (a as f32 / 255.0)) as u8);
-            paint(self.at.0 + x as i32, self.at.1 + y as i32, color);
-        }
+    fn draw(&self, paint: impl FnMut(i32, i32, [u8; 4])) {
+        self.shape
+            .draw(self.at, self.color, Snapshot::opacity(self.age), paint);
     }
 }
 

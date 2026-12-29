@@ -98,6 +98,8 @@ use crate::traversal::{self, Bubble, Ride, Traversal};
 use crate::triggers::{self, Action, CAMERA_OFFSET_UNIT, Prompt, Talker, Triggers};
 use crate::walls::{self, Walls};
 use crate::weather::{self, Around, Layer, Weather};
+use crate::wipes::LevelWipe;
+use effects::{Caster, Snapshot};
 
 /// How long the screen shakes at a death or a smash, in seconds.
 const SHAKE_TIME: f32 = 0.3;
@@ -1659,7 +1661,8 @@ pub struct Level {
     timer: LevelTimer,
     live_hud: crate::menu::LiveHud,
     unlock: Option<prologue::Unlock>,
-    opening_wipe: crate::scene_flow::OpeningWipe,
+    /// What closes over a death and opens on a room.
+    screen_wipe: LevelWipe,
     vibration: runtime::Vibration,
     sound: Option<(Audio, Music)>,
     /// Each with its place, for those that do not follow the player.
@@ -1796,6 +1799,8 @@ pub struct Level {
     /// How long each figure that Badeline is has shown its animation: which
     /// one, how often that has started, and for how many ticks.
     figures: Vec<(&'static str, u32, usize)>,
+    /// Badeline's hair, by the figure whose it is.
+    badelines: HashMap<usize, PlayerRenderer>,
     climb: Climb,
     /// For pictures and fonts loaded when a scene starts.
     content: Content,
@@ -2074,6 +2079,7 @@ impl Level {
             scenes: Vec::new(),
             echoes: Vec::new(),
             figures: Vec::new(),
+            badelines: HashMap::new(),
             climb: Climb::default(),
             content: content.clone(),
             end_art: None,
@@ -2107,7 +2113,7 @@ impl Level {
             is_retrying: false,
             live_hud: crate::menu::LiveHud::new(&host.art, content, &save)?,
             unlock: None,
-            opening_wipe: Default::default(),
+            screen_wipe: LevelWipe::default(),
             vibration: Default::default(),
             art: host.art,
             pause: None,
@@ -3005,6 +3011,7 @@ impl Level {
         self.debris_pool.recycle(&mut self.debris);
         self.shake.update();
         self.effects.update(DELTA, &self.player);
+        self.ripple_dream();
         if !self.place.collectibles.heart_orbs.is_empty() {
             self.place.collectibles.advance_orbs(self.player.center());
         }
@@ -5123,9 +5130,10 @@ impl Level {
                 };
                 if let Some(at) = at {
                     self.effects.trail(
-                        effects::TrailShape::Orb,
+                        Caster::Orb,
                         at,
-                        [0xff, 0x6d, 0xef, 255],
+                        ORB_DEPTH,
+                        effects::TWO_DASHES_HAIR,
                         0.5,
                     );
                 }
@@ -5156,9 +5164,9 @@ impl Level {
             Action::CancelWipe => {
                 self.fade_in = None;
                 self.fade_out = None;
-                self.opening_wipe.cancel();
+                self.screen_wipe.cancel();
             }
-            Action::OpenWithChapterWipe => self.opening_wipe.farewell(),
+            Action::OpenWithChapterWipe => self.screen_wipe.open(self.area().id),
         }
     }
 
@@ -5554,27 +5562,17 @@ impl Level {
             Action::Trail { chaser } => {
                 let at = match &self.place.story {
                     Some(Story::Site(story)) => story.draw_with(|cast| {
-                        cast.chasers.get(chaser).map(|her| {
-                            vec2(her.position.x + her.offset.x, her.position.y + her.offset.y)
-                        })
+                        let mut chasers = cast.chasers.iter();
+                        chasers
+                            .find(|her| her.index() == chaser)
+                            .map(|her| vec2(her.position.x, her.position.y))
                     }),
                     _ => None,
                 };
                 if let Some(at) = at {
-                    let hair = effects::hair_color(
-                        self.player.dashes,
-                        self.player.inventory.dashes,
-                        self.save.assists.play_as_badeline,
-                    );
-                    self.effects.trail(
-                        effects::TrailShape::Humanoid {
-                            facing: 1.0,
-                            scale: (1.0, 1.0),
-                        },
-                        at,
-                        hair,
-                        1.0,
-                    );
+                    let caster = Caster::Badeline(2 + chaser);
+                    self.effects
+                        .trail(caster, at, -1, effects::NORMAL_HAIR, 1.0);
                 }
             }
             Action::Burst {
@@ -5707,22 +5705,14 @@ impl Level {
             Action::Trail => {
                 let at = match &self.place.story {
                     Some(Story::Resort(story)) => story.draw_with(|cast| {
-                        cast.boss
-                            .map(|boss| vec2(boss.position.x, boss.position.y))
-                            .or_else(|| {
-                                cast.oshiro
-                                    .map(|him| vec2(him.position.x, him.position.y))
-                            })
+                        cast.boss.map(|boss| vec2(boss.position.x, boss.position.y))
                     }),
                     _ => None,
                 };
                 if let Some(at) = at {
-                    self.effects.trail(
-                        effects::TrailShape::Oshiro,
-                        at,
-                        [255, 0, 0, 153],
-                        0.5,
-                    );
+                    // Red at 0.6.
+                    let color = [153, 0, 0, 153];
+                    self.effects.trail(Caster::Oshiro, at, -12500, color, 0.5);
                 }
             }
         }
@@ -5840,12 +5830,13 @@ impl Level {
             Action::LeaveChapter => self.exit = Some(Exit::Completed),
             Action::Debris { area, from } => self.shatter('1', area, vec2(from.x, from.y), true),
             Action::FocusWipe(at) => {
-                self.opening_wipe.focus(at);
-                self.change_sound(|audio| {
-                    audio
-                        .play("event:/game/general/spotlight_intro", None, &[])
-                        .map(drop)
-                });
+                if self.screen_wipe.focus(at) {
+                    self.change_sound(|audio| {
+                        audio
+                            .play("event:/game/general/spotlight_intro", None, &[])
+                            .map(drop)
+                    });
+                }
             }
             Action::Particles {
                 kind,
@@ -5882,29 +5873,13 @@ impl Level {
                     _ => None,
                 };
                 if let Some(at) = at {
-                    let (shape, color, duration) = match shade {
-                        temple::Shade::Seeker => (
-                            effects::TrailShape::Seeker,
-                            [0x99, 0xe5, 0x50, 255],
-                            0.5,
-                        ),
+                    let (caster, depth, color) = match shade {
+                        temple::Shade::Seeker => (Caster::StagedSeeker, -200, SEEKER_TRAIL),
                         temple::Shade::Badeline => {
-                            let hair = effects::hair_color(
-                                self.player.dashes,
-                                self.player.inventory.dashes,
-                                self.save.assists.play_as_badeline,
-                            );
-                            (
-                                effects::TrailShape::Humanoid {
-                                    facing: 1.0,
-                                    scale: (1.0, 1.0),
-                                },
-                                hair,
-                                1.0,
-                            )
+                            (Caster::Badeline(0), ORB_DEPTH, [255, 0, 0, 255])
                         }
                     };
-                    self.effects.trail(shape, at, color, duration);
+                    self.effects.trail(caster, at, depth, color, 0.5);
                 }
             }
         }
@@ -6085,40 +6060,30 @@ impl Level {
                 );
             }
             Action::Trail(kind) => {
-                let at = match &self.place.story {
+                let feet = self.player.position();
+                let feet = Point {
+                    x: feet.0 as f32,
+                    y: feet.1 as f32,
+                };
+                // Who, where, how deep and for how long.
+                let trail = match &self.place.story {
                     Some(Story::Reflection(story)) => story.draw_with(|cast| match kind {
-                        reflection::Trail::Boss => cast.boss.map(|boss| {
-                            vec2(boss.position.x + boss.offset.x, boss.position.y + boss.offset.y)
-                        }),
-                        reflection::Trail::Double => cast.double.map(|her| {
-                            vec2(her.position.x + her.offset.x, her.position.y + her.offset.y)
-                        }),
-                        reflection::Trail::Player => None,
+                        reflection::Trail::Boss => {
+                            let boss = cast.boss?;
+                            Some((Caster::Badeline(1), boss.position, 0, 0.5))
+                        }
+                        reflection::Trail::Double => {
+                            let her = cast.double?;
+                            Some((Caster::Badeline(0), her.position, 0, 1.0))
+                        }
+                        reflection::Trail::Player => Some((Caster::Player, feet, 0, 1.0)),
                     }),
                     _ => None,
                 };
-                let at = at.or_else(|| match kind {
-                    reflection::Trail::Player => {
-                        let (x, y) = self.player.position();
-                        Some(vec2(x as f32, y as f32))
-                    }
-                    _ => None,
-                });
-                if let Some(at) = at {
-                    let hair = effects::hair_color(
-                        self.player.dashes,
-                        self.player.inventory.dashes,
-                        self.save.assists.play_as_badeline,
-                    );
-                    self.effects.trail(
-                        effects::TrailShape::Humanoid {
-                            facing: 1.0,
-                            scale: (1.0, 1.0),
-                        },
-                        at,
-                        hair,
-                        0.5,
-                    );
+                if let Some((caster, at, depth, seconds)) = trail {
+                    let color = effects::NORMAL_HAIR;
+                    self.effects
+                        .trail(caster, vec2(at.x, at.y), depth, color, seconds);
                 }
             }
         }
@@ -6308,9 +6273,10 @@ impl Level {
                 }
                 if let Some(at) = at {
                     self.effects.trail(
-                        effects::TrailShape::Orb,
+                        Caster::Orb,
                         at,
-                        [0xff, 0x6d, 0xef, 255],
+                        ORB_DEPTH,
+                        effects::TWO_DASHES_HAIR,
                         0.5,
                     );
                 }
@@ -6536,10 +6502,29 @@ impl Level {
             scene.add_point(glow.x, glow.y, scenery::GLOW_ALPHA, scenery::GLOW_RADIUS);
         }
         for object in self.place.traversal.objects() {
-            if let traversal::Object::Booster(booster) = object {
-                scene.add_point(booster.position.x, booster.position.y, 0.1, 16.0);
+            match object {
+                traversal::Object::Booster(booster) => {
+                    scene.add_point(booster.position.x, booster.position.y, 0.1, 16.0);
+                }
+                traversal::Object::Feather(feather) => {
+                    let at = feather.position;
+                    scene.add_point(at.x, at.y, feather.glow * 0.8, 20.0);
+                }
+                _ => {}
             }
         }
+        for torch in &self.place.torches {
+            if let Some(alpha) = torch.bloom() {
+                scene.add_point(torch.x, torch.y, alpha, 8.0);
+            }
+        }
+        // The feather's glow around the player.
+        let flight = self.effects.flight_glow();
+        if flight > 0.0 {
+            let at = self.player.place();
+            scene.add_point(at.x, at.y - 6.0, flight, 16.0);
+        }
+        self.story_bloom(&mut scene);
         for bumper in self.place.movers.bumpers() {
             if bumper.lit {
                 scene.add_point(bumper.position.x, bumper.position.y, 0.5, 16.0);
@@ -6547,10 +6532,9 @@ impl Level {
         }
         let bloom_add = self.save.session().bloom_base_add;
         for object in self.place.entities.objects() {
-            if let Object::Refill(refill) = object
-                && refill.respawn_timer <= 0.0
-            {
-                scene.add_point(refill.position.x, refill.position.y, 0.8, 16.0);
+            if let Object::Refill(refill) = object {
+                let at = refill.position;
+                scene.add_point(at.x, at.y, refill.glow * 0.8, 16.0);
             }
         }
         for checkpoint in self.place.entities.checkpoints() {
@@ -6562,6 +6546,9 @@ impl Level {
                     16.0,
                 );
             }
+        }
+        for (at, glow) in self.place.entities.score_glows() {
+            scene.add_point(at.x, at.y, glow, 12.0);
         }
         for berry in self.place.entities.strawberries() {
             if berry.is_visible() && !berry.is_collecting() {
@@ -6739,6 +6726,51 @@ impl Level {
         scene
     }
 
+    /// The orbs of a story, which glow while they show.
+    fn story_orbs(&self) -> Vec<Point> {
+        let mut orbs = Vec::new();
+        match &self.place.story {
+            Some(Story::Summit(story)) => story.draw_with(|cast| {
+                let shown = cast.boosts.iter().filter(|orb| orb.look.is_some());
+                orbs.extend(shown.map(|orb| orb.position));
+            }),
+            Some(Story::Reflection(story)) => story.draw_with(|cast| {
+                let shown = cast.boost.filter(|orb| orb.visible);
+                orbs.extend(shown.map(|orb| orb.position));
+            }),
+            Some(Story::Farewell(story)) => {
+                let figures = story.figures().into_iter();
+                let shown = figures.filter(|figure| {
+                    matches!(&figure.look, farewell::Look::Boost { orb, stretch }
+                        if orb.is_some() || stretch.is_some())
+                });
+                orbs.extend(shown.map(|figure| figure.position));
+            }
+            _ => {}
+        }
+        orbs
+    }
+
+    fn story_bloom(&self, scene: &mut color_grade::BloomScene) {
+        for at in self.story_orbs() {
+            scene.add_point(at.x, at.y, 0.5, 12.0);
+        }
+        match &self.place.story {
+            Some(Story::Resort(story)) => story.draw_with(|cast| {
+                if let (Some(light), Some(oshiro)) = (cast.limelight, cast.oshiro) {
+                    let at = oshiro.position;
+                    scene.add_point(at.x, at.y - 8.0, light.bloom, 16.0);
+                }
+            }),
+            Some(Story::Reflection(story)) => story.draw_with(|cast| {
+                for orb in cast.crying.into_iter().flat_map(|her| &her.orbs) {
+                    scene.add_point(orb.position.x, orb.position.y, orb.ease, 32.0);
+                }
+            }),
+            _ => {}
+        }
+    }
+
     /// Sets this for the music that plays, without telling the session.
     fn tune_music(&mut self, name: &str, value: f32) {
         self.with_music(|_, audio, _| {
@@ -6901,12 +6933,8 @@ impl Level {
                             })
                     });
                     if let Some(at) = at {
-                        self.effects.trail(
-                            effects::TrailShape::Seeker,
-                            at,
-                            [0x99, 0xe5, 0x50, 255],
-                            0.5,
-                        );
+                        self.effects
+                            .trail(Caster::Seeker(by), at, -200, SEEKER_TRAIL, 0.5);
                     }
                 }
                 Effect::Particles {
@@ -8500,6 +8528,7 @@ impl Level {
         self.echoes.clear();
         self.scenes.clear();
         self.figures.clear();
+        self.badelines.clear();
         self.brightening = false;
         self.begin_room();
         // Only what came along still makes a sound.
@@ -8623,6 +8652,10 @@ impl Level {
             x: x as f32,
             y: y as f32,
         });
+        // The scenes that put the player in another room see to the screen.
+        if !matches!(entry, music::Entry::Teleport) && self.credits.is_none() {
+            self.open_screen();
+        }
         self.enter_music(entry);
         let wind = self.triggers.room_wind();
         self.weather_entry = Some(match entry {
@@ -8630,6 +8663,19 @@ impl Level {
             _ => weather::Entry::Start(wind),
         });
         self.begin_reflection();
+    }
+
+    /// Opens the screen on the player: from the respawn point as a chapter
+    /// begins, and in the chapter's own way when they come back to it.
+    fn open_screen(&mut self) {
+        let spawn = self.save.session().respawn_point;
+        match spawn.filter(|_| !self.just_respawned) {
+            Some((x, y)) => self.screen_wipe.open_around(Point {
+                x: x - self.camera.x,
+                y: y - self.camera.y,
+            }),
+            None => self.screen_wipe.open(self.area().id),
+        }
     }
 
     /// The Prologue's first falling rock, and whether it shakes.
@@ -9051,6 +9097,109 @@ impl Level {
         self.with_music(|music, audio, session| music.leave_triggers(audio, session));
     }
 
+    /// What a dream block shows as the player goes through it.
+    fn ripple_dream(&mut self) {
+        if self.player.state() != State::DreamDash {
+            return;
+        }
+        let beat = |period| runtime::calc::scene_interval(self.now, self.tick, period);
+        let (trails, ripples) = (beat(0.1), beat(0.04));
+        if trails {
+            let (x, y) = self.player.position();
+            self.effects.player_trail(vec2(x as f32, y as f32));
+        }
+        let body = to_solids(self.player.hitbox());
+        let mut blocks = self.place.traversal.objects().filter_map(|object| {
+            let traversal::Object::DreamBlock(block) = object else {
+                return None;
+            };
+            let area = self.place.solids.platform(block.platform)?.rect;
+            area.overlaps(body).then_some(area)
+        });
+        if ripples && let Some(block) = blocks.next() {
+            self.effects.dream_burst(self.player.center(), block);
+        }
+    }
+
+    /// Gives the afterimages that this tick left the shapes of their casters.
+    fn catch_trails(&mut self) {
+        if !self.effects.has_new_trails() {
+            return;
+        }
+        let mut effects = std::mem::take(&mut self.effects);
+        effects.catch_trails(|caster, at| self.snapshot(caster, at));
+        self.effects = effects;
+    }
+
+    /// The shape of `caster` around `at`, where they were as the tick went by.
+    fn snapshot(&self, caster: Caster, at: Vec2) -> Option<Snapshot> {
+        let middle = (0.5, 0.5);
+        let pose = |body: &PlayerRenderer| {
+            let art = (&self.atlas, self.textures.as_slice());
+            Snapshot::of_pose(body, &self.player_art, art, at)
+                .inspect_err(|error| eprintln!("strawberry: afterimage: {error}"))
+                .ok()
+        };
+        // An image with this part of it so far from the caster.
+        let cast = |(name, index): (&str, usize), off: Vec2, justify: (f32, f32), scale, angle| {
+            let sprite = self.atlas.frame(name, index)?;
+            let (width, height) = (sprite.width as f32, sprite.height as f32);
+            let brush = Brush {
+                at: (
+                    Snapshot::MIDDLE as f32 + off.x,
+                    Snapshot::MIDDLE as f32 + off.y,
+                ),
+                origin: (width * justify.0, height * justify.1),
+                scale,
+                angle,
+                ..Brush::default()
+            };
+            let texture = &self.textures[sprite.source];
+            Some(Snapshot::capture(|cell| {
+                brush.paint(cell, Snapshot::SIZE, texture, sprite);
+            }))
+        };
+        match (caster, &self.place.story) {
+            (Caster::Player, _) if self.uses_legacy_player_frame() => {
+                let (prefix, index) = self.player_frame();
+                let scale = (self.player.facing.sign() as f32, 1.0);
+                cast((&prefix, index), Vec2::ZERO, (0.5, 1.0), scale, 0.0)
+            }
+            (Caster::Player, _) => pose(&self.player_visual),
+            (Caster::Badeline(figure), _) => pose(self.badelines.get(&figure)?),
+            (Caster::Orb, _) => {
+                let image = ("objects/badelineboost/idle", self.orb_image());
+                cast(image, Vec2::ZERO, middle, (1.0, 1.0), 0.0)
+            }
+            (Caster::Seeker(id), _) => {
+                let mut seekers = self.place.seekers.as_ref()?.seekers().iter();
+                let seeker = seekers.find(|seeker| seeker.id == id)?;
+                let scale = (seeker.scale().x, seeker.scale().y);
+                cast(seeker.image(), Vec2::ZERO, middle, scale, 0.0)
+            }
+            (Caster::StagedSeeker, Some(Story::Temple(story))) => story.draw_with(|cast_of| {
+                let seeker = cast_of.seeker?;
+                let scale = (
+                    seeker.facing.sign() as f32 * seeker.scale.x,
+                    seeker.scale.y,
+                );
+                cast(seeker.image(), Vec2::ZERO, middle, scale, 0.0)
+            }),
+            (Caster::Oshiro, Some(Story::Resort(story))) => story.draw_with(|cast_of| {
+                let boss = cast_of.boss?;
+                let scale = (boss.scale.x, boss.scale.y);
+                let shake = vec2(boss.shake.x, boss.shake.y);
+                cast(boss.image(), shake, middle, scale, boss.rotation)
+            }),
+            (Caster::StagedSeeker | Caster::Oshiro, _) => None,
+        }
+    }
+
+    /// Which image of Badeline's orb shows.
+    fn orb_image(&self) -> usize {
+        (self.clock as f32 * DELTA / 0.08) as usize % 6
+    }
+
     /// Closes the screen once a death has run its course, or as soon as the
     /// player presses confirm, and then brings them back.
     fn update_wipe(&mut self, is_hurried: bool) {
@@ -9061,6 +9210,7 @@ impl Level {
             }
         } else if is_hurried || self.player.death().is_some_and(|death| death.finished) {
             self.wipe = Some(WIPE_TICKS);
+            self.screen_wipe.close(self.area().id);
         }
     }
 
@@ -9082,6 +9232,7 @@ impl Level {
         self.player =
             Player::respawning(spawn, inventory(self.save.session())).with_assists(self.assists);
         self.reset_player_visuals();
+        self.effects.clear_trails();
         self.just_respawned = true;
         let drops_blocks = self.place.traversal.has_dash_blocks();
         self.load_room(Company {
@@ -9384,14 +9535,12 @@ impl Level {
                     self.save.record_dash();
                     let center = self.player.center();
                     let (px, py) = self.player.position();
-                    let facing = self.player.facing.sign() as f32;
                     let badeline = self.player_render_state.play_as_badeline;
                     let super_dashing = self.assists.super_dashing;
                     self.effects.dash(
                         center,
                         vec2(px as f32, py as f32),
                         direction,
-                        facing,
                         second,
                         badeline,
                         super_dashing,
@@ -9953,31 +10102,30 @@ impl Level {
             }
         }
         for object in self.place.traversal.objects() {
-            if let traversal::Object::Booster(booster) = object {
-                lights.push(lighting::Light {
-                    x: booster.position.x,
-                    y: booster.position.y,
-                    color: lighting::WHITE,
-                    alpha: 1.0,
-                    start: 16.0,
-                    end: 32.0,
-                    visible: true,
-                });
+            match object {
+                traversal::Object::Booster(booster) => {
+                    let at = (booster.position.x, booster.position.y);
+                    lights.push(lighting::Light::new(at, lighting::WHITE, 1.0, (16.0, 32.0)));
+                }
+                traversal::Object::Feather(feather) => {
+                    let at = (feather.position.x, feather.position.y);
+                    let fades = (16.0, 48.0);
+                    lights.push(lighting::Light::new(at, lighting::WHITE, feather.glow, fades));
+                }
+                _ => {}
             }
         }
+        for bumper in self.place.movers.bumpers().iter().filter(|it| it.lit) {
+            let at = (bumper.position.x, bumper.position.y);
+            lights.push(lighting::Light::new(at, lighting::TEAL, 1.0, (16.0, 32.0)));
+        }
+        self.collectible_lights(&mut lights);
+        self.story_lights(&mut lights);
         for object in self.place.entities.objects() {
-            if let Object::Refill(refill) = object
-                && refill.respawn_timer <= 0.0
-            {
-                lights.push(lighting::Light {
-                    x: refill.position.x,
-                    y: refill.position.y,
-                    color: lighting::WHITE,
-                    alpha: 1.0,
-                    start: 16.0,
-                    end: 48.0,
-                    visible: true,
-                });
+            if let Object::Refill(refill) = object {
+                let at = (refill.position.x, refill.position.y);
+                let fades = (16.0, 48.0);
+                lights.push(lighting::Light::new(at, lighting::WHITE, refill.glow, fades));
             }
         }
         for checkpoint in self.place.entities.checkpoints() {
@@ -10006,24 +10154,30 @@ impl Level {
                 });
             }
         }
-        let room = &self.map.rooms[self.room];
-        let (ox, oy) = (room.bounds.x as f32, room.bounds.y as f32);
-        let session = self.save.session();
-        for entity in &room.entities {
-            if entity.name == "key" {
-                let id = EntityId::new(&room.name, entity.id);
-                if !session.keys.contains(&id) && !session.do_not_load.contains(&id) {
-                    lights.push(lighting::Light {
-                        x: ox + entity.position.x,
-                        y: oy + entity.position.y,
-                        color: lighting::WHITE,
-                        alpha: 1.0,
-                        start: 32.0,
-                        end: 48.0,
-                        visible: true,
-                    });
-                }
-            }
+        for at in self.place.keys.lights() {
+            lights.push(lighting::Light::new(
+                (at.x, at.y),
+                lighting::WHITE,
+                1.0,
+                (32.0, 48.0),
+            ));
+        }
+        for lookout in &self.place.lookouts {
+            let at = lookout.position();
+            lights.push(lighting::Light::new(
+                (at.x - 1.0, at.y - 11.0),
+                lighting::WHITE,
+                0.8,
+                (16.0, 24.0),
+            ));
+        }
+        for (at, glow) in self.place.entities.score_glows() {
+            lights.push(lighting::Light::new(
+                (at.x, at.y),
+                lighting::WHITE,
+                glow,
+                (16.0, 24.0),
+            ));
         }
         if let Some(seekers) = &self.place.seekers {
             for seeker in seekers.seekers() {
@@ -10091,20 +10245,175 @@ impl Level {
                 }
             });
         }
-        if self.player.state() != State::Dead {
-            let at = self.player.place();
-            let offset = if self.player.is_ducking() { -3.0 } else { -8.0 };
-            lights.push(lighting::Light {
-                x: at.x,
-                y: at.y + offset,
-                color: lighting::WHITE,
-                alpha: 1.0,
-                start: 32.0,
-                end: 64.0,
-                visible: true,
-            });
-        }
+        lights.extend(self.player_light());
         lights
+    }
+
+    /// The player's own light. It stays with the body after a death, and goes
+    /// out as that bursts.
+    fn player_light(&self) -> Option<lighting::Light> {
+        let alpha = match &self.place.story {
+            Some(Story::Site(story)) => story.player_light(),
+            Some(Story::Reflection(story)) => story.player_light(),
+            _ => 1.0,
+        };
+        let (at, alpha) = match self.player.death() {
+            Some(death) => (death.position, 1.0 - death.burst.unwrap_or(0.0)),
+            None if self.player.state() == State::Dead => return None,
+            None => (self.player.place(), alpha),
+        };
+        let above = if self.player.is_ducking() { 3.0 } else { 8.0 };
+        let at = (at.x, at.y - above);
+        Some(lighting::Light::new(at, lighting::WHITE, alpha, (32.0, 64.0)))
+    }
+
+    /// Of hearts, the cassette, the heart statue and what berries grow from.
+    fn collectible_lights(&self, lights: &mut Vec<lighting::Light>) {
+        let collectibles = &self.place.collectibles;
+        if let Some(heart) = collectibles.heart()
+            && heart.visible
+            && !heart.is_collected()
+            && !heart.fake
+        {
+            // Half way from aqua, red and gold to white.
+            let color = match self.area().mode {
+                AreaMode::Normal => [127, 255, 255, 255],
+                AreaMode::BSide => [255, 127, 127, 255],
+                AreaMode::CSide => [255, 235, 127, 255],
+            };
+            let at = (heart.position.x, heart.position.y);
+            lights.push(lighting::Light::new(at, color, 1.0, (32.0, 64.0)));
+        }
+        if let Some(cassette) = collectibles.cassette()
+            && cassette.visible
+            && !cassette.is_collected()
+        {
+            let at = (cassette.position.x, cassette.position.y + cassette.bob());
+            lights.push(lighting::Light::new(at, lighting::WHITE, 0.4, (32.0, 64.0)));
+        }
+        let torches = collectibles.statue().into_iter().flat_map(|it| &it.torches);
+        for torch in torches.filter(|torch| torch.is_lit()) {
+            let at = (torch.position.x, torch.position.y);
+            let color = lighting::LIGHT_SEA_GREEN;
+            lights.push(lighting::Light::new(at, color, 1.0, (24.0, 48.0)));
+        }
+        let berries = self.place.entities.strawberries();
+        let seeds = berries.flat_map(|berry| &berry.seeds);
+        for seed in seeds.filter(|seed| seed.is_visible()) {
+            let at = (seed.position.x, seed.position.y);
+            lights.push(lighting::Light::new(at, lighting::WHITE, 1.0, (16.0, 24.0)));
+        }
+    }
+
+    /// Of a story's people and things.
+    fn story_lights(&self, lights: &mut Vec<lighting::Light>) {
+        use lighting::{AQUA, LAWN_GREEN, PALE_VIOLET_RED, WHITE};
+        let mut add = |at: Point, up: f32, color, alpha: f32, fades: (f32, f32)| {
+            if alpha > 0.0 {
+                lights.push(lighting::Light::new((at.x, at.y - up), color, alpha, fades));
+            }
+        };
+        // Badeline wherever she is not the player's double or their foe.
+        const HERS: (f32, f32) = (20.0, 60.0);
+        for at in self.story_orbs() {
+            add(at, 0.0, WHITE, 0.7, (12.0, 20.0));
+        }
+        for story in self.farewells() {
+            for figure in story.figures() {
+                if let farewell::Look::Badeline { .. } = figure.look {
+                    add(figure.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
+                }
+            }
+        }
+        match &self.place.story {
+            Some(Story::City(story)) => story.draw_with(|cast| {
+                let fires = cast.bonfires.iter();
+                for fire in fires.filter(|it| it.mode == forsaken_city::BonfireMode::Lit) {
+                    add(fire.position, 6.0, PALE_VIOLET_RED, 1.0, (32.0, 64.0));
+                }
+            }),
+            Some(Story::Site(story)) => story.draw_with(|cast| {
+                if let Some(phone) = cast.payphone {
+                    let across = |x: f32| Point {
+                        x: phone.position.x + x,
+                        y: phone.position.y,
+                    };
+                    let lamp = f32::from(u8::from(phone.lit));
+                    add(across(-6.0), 45.0, WHITE, lamp, (8.0, 96.0));
+                    add(across(16.0), 28.0, WHITE, phone.glow, (32.0, 48.0));
+                }
+                if let Some(her) = cast.double {
+                    add(her.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
+                }
+            }),
+            Some(Story::Resort(story)) => story.draw_with(|cast| {
+                if let Some(him) = cast.oshiro.filter(|him| him.visible) {
+                    if let Some(glow) = him.glow {
+                        add(him.position, glow.above, WHITE, him.light, glow.fades);
+                    }
+                    if let Some(light) = cast.limelight {
+                        let at = Point {
+                            x: him.position.x + light.offset.x,
+                            y: him.position.y + light.offset.y,
+                        };
+                        add(at, 0.0, WHITE, light.alpha, (32.0, 64.0));
+                    }
+                }
+                if let Some(boss) = cast.boss.filter(|boss| boss.visible) {
+                    add(boss.position, 0.0, WHITE, 1.0, (32.0, 64.0));
+                }
+                if let Some(switch) = cast.switch {
+                    let at = Point {
+                        x: switch.position.x + 16.0,
+                        y: switch.position.y,
+                    };
+                    add(at, 1.0, AQUA, 1.0, switch.light);
+                }
+                if let Some(her) = cast.badeline {
+                    add(her.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
+                }
+            }),
+            Some(Story::Ridge(story)) => story.draw_with(|cast| {
+                if let Some(her) = cast.badeline {
+                    add(her.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
+                }
+            }),
+            Some(Story::Temple(story)) => story.draw_with(|cast| {
+                if let Some(theo) = cast.theo.filter(|theo| !theo.reflected) {
+                    add(theo.position, 12.0, WHITE, theo.light, (32.0, 64.0));
+                }
+                if let Some(phone) = cast.phone.filter(|phone| phone.lit) {
+                    add(phone.position, 0.0, LAWN_GREEN, 1.0, (8.0, 16.0));
+                }
+                if let Some(her) = cast.badeline {
+                    add(her.position, 8.0, PALE_VIOLET_RED, her.alpha, HERS);
+                }
+            }),
+            Some(Story::Reflection(story)) => story.draw_with(|cast| {
+                if let Some(fire) = cast.fire {
+                    add(fire.position, 6.0, PALE_VIOLET_RED, fire.glow, (32.0, 64.0));
+                }
+                if let Some(her) = cast.crying {
+                    add(her.position, 6.0, WHITE, her.light, (24.0, 64.0));
+                }
+                if let Some(her) = cast.double {
+                    add(her.position, 8.0, PALE_VIOLET_RED, her.light, HERS);
+                }
+                if let Some(boss) = cast.boss {
+                    let at = Point {
+                        x: boss.position.x + boss.offset.x,
+                        y: boss.position.y + boss.offset.y,
+                    };
+                    add(at, 10.0, WHITE, 1.0, (32.0, 64.0));
+                }
+            }),
+            Some(Story::Summit(story)) => story.draw_with(|cast| {
+                for her in cast.badelines {
+                    add(her.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
+                }
+            }),
+            _ => {}
+        }
     }
 
     fn light_occluders(&self) -> Vec<lighting::Occluder> {
@@ -11266,6 +11575,7 @@ impl Level {
                         y: (at.y + float.y).floor(),
                     };
                     let scale = (facing.sign() as f32 * scale, scale);
+                    self.draw_badeline_hair(frame, double, 1.0);
                     self.draw_scaled(frame, image, at, foot, scale, 0.0, 1.0);
                 }
                 // Its feet are at (16, 24) in an image of 32 by 32.
@@ -11479,6 +11789,13 @@ impl Level {
     }
 
     /// Absorb orbs fly in front of both the statue and the fake heart.
+    fn draw_slashes(&self, frame: &mut Frame) {
+        for (at, angle, image) in self.effects.slashes() {
+            let image = ("effects/slash/", image);
+            self.draw_centered(frame, image, (at.x, at.y), angle, [1.0; 4]);
+        }
+    }
+
     fn draw_statue_orbs(&self, frame: &mut Frame) {
         let statue = self.place.collectibles.statue();
         let Some(sprite) = self.atlas.sprite("collectables/heartGem/orb") else {
@@ -12694,12 +13011,13 @@ impl Level {
                 y: (her.position.y + her.float.y).floor(),
             };
             let scale = (her.facing.sign() as f32 * her.scale, her.scale);
+            self.draw_badeline_hair(frame, index, 1.0);
             self.draw_scaled(frame, (&path, image), at, (0.5, 1.0), scale, 0.0, 1.0);
         }
         for orb in cast.boosts {
             match orb.look {
                 Some(summit::BoostLook::Orb { lean }) => {
-                    let image = (self.clock as f32 * DELTA / 0.08) as usize % 6;
+                    let image = self.orb_image();
                     let at = (orb.position.x + lean.x, orb.position.y + lean.y);
                     let name = ("objects/badelineboost/idle", image);
                     self.draw_centered(frame, name, at, 0.0, [1.0; 4]);
@@ -12900,8 +13218,153 @@ impl Level {
         self.atlas.frame(&path, image)
     }
 
-    /// Without her hair, as the player's is not drawn either.
+    /// Every Badeline of the room's story who has hair, as she is drawn.
+    fn badeline_poses(&self) -> Vec<BadelinePose> {
+        let mut poses = Vec::new();
+        let mut add = |figure, image: Option<&Sprite>, at: Point, scale: (f32, f32), paler| {
+            if let Some(image) = image {
+                poses.push(BadelinePose {
+                    figure,
+                    image: image.name.clone(),
+                    at: vec2(at.x, at.y),
+                    scale: vec2(scale.0, scale.1),
+                    // The later ones of those that chase are paler.
+                    hair: lighting::lerp_color(
+                        effects::BADELINE_HAIR,
+                        lighting::WHITE,
+                        paler as f32 / 6.0,
+                    ),
+                });
+            }
+        };
+        let sum = |a: Point, b: Point| Point {
+            x: a.x + b.x,
+            y: a.y + b.y,
+        };
+        let down = |at: Point, float: f32| Point {
+            x: at.x,
+            y: at.y + float,
+        };
+        let sided = |facing: Facing, scale: f32| (facing.sign() as f32 * scale, scale);
+        // The scenes of an orb pick some of the images themselves.
+        let staged = |figure: usize, animation: &str, frame: Option<usize>| {
+            let ticks = self.figures.get(figure).map_or(0, |it| it.2);
+            let folder = "characters/badeline/";
+            let (path, image) = clip_image(&self.atlas, folder, animation, ticks);
+            self.atlas.frame(&path, frame.unwrap_or(image))
+        };
+        match &self.place.story {
+            Some(Story::Site(story)) => story.draw_with(|cast| {
+                if let Some(her) = cast.double {
+                    let at = down(her.position, her.float);
+                    add(1, self.badeline_image(1), at, sided(her.facing, her.scale), 0);
+                }
+                for her in cast.chasers.iter().filter(|her| her.visible && her.hair) {
+                    let figure = 2 + her.index();
+                    let at = sum(her.position, her.offset);
+                    let scale = (her.scale.x, her.scale.y);
+                    add(figure, self.badeline_image(figure), at, scale, her.index());
+                }
+            }),
+            Some(Story::Resort(story)) => story.draw_with(|cast| {
+                if let Some(her) = cast.badeline {
+                    let at = sum(her.position, her.float);
+                    add(1, self.badeline_image(1), at, sided(her.facing, her.scale), 0);
+                }
+            }),
+            Some(Story::Temple(story)) => story.draw_with(|cast| {
+                if let Some(her) = cast.badeline {
+                    let at = down(her.position, her.float);
+                    add(0, self.badeline_image(0), at, (-her.scale, her.scale), 0);
+                }
+            }),
+            Some(Story::Ridge(story)) => story.draw_with(|cast| {
+                if let Some(her) = cast.badeline {
+                    add(0, self.badeline_image(0), her.position, (-1.0, 1.0), 0);
+                }
+            }),
+            Some(Story::Reflection(story)) => story.draw_with(|cast| {
+                if let Some(her) = cast.double.filter(|her| her.frame.is_none()) {
+                    let at = sum(her.position, her.offset);
+                    add(0, self.badeline_image(0), at, (her.scale.x, her.scale.y), 0);
+                }
+                if let Some(boss) = cast.boss
+                    && let reflection::Look::Normal { mirrored, .. } = &boss.look
+                {
+                    let x = if *mirrored { -1.0 } else { 1.0 };
+                    let at = sum(boss.position, boss.offset);
+                    add(1, self.badeline_image(1), at, (x, 1.0), 0);
+                }
+            }),
+            Some(Story::Summit(story)) => story.draw_with(|cast| {
+                for (figure, her) in cast.badelines.iter().enumerate() {
+                    let image = staged(figure, her.animation, her.frame);
+                    let at = sum(her.position, her.float);
+                    add(figure, image, at, sided(her.facing, her.scale), 0);
+                }
+            }),
+            _ => {}
+        }
+        for story in self.farewells() {
+            let figures = story.figures().into_iter();
+            let hers = figures.filter_map(|figure| match figure.look {
+                farewell::Look::Badeline {
+                    moves,
+                    facing,
+                    scale,
+                    float,
+                } => Some((figure.position, moves, facing, scale, float)),
+                _ => None,
+            });
+            for (figure, (position, moves, facing, scale, float)) in hers.enumerate() {
+                let image = staged(figure, moves.animation, moves.frame);
+                add(figure, image, sum(position, float), sided(facing, scale), 0);
+            }
+        }
+        poses
+    }
+
+    /// Lets each Badeline's hair follow her.
+    fn update_badelines(&mut self) {
+        let mut before = std::mem::take(&mut self.badelines);
+        for pose in self.badeline_poses() {
+            let facing = match pose.scale.x < 0.0 {
+                true => Facing::Left,
+                false => Facing::Right,
+            };
+            let hair = before.remove(&pose.figure);
+            let mut hair = hair.unwrap_or_else(|| PlayerRenderer::for_figure(pose.at, facing));
+            let BadelinePose {
+                image, at, scale, ..
+            } = &pose;
+            match hair.follow_figure(&self.player_art, image, *at, *scale, pose.hair, DELTA) {
+                Ok(()) => drop(self.badelines.insert(pose.figure, hair)),
+                Err(error) => eprintln!("strawberry: Badeline's hair: {error}"),
+            }
+        }
+    }
+
+    fn draw_badeline_hair(&self, frame: &mut Frame, figure: usize, alpha: f32) {
+        let Some(hair) = self.badelines.get(&figure) else {
+            return;
+        };
+        let result = hair.draw_hair_behind(
+            &self.player_art,
+            &self.atlas,
+            &self.textures,
+            self.view(),
+            &mut |x, y, color| {
+                frame.blend(x, y, color.map(|part| (f32::from(part) * alpha) as u8));
+            },
+        );
+        if let Err(error) = result {
+            eprintln!("strawberry: Badeline's hair: {error}");
+        }
+    }
+
+    /// Her hair, which moved at the end of the tick, and her body over it.
     fn draw_badeline(&self, frame: &mut Frame, figure: usize, at: Point, scale: Vec2, alpha: f32) {
+        self.draw_badeline_hair(frame, figure, alpha);
         let Some(sprite) = self.badeline_image(figure) else {
             return;
         };
@@ -13463,6 +13926,23 @@ const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// The colours of touch switches and their gates before and after.
 const WAITING: [f32; 4] = rgb(0x5f_cd_e4);
 const FINISHED: [f32; 4] = rgb(0xf1_41_df);
+
+/// How deep an orb of Badeline's is, in front of everything.
+const ORB_DEPTH: i32 = -1_000_000;
+/// The colour of a seeker's afterimages.
+const SEEKER_TRAIL: [u8; 4] = [0x99, 0xe5, 0x50, 255];
+
+/// How one of [`Level::figures`] is Badeline this tick, for her hair.
+struct BadelinePose {
+    figure: usize,
+    /// In the gameplay atlas.
+    image: String,
+    /// The middle of her feet, with how far she floats.
+    at: Vec2,
+    /// Negative widths mirror her.
+    scale: Vec2,
+    hair: [u8; 4],
+}
 
 /// An opaque colour from its usual hexadecimal form.
 const fn rgb(hex: u32) -> [f32; 4] {
@@ -14774,8 +15254,14 @@ impl Game for Level {
 
     fn tick(&mut self, input: &Input) -> Flow {
         self.vibration = Default::default();
-        self.opening_wipe.update();
+        // Nothing at all moves while the engine is frozen.
+        if self.freeze <= 0.0 {
+            self.screen_wipe.update();
+        }
         self.step(input);
+        // Shapes are taken as the room is about to be drawn.
+        self.update_badelines();
+        self.catch_trails();
         if self.intro.is_none()
             && self.credits.is_none()
             && let Some(event) =
@@ -14895,9 +15381,11 @@ impl Game for Level {
         self.draw_cars(frame, 1..);
         self.draw_scenery(frame, scenery::LAMP_DEPTH);
         self.effects.draw_back(frame, view);
+        self.effects.draw_trails(frame, view, 1..);
         if !in_front && !behind {
             self.draw_player(frame);
         }
+        self.effects.draw_trails(frame, view, GROUND_DEPTH..1);
         self.draw_path_bird(frame);
         if let Some(credits) = &self.credits {
             credits.draw_world(frame, &self.atlas, &self.textures, view, self.clock);
@@ -14958,6 +15446,7 @@ impl Game for Level {
         let shake = self.shake.offset;
         self.place.walls.draw(frame, &self.tile_art, view, shake);
         self.draw_props(frame, props::Layer::Overlay);
+        self.effects.draw_trails(frame, view, ..GROUND_DEPTH);
         self.draw_story_front(frame);
         self.draw_actors_front(frame);
         if let Some(Story::Core(core)) = &self.place.story
@@ -14974,6 +15463,7 @@ impl Game for Level {
         }
         self.place.lightning.draw(view, frame);
         self.draw_keys(frame, ..GROUND_DEPTH);
+        self.draw_slashes(frame);
         self.effects.draw_front(frame, view);
         self.draw_statue_orbs(frame);
         self.draw_lighting(frame, view);
@@ -14983,6 +15473,9 @@ impl Game for Level {
             let seconds = self.clock as f32 * DELTA;
             self.place.walls.distort(frame, view, seconds);
         }
+        let art = (&self.atlas, self.textures.as_slice());
+        self.effects
+            .displace(frame, view, art, self.place.walls.fakes());
         for (pixel, under) in frame.pixels.iter_mut().zip(background) {
             let mut result = under;
             runtime::blend(&mut result, *pixel);
@@ -15109,7 +15602,7 @@ impl Game for Level {
             None => self.draw_interface(frame),
         }
         self.draw_cafe_wipe(frame);
-        self.opening_wipe
+        self.screen_wipe
             .draw(frame, self.save.assists.mirror_mode, close_in);
         if let Some(unlock) = &self.unlock {
             frame.darken(unlock.darkness());
@@ -26116,6 +26609,262 @@ mod tests {
             );
         }
         level.effects = saved;
+    }
+
+    /// How many pixels of the interface a wipe has blacked out.
+    fn blacked_out(level: &Level) -> usize {
+        let mut frame = Frame::default();
+        level
+            .screen_wipe
+            .draw(&mut frame, false, close_in);
+        let pixels = frame.hud().rgba.as_chunks::<4>().0;
+        pixels.iter().filter(|pixel| pixel[3] == 255).count()
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn every_chapter_opens_on_the_player_and_closes_over_a_death() {
+        const ALL: usize = 1920 * 1080;
+        for (area, map) in [
+            "0-Intro",
+            "1-ForsakenCity",
+            "2-OldSite",
+            "3-CelestialResort",
+            "4-GoldenRidge",
+            "5-MirrorTemple",
+            "6-Reflection",
+            "7-Summit",
+            "8-Epilogue",
+            "9-Core",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Directly into a room is a respawn, which has the chapter's shape.
+            let first = load_map(&content().1, area_for_map(map).unwrap()).unwrap();
+            let mut rooms = first.rooms.iter().filter(|room| !room.spawns.is_empty());
+            let room = &rooms.nth(1).unwrap().name;
+            let mut level = open(map, Some(room), None);
+            assert_eq!(level.area().id, area);
+            assert!(level.just_respawned, "{map}");
+            // The circles of Old Site's dream leave small gaps.
+            let closed = if area == 2 { ALL / 100 * 98 } else { ALL };
+            assert!(blacked_out(&level) >= closed, "{map} shows at once");
+            play(&mut level, "15\n", |_| {});
+            let part = blacked_out(&level);
+            assert!(part > 0 && part < ALL, "{map}: {part}");
+            play(&mut level, "40\n", |_| {});
+            assert_eq!(blacked_out(&level), 0, "{map} stays closed");
+            assert!(level.player.kill(Vec2::ZERO), "{map}");
+            level.record_death();
+            let mut most = 0;
+            for _ in 0..200 {
+                level.tick(&Input::default());
+                if level.wipe.is_some() {
+                    most = most.max(blacked_out(&level));
+                }
+                if level.player.state() == State::Respawn {
+                    break;
+                }
+            }
+            assert!(most >= closed, "{map} never closed");
+            assert!(blacked_out(&level) >= closed, "{map} shows before it opens");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn a_chapters_start_opens_a_circle_at_its_respawn_point() {
+        let mut level = open("1-ForsakenCity", None, None);
+        play(&mut level, "50\n", |_| {});
+        let mut frame = Frame::default();
+        level.screen_wipe.draw(&mut frame, false, |frame, light| {
+            assert!(light.radius > 0.0 && light.radius <= 288.0, "{}", light.radius);
+            close_in(frame, light);
+        });
+        let hud = frame.hud();
+        let (x, y) = level.save.session().respawn_point.unwrap();
+        let at = |x: f32, y: f32| {
+            let index = (y * 6.0) as usize * 1920 + (x * 6.0) as usize;
+            hud.rgba.as_chunks::<4>().0[index][3]
+        };
+        assert_eq!(at(x - level.camera.x, y - level.camera.y), 0);
+        assert_eq!(at(319.0, 1.0), 255);
+        play(&mut level, "62\n", |_| {});
+        assert_eq!(blacked_out(&level), 0);
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn feathers_and_the_player_who_took_one_give_off_light() {
+        let mut level = open("9-Core", Some("d-10c"), None);
+        let feathers = |level: &Level| -> Vec<(Vec2, bool)> {
+            let objects = level.place.traversal.objects();
+            objects
+                .filter_map(|object| match object {
+                    traversal::Object::Feather(it) => Some((it.position, it.present)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // How strong the light and the bloom at this place are.
+        let glow = |level: &Level, at: Vec2, radius: f32| {
+            let lights = level.light_sources();
+            let light = lights.iter().find(|it| (it.x, it.y, it.end) == (at.x, at.y, 48.0));
+            let points = level.bloom_scene(0.0, 1.0).points;
+            let bloom = points.iter().find(|it| (it.x, it.y, it.radius) == (at.x, at.y, radius));
+            (light.map(|it| it.alpha), bloom.map(|it| it.alpha))
+        };
+        for (at, _) in feathers(&level) {
+            assert_eq!(glow(&level, at, 20.0), (Some(1.0), Some(0.8)));
+        }
+        let run = "45\n29 right\n11 left down dash talk cancel grab\n";
+        play(&mut level, run, |_| {});
+        assert_eq!(level.player.state(), State::Fly);
+        let taken = feathers(&level).into_iter().find(|(_, present)| !present);
+        let (at, _) = taken.expect("the player took it");
+        assert_eq!(glow(&level, at, 20.0), (Some(0.0), Some(0.0)));
+        let player = level.player.place();
+        let around = vec2(player.x, player.y - 6.0);
+        let (_, bloom) = glow(&level, around, 16.0);
+        assert!(bloom.is_some_and(|alpha| alpha > 0.5), "{bloom:?}");
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn a_dashs_afterimage_is_her_flat_shape_with_the_hair() {
+        let mut level = start("1-ForsakenCity", Some("7z"), None);
+        play(&mut level, "5\n1 left dash\n5 left\n", |_| {});
+        assert!(level.effects.trail_count() > 0);
+        level.effects.clear_trails();
+        let (x, y) = level.player.position();
+        let feet = vec2(x as f32, y as f32);
+        level.effects.player_trail(feet);
+        level.catch_trails();
+        level.effects.retain_only_trails();
+        level.effects.advance(0.0001);
+
+        let view = (x - 160, y - 90);
+        let mut shape = Frame::default();
+        shape.clear([0; 4]);
+        level.effects.draw_trails(&mut shape, view, ..);
+        let mut body = Frame::default();
+        body.clear([0; 4]);
+        let art = (&level.player_art, &level.atlas, level.textures.as_slice());
+        let pose = level.player_visual.draw_pose(art.0, art.1, art.2, view, &mut |x, y, color| {
+            body.blend(x, y, color)
+        });
+        pose.unwrap();
+        let mut drawn = 0;
+        for (shape, body) in shape.pixels.iter().zip(&body.pixels) {
+            assert_eq!(shape[3] > 0, body[3] > 0, "another shape than the player's");
+            if body[3] == 255 {
+                // The blue of a spent dash at three quarters.
+                assert_eq!(*shape, [50, 137, 191, 191]);
+                drawn += 1;
+            }
+        }
+        assert!(drawn > 100, "only {drawn} pixels");
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn a_slash_shows_the_games_own_frames() {
+        let mut level = start("1-ForsakenCity", Some("7z"), None);
+        level.effects = effects::Effects::default();
+        let at = level.camera;
+        level.effects.slash(vec2(at.x + 100.0, at.y + 80.0), 0.0);
+        for index in 0..4 {
+            level.effects.advance(0.05);
+            let mut drawn = Frame::default();
+            drawn.clear([0; 4]);
+            level.draw_slashes(&mut drawn);
+            let sprite = level.atlas.frame("effects/slash/", index).unwrap();
+            let texture = level.textures[sprite.source].region(sprite.clip).unwrap();
+            let count = |pixels: &[[u8; 4]]| pixels.iter().filter(|pixel| pixel[3] > 0).count();
+            assert_eq!(count(&drawn.pixels), count(texture.rgba.as_chunks::<4>().0));
+            level.effects.advance(0.05);
+        }
+        assert_eq!(level.effects.slash_count(), 0);
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn a_burst_moves_pixels_and_adds_no_colour() {
+        let mut level = start("1-ForsakenCity", Some("7z"), None);
+        level.effects = effects::Effects::default();
+        let (at, art) = (level.camera, (&level.atlas, level.textures.as_slice()));
+        level
+            .effects
+            .burst(vec2(at.x + 160.0, at.y + 90.0), 0.4, (8.0, 64.0), 1.0);
+        for _ in 0..8 {
+            level.effects.advance(DELTA);
+        }
+        let mut frame = Frame::default();
+        for (index, pixel) in frame.pixels.iter_mut().enumerate() {
+            let (x, y) = (index % WIDTH, index / WIDTH);
+            *pixel = [(x % 256) as u8, y as u8, (x / 256) as u8, 255];
+        }
+        let still = frame.pixels.clone();
+        level
+            .effects
+            .displace(&mut frame, level.view(), art, std::iter::empty());
+        let mut moved = 0;
+        for (index, (pixel, still)) in frame.pixels.iter().zip(&still).enumerate() {
+            let from = (
+                i32::from(pixel[0]) + 256 * i32::from(pixel[2]),
+                i32::from(pixel[1]),
+            );
+            let (x, y) = ((index % WIDTH) as i32, (index / WIDTH) as i32);
+            assert!((from.0 - x).abs() <= 14 && (from.1 - y).abs() <= 14);
+            if pixel != still {
+                moved += 1;
+                // Nine of 24 ticks: the ring is 29 pixels wide around it.
+                assert!((x - 160).abs() <= 30 && (y - 90).abs() <= 30, "{x}, {y}");
+            }
+        }
+        assert!(moved > 500, "only {moved} pixels moved");
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn badelines_who_chase_have_hair_and_leave_it_in_their_afterimages() {
+        let mut level = start("2-OldSite", Some("3"), None);
+        for _ in 0..600 {
+            play(&mut level, "1 confirm\n9 right\n", |_| {});
+            if level.save.session().flag(old_site::INTRO_FLAG) && level.cutscene().is_none() {
+                break;
+            }
+        }
+        play(&mut level, "20 left\n", |_| {});
+        let her = level.badelines.get(&2).expect("she chases the player");
+        let root = her.hair_nodes()[0];
+        level.camera = Point {
+            x: root.x - 160.0,
+            y: root.y - 90.0,
+        };
+        let mut hair = Frame::default();
+        hair.clear([0; 4]);
+        level.draw_badeline_hair(&mut hair, 2, 1.0);
+        let purple = |pixel: &&[u8; 4]| pixel[3] == 255 && pixel[2] > pixel[1];
+        assert!(hair.pixels.iter().filter(purple).count() > 20);
+
+        let body = level.badeline_image(2).unwrap();
+        let texture = level.textures[body.source].region(body.clip).unwrap();
+        let shown = |pixels: &[[u8; 4]]| pixels.iter().filter(|pixel| pixel[3] > 0).count();
+        let body = shown(texture.rgba.as_chunks::<4>().0);
+        level.effects = effects::Effects::default();
+        level.follow_site(old_site::Action::Trail { chaser: 0 });
+        level.catch_trails();
+        assert_eq!(level.effects.trail_count(), 1);
+        level.effects.advance(0.0001);
+        let mut trail = Frame::default();
+        trail.clear([0; 4]);
+        level.effects.draw_trails(&mut trail, level.view(), ..);
+        let trail = shown(&trail.pixels);
+        assert!(trail > body + 20, "{trail} pixels, of which {body} are her body");
+        // Nobody of that number is there.
+        assert!(level.snapshot(Caster::Badeline(9), Vec2::ZERO).is_none());
     }
 
     #[test]

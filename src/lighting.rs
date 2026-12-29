@@ -29,6 +29,14 @@ pub const TORCH_COLOR: Color = [127, 255, 255, 255];
 pub const TORCH_START_LIT_COLOR: Color = [255, 210, 127, 255];
 /// `Color.LightSeaGreen`.
 pub const LIGHT_SEA_GREEN: Color = [32, 178, 170, 255];
+/// `Color.PaleVioletRed`, which campfires and Badeline give off.
+pub const PALE_VIOLET_RED: Color = [219, 112, 147, 255];
+/// `Color.Teal`.
+pub const TEAL: Color = [0, 128, 128, 255];
+/// `Color.Aqua`.
+pub const AQUA: Color = [0, 255, 255, 255];
+/// `Color.LawnGreen`.
+pub const LAWN_GREEN: Color = [124, 252, 0, 255];
 
 /// The original's 4x4 Bayer offsets, already in units of 1/256 as the
 /// `InvertDither` shader adds them.
@@ -53,6 +61,22 @@ pub struct Light {
     pub start: f32,
     pub end: f32,
     pub visible: bool,
+}
+
+impl Light {
+    /// A light that starts to fade `start` pixels from its middle and ends at
+    /// `end`.
+    pub fn new((x, y): (f32, f32), color: Color, alpha: f32, (start, end): (f32, f32)) -> Light {
+        Light {
+            x,
+            y,
+            color,
+            alpha,
+            start,
+            end,
+            visible: true,
+        }
+    }
 }
 
 /// One `LightOcclude` rectangle, in world pixels.
@@ -942,6 +966,13 @@ impl Torch {
         }
     }
 
+    /// Opacity of its bloom, 8 pixels wide: twice as strong as it catches fire.
+    pub fn bloom(&self) -> Option<f32> {
+        // The light is larger by the same measure.
+        self.light()
+            .map(|light| 0.5 + 0.5 * (light.start - 48.0) / 32.0)
+    }
+
     /// The atlas prefix and frame for the torch's sprite.
     pub fn sprite(&self) -> (&'static str, usize) {
         let prefix = if self.start_lit {
@@ -1205,6 +1236,27 @@ mod tests {
     }
 
     #[test]
+    fn a_torchs_bloom_is_strongest_as_it_catches_fire() {
+        let mut torch = Torch {
+            id: 1,
+            x: 0.0,
+            y: 0.0,
+            start_lit: false,
+            lit: false,
+            turning_on: None,
+            on_time: 0.0,
+            anim_time: 0.0,
+        };
+        assert_eq!(torch.bloom(), None);
+        assert!(torch.try_light(Rect::new(0, 0, 8, 11)));
+        torch.update(0.01);
+        let first = torch.bloom().unwrap();
+        assert!(first > 0.9 && first <= 1.0, "{first}");
+        torch.update(1.0);
+        assert_eq!(torch.bloom(), Some(0.5));
+    }
+
+    #[test]
     fn torch_lights_follow_start_lit_activation_and_the_flag() {
         let start_lit = Torch {
             id: 1,
@@ -1219,6 +1271,7 @@ mod tests {
         let light = start_lit.light().unwrap();
         assert_eq!(light.color, TORCH_START_LIT_COLOR);
         assert_eq!((light.start, light.end), (48.0, 64.0));
+        assert_eq!(start_lit.bloom(), Some(0.5));
         assert_eq!(start_lit.sprite(), ("objects/temple/litTorch", 3));
 
         let mut unlit = Torch {

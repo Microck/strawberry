@@ -94,6 +94,22 @@ cargo test --no-default-features
 
 Integration tests marked `#[ignore]` require a local game installation.
 
+## Parity status
+
+| Area | Status | Details |
+| --- | --- | --- |
+| **Physics, movement & state machine** | 1:1 | Verified byte-exact against Celeste 1.4 (`82,089/82,089` ticks on Summit A, `844/844` matched plays across all 27 maps, `313/313` API replays, and `4,819/4,819` ticks identical across Linux x64, macOS ARM64, and Windows 11 ARM64). |
+| **Chapters, entities, mechanics & RNG** | 1:1 | Prologue, Chapters 1-9 (A/B/C sides), Epilogue, Farewell, PICO-8 Celeste Classic, cutscenes, room transitions, and shared `Calc.Random` stream parity. |
+| **Menus, overworld, saves, dialog & audio routing** | 1:1 | File select, chapter select, 3D mountain overworld, journal, credits, save/settings XML format, localization, pause/options, and FMOD event/snapshot routing (verified on Linux). |
+| **Tilemaps, sprites, animations & backdrops** | 1:1 | Real `Content/` atlases, autotiling, animation IDs/timing, parallax backdrops, 16x16x16 3D LUT color grading, and software 320x180 light/bloom pipeline. |
+| **Screen wipes on chapter entry & death reload** | 1:1 | Each chapter's own shape at 1920x1080 over every death and on every reload or checkpoint start, and the 1.8 s spotlight at the respawn point where a chapter begins, menus and `--map` alike. Random shapes use a visual stream, not the level's. |
+| **Displacement shockwaves (`DisplacementRenderer`)** | 1:1 | Bursts stamp the game's `util/displacementCircle` on a displacement map, which shifts the lit gameplay layer with the constants of the original shader. |
+| **Trail afterimages (`TrailManager`)** | 1:1 | 64x64 silhouettes of the caster's live sprite, with hair for Madeline and Badeline, in the original colors, depths and fades. |
+| **Slash bursts (`SlashFx`)** | 1:1 | The four `effects/slash` frames, turned to the direction of the slash. |
+| **Dynamic entity lights & bloom points** | 1:1 | Feathers, refills, boosters, bumpers, Badeline and her orbs, the bosses, hearts, cassettes, berries, seeds and scores, keys, touch switches, torches, lookouts, campfires and the player, including the glow of a feather flight and the fade at death. Dream, Swap, Core and Kevin blocks have neither in Celeste. |
+| **Minor lights** | Remaining | The cone of the payphone lamp (drawn round), the 2-pixel sway of refill and feather blooms, the satellite's bloom, and the lights of Farewell's birds and some cutscene characters. |
+| **Live macOS & Windows FMOD / SDL2 playback** | Remaining | Headless builds, unit tests, and TAS traces pass on real macOS ARM64 and Windows 11 ARM64; live FMOD `.dylib`/`.dll` sound and windowed SDL2 linking on physical macOS/Windows installs still need verification. |
+
 ## Assets and copyright
 
 Strawberry is an unofficial, non-commercial project unaffiliated with EXOK Games

@@ -523,6 +523,8 @@ pub struct Feather {
     /// Whether it is there to take.
     pub present: bool,
     respawn_timer: f32,
+    /// Opacity of its light. It has no say in anything but the picture.
+    pub glow: f32,
 }
 
 impl Feather {
@@ -575,6 +577,8 @@ impl Feather {
                 effects.sound("event:/game/06_reflection/feather_reappear", self.position);
             }
         }
+        let shown = f32::from(u8::from(self.present));
+        self.glow = crate::runtime::calc::approach(self.glow, shown, 4.0 * DELTA);
     }
 }
 
@@ -1308,6 +1312,7 @@ impl Traversal {
             single_use: false,
             present: true,
             respawn_timer: 0.0,
+            glow: 1.0,
         }));
     }
 
@@ -1829,6 +1834,7 @@ fn load_object(
             single_use: flag("singleUse", false),
             present: true,
             respawn_timer: 0.0,
+            glow: 1.0,
         }),
         "cloud" => {
             let (inset, width) = if setup.side_chapter {
@@ -1919,5 +1925,32 @@ mod tests {
         assert_eq!(traversal.take_dream_draws(), 16 * 9);
         traversal.left_dream_block(&mut world, id);
         assert_eq!(traversal.take_dream_draws(), 0);
+    }
+
+    #[test]
+    fn a_feathers_light_goes_out_and_comes_back_with_it() {
+        let mut effects = Effects::default();
+        let mut feather = Feather {
+            position: Vec2::ZERO,
+            shielded: false,
+            single_use: false,
+            present: true,
+            respawn_timer: 0.0,
+            glow: 1.0,
+        };
+        feather.update(&mut effects);
+        assert_eq!(feather.glow, 1.0);
+        (feather.present, feather.respawn_timer) = (false, FEATHER_RESPAWN_TIME);
+        let mut run = |ticks: usize| {
+            (0..ticks).for_each(|_| feather.update(&mut effects));
+            (feather.present, feather.glow)
+        };
+        // A quarter of a second each way.
+        let (present, glow) = run(8);
+        assert!(!present && glow > 0.4 && glow < 0.5, "{glow}");
+        assert_eq!(run(8), (false, 0.0));
+        let (present, glow) = run(170);
+        assert!(present && glow > 0.0 && glow < 1.0, "{glow}");
+        assert_eq!(run(15), (true, 1.0));
     }
 }

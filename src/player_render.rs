@@ -199,6 +199,11 @@ impl PlayerArt {
             add_metadata(&mut hair, element, None, atlas)?;
             sprites.insert(mode, data);
         }
+        // Stories pick Badeline's own images, but her hair hangs from them as
+        // the player's does.
+        if let Some(badeline) = elements.get("badeline") {
+            add_metadata(&mut hair, badeline, None, atlas)?;
+        }
         Ok(Self { sprites, hair })
     }
 
@@ -550,6 +555,37 @@ impl PlayerRenderer {
         Self::at(mode, position, Facing::Right, 0)
     }
 
+    /// Badeline, when a story picks her images and this adds only the hair.
+    pub(crate) fn for_figure(position: Vec2, facing: Facing) -> Self {
+        let mut renderer = Self::at(SpriteMode::MadelineAsBadeline, position, facing, 0);
+        renderer.reset_hair();
+        renderer
+    }
+
+    /// Shows this image of the gameplay atlas and moves the hair after it. A
+    /// negative width mirrors it.
+    pub(crate) fn follow_figure(
+        &mut self,
+        art: &PlayerArt,
+        image: &str,
+        at: Vec2,
+        scale: Vec2,
+        hair: [u8; 4],
+        delta: f32,
+    ) -> Result<(), String> {
+        self.animation_id.clear();
+        self.retained_frame = Some(AnimationFrame { name: image.into() });
+        self.scale = vec2(scale.x.abs(), scale.y);
+        self.facing = if scale.x < 0.0 {
+            Facing::Left
+        } else {
+            Facing::Right
+        };
+        self.hair_color = hair;
+        self.hair_wave += delta * 4.0;
+        self.update_hair(art, at, true, delta)
+    }
+
     /// Returns whether Play actually changed the clip. Empty and unknown IDs
     /// leave the last frame in place, including the end of a finite animation.
     pub(crate) fn set_playback_frame(
@@ -848,12 +884,8 @@ impl PlayerRenderer {
         view: (i32, i32),
         frame: &mut impl FnMut(i32, i32, [u8; 4]),
     ) -> Result<(), String> {
+        self.draw_hair_behind(art, atlas, textures, view, frame)?;
         let body = self.body_frame(art).ok_or("player has no drawable frame")?;
-        let metadata = art.hair_for_frame(&body.name);
-        let hair_root = vec2(self.hair[0].x.floor(), self.hair[0].y.floor());
-        if metadata.present {
-            self.draw_hair(atlas, textures, frame, view, metadata, hair_root)?;
-        }
         let sprite = atlas
             .sprite(&body.name)
             .ok_or_else(|| format!("atlas lost {}", body.name))?;
@@ -887,6 +919,24 @@ impl PlayerRenderer {
             )?;
         }
         Ok(())
+    }
+
+    /// The hair of the pose, without the body that goes over it.
+    pub(crate) fn draw_hair_behind(
+        &self,
+        art: &PlayerArt,
+        atlas: &Atlas,
+        textures: &[Image],
+        view: (i32, i32),
+        frame: &mut impl FnMut(i32, i32, [u8; 4]),
+    ) -> Result<(), String> {
+        let body = self.body_frame(art).ok_or("player has no drawable frame")?;
+        let metadata = art.hair_for_frame(&body.name);
+        if !metadata.present {
+            return Ok(());
+        }
+        let hair_root = vec2(self.hair[0].x.floor(), self.hair[0].y.floor());
+        self.draw_hair(atlas, textures, frame, view, metadata, hair_root)
     }
 
     fn set_mode(&mut self, mode: SpriteMode) {

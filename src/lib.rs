@@ -56,3 +56,4 @@ pub mod traversal;
 pub mod triggers;
 pub mod walls;
 pub mod weather;
+mod wipes;

@@ -1,5 +1,5 @@
 //! Purely visual gameplay effects that the original keeps in the level scene:
-//! speed rings, displacement bursts, slash bursts, particles, trail
+//! speed rings, bursts that warp the screen, slashes, particles, trails of
 //! afterimages, death bursts and the Summit's open-from-white wipes.
 //!
 //! AscendManager constructs chapter wipes on the level stream, even without
@@ -7,18 +7,28 @@
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
+use std::ops::RangeBounds;
+
+use crate::atlas::{Atlas, Image, Sprite};
 use crate::player::{Player, State, Vec2, vec2};
-use crate::runtime::calc::{angle as vector_angle, angle_to_vector, length_squared, on_interval};
+use crate::player_render::{PlayerArt, PlayerRenderer};
+use crate::runtime::calc::{
+    angle as vector_angle, angle_to_vector, approach, length_squared, on_interval,
+};
 use crate::runtime::ease::{cube_out, quad_out};
-use crate::runtime::{Frame, HEIGHT, Random, WIDTH};
+use crate::runtime::{DELTA, Frame, HEIGHT, Random, WIDTH, blend};
+use crate::solids::Rect;
 use crate::summit::Opening;
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
-const NORMAL_HAIR: [u8; 4] = [0xac, 0x32, 0x32, 255];
+pub const NORMAL_HAIR: [u8; 4] = [0xac, 0x32, 0x32, 255];
 const USED_HAIR: [u8; 4] = [0x44, 0xb7, 0xff, 255];
-const TWO_DASHES_HAIR: [u8; 4] = [0xff, 0x6d, 0xef, 255];
-const BADELINE_HAIR: [u8; 4] = [0x9b, 0x3f, 0xb5, 255];
+pub const TWO_DASHES_HAIR: [u8; 4] = [0xff, 0x6d, 0xef, 255];
+pub const BADELINE_HAIR: [u8; 4] = [0x9b, 0x3f, 0xb5, 255];
 const SLASH_TIME: f32 = 0.4;
+/// How long the coroutine of a dash waits before its last afterimage.
+const DASH_TIME: f32 = 0.15;
+const SUPER_DASH_TIME: f32 = 0.3;
 const DEATH_TIME: f32 = 0.834;
 const MAX_TRAILS: usize = 64;
 
@@ -1154,12 +1164,17 @@ struct SpeedRing {
     color: [u8; 4],
 }
 
+/// A ring that grows and warps what is under it, ever less.
 #[derive(Clone, Copy, Debug)]
 struct Burst {
     position: Vec2,
     seconds: f32,
     radius: (f32, f32),
     strength: f32,
+    /// The player's own weaken fast at first. The others do so evenly.
+    eased: bool,
+    /// It warps nothing outside of this.
+    clip: Option<Rect>,
     age: f32,
 }
 
@@ -1192,21 +1207,106 @@ struct Particle {
     spin: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum TrailShape {
-    Humanoid { facing: f32, scale: (f32, f32) },
-    Orb,
-    Seeker,
+/// Whose shape an afterimage keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caster {
+    Player,
+    /// Badeline, by her number among the level's figures.
+    Badeline(usize),
     Oshiro,
+    /// Badeline's orb.
+    Orb,
+    /// By its number.
+    Seeker(u32),
+    /// The one in the Temple's scenes.
+    StagedSeeker,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// The shape of a sprite at one moment, as opacities around its position.
+#[derive(Clone, Debug)]
+pub(super) struct Snapshot(Vec<(i8, i8, u8)>);
+
+impl Snapshot {
+    /// Each fits in a square cell. What sticks out of that is cut off.
+    pub(super) const SIZE: usize = 64;
+    /// Where in the cell the position is, on both axes.
+    pub(super) const MIDDLE: i32 = Self::SIZE as i32 / 2;
+
+    /// `paint` draws on a cell that starts out empty.
+    pub(super) fn capture(paint: impl FnOnce(&mut [[u8; 4]])) -> Self {
+        let mut cell = vec![[0; 4]; Self::SIZE * Self::SIZE];
+        paint(&mut cell);
+        let offset = |at: usize| (at as i32 - Self::MIDDLE) as i8;
+        let shown = cell.iter().enumerate().filter(|(_, pixel)| pixel[3] > 0);
+        let place = |(index, pixel): (usize, &[u8; 4])| {
+            let (x, y) = (index % Self::SIZE, index / Self::SIZE);
+            (offset(x), offset(y), pixel[3])
+        };
+        Snapshot(shown.map(place).collect())
+    }
+
+    /// A body with its hair, whose feet are at `at`.
+    pub(super) fn of_pose(
+        body: &PlayerRenderer,
+        art: &PlayerArt,
+        (atlas, textures): (&Atlas, &[Image]),
+        at: Vec2,
+    ) -> Result<Self, String> {
+        let corner = |at: f32| at.floor() as i32 - Self::MIDDLE;
+        let view = (corner(at.x), corner(at.y));
+        let mut result = Ok(());
+        let shape = Self::capture(|cell| {
+            result = body.draw_pose(art, atlas, textures, view, &mut |x, y, color| {
+                Self::plot(cell, x, y, color)
+            });
+        });
+        result.map(|()| shape)
+    }
+
+    /// For painters that go pixel by pixel.
+    fn plot(cell: &mut [[u8; 4]], x: i32, y: i32, color: [u8; 4]) {
+        let size = Self::SIZE as i32;
+        if (0..size).contains(&x) && (0..size).contains(&y) {
+            blend(&mut cell[(y * size + x) as usize], color);
+        }
+    }
+
+    /// Fills the shape with a premultiplied colour of this opacity.
+    pub(super) fn draw(
+        &self,
+        at: Vec2,
+        color: [u8; 4],
+        opacity: f32,
+        mut paint: impl FnMut(i32, i32, [u8; 4]),
+    ) {
+        // The pixel whose middle is over the shape's.
+        let left = (at.x - 0.5).ceil() as i32;
+        let top = (at.y - 0.5).ceil() as i32;
+        for &(x, y, alpha) in &self.0 {
+            let part = opacity * f32::from(alpha) / 255.0;
+            let color = color.map(|channel| (f32::from(channel) * part) as u8);
+            paint(left + i32::from(x), top + i32::from(y), color);
+        }
+    }
+
+    /// The opacity of an afterimage that has gone through this much of its time.
+    pub(super) fn opacity(progress: f32) -> f32 {
+        0.75 * (1.0 - cube_out(progress.clamp(0.0, 1.0)))
+    }
+}
+
+#[derive(Clone, Debug)]
 struct Trail {
-    shape: TrailShape,
+    caster: Caster,
     position: Vec2,
+    /// Premultiplied.
     color: [u8; 4],
+    /// Right behind that of its caster.
+    depth: i32,
     age: f32,
     duration: f32,
+    /// Taken at the end of the tick that leaves it, once its caster has moved.
+    snapshot: Option<Snapshot>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1245,6 +1345,11 @@ pub struct Effects {
     dash_particle_timer: f32,
     dash_trail_timer: f32,
     dash_trail_left: u32,
+    /// Seconds until the dash in progress leaves its last afterimage.
+    dash_left: f32,
+    was_flying: bool,
+    /// Opacity of the glow around a player who flies.
+    flight_glow: f32,
     previous_state: State,
     summit_particle_timer: f32,
     summit_particle_clock: f32,
@@ -1268,6 +1373,9 @@ impl Default for Effects {
             dash_particle_timer: 0.0,
             dash_trail_timer: 0.0,
             dash_trail_left: 0,
+            dash_left: 0.0,
+            was_flying: false,
+            flight_glow: 0.0,
             previous_state: State::Normal,
             summit_particle_timer: 0.0,
             summit_particle_clock: 0.0,
@@ -1382,8 +1490,29 @@ impl Effects {
             seconds: seconds.max(0.001),
             radius,
             strength,
-            age: 0.0,
+            eased: false,
+            clip: None,
+            // The renderers have their turn after everything in the room, so
+            // it has grown for a tick when it first shows.
+            age: DELTA,
         });
+    }
+
+    fn eased_burst(&mut self, at: Vec2, seconds: f32, radius: (f32, f32), strength: f32) {
+        self.burst(at, seconds, radius, strength);
+        self.bursts.last_mut().expect("just added").eased = true;
+    }
+
+    /// What a dream block shows around the player in it. It warps no more than
+    /// `block` and a rim of two pixels.
+    pub fn dream_burst(&mut self, at: Vec2, block: Rect) {
+        self.burst(at, 0.3, (0.0, 40.0), 1.0);
+        self.bursts.last_mut().expect("just added").clip = Some(Rect::new(
+            block.x - 3,
+            block.y - 3,
+            block.width + 5,
+            block.height + 5,
+        ));
     }
 
     pub fn launch(&mut self) {
@@ -1404,7 +1533,6 @@ impl Effects {
         center: Vec2,
         feet: Vec2,
         direction: Vec2,
-        facing: f32,
         was_dash_b: bool,
         badeline: bool,
         super_dashing: bool,
@@ -1415,18 +1543,13 @@ impl Effects {
             vector_angle(direction)
         };
         self.slash(center, angle);
-        self.burst(center, 0.4, (8.0, 64.0), 0.5);
-        let trail_color = if was_dash_b { NORMAL_HAIR } else { USED_HAIR };
-        self.spawn_trail(
-            TrailShape::Humanoid {
-                facing,
-                scale: (1.0, 1.0),
-            },
-            feet,
-            trail_color,
-            1.0,
-        );
-        self.dash_trail_color = trail_color;
+        self.eased_burst(center, 0.4, (8.0, 64.0), 0.5);
+        self.dash_trail_color = match (was_dash_b, badeline) {
+            (false, _) => USED_HAIR,
+            (true, false) => NORMAL_HAIR,
+            (true, true) => BADELINE_HAIR,
+        };
+        self.player_trail(feet);
         self.dash_kind = if !was_dash_b {
             Kind::DashA
         } else if badeline {
@@ -1437,6 +1560,7 @@ impl Effects {
         self.dash_particle_timer = 0.02;
         self.dash_trail_timer = if super_dashing { 0.1 } else { 0.08 };
         self.dash_trail_left = if super_dashing { 2 } else { 1 };
+        self.dash_left = if super_dashing { SUPER_DASH_TIME } else { DASH_TIME };
     }
 
     pub fn refill(&mut self, at: Vec2, angle: f32, two_dashes: bool) {
@@ -1522,10 +1646,14 @@ impl Effects {
         self.particles(Kind::Split, 8, at, vec2(4.0, 4.0), None);
     }
 
-    pub fn spawn_trail(
+    /// Leaves an afterimage of `caster`, who is at `at` and this deep. The level
+    /// has to give it a shape before the tick is over: see
+    /// [`Effects::catch_trails`].
+    pub fn trail(
         &mut self,
-        shape: TrailShape,
+        caster: Caster,
         at: Vec2,
+        depth: i32,
         color: [u8; 4],
         duration: f32,
     ) {
@@ -1533,16 +1661,39 @@ impl Effects {
             return;
         }
         self.trails.push(Trail {
-            shape,
+            caster,
             position: at,
             color,
+            depth: depth + 1,
             age: 0.0,
             duration: duration.max(0.001),
+            snapshot: None,
         });
     }
 
-    pub fn trail(&mut self, shape: TrailShape, at: Vec2, color: [u8; 4], duration: f32) {
-        self.spawn_trail(shape, at, color, duration);
+    /// An afterimage in the colour of the last dash.
+    pub fn player_trail(&mut self, feet: Vec2) {
+        self.trail(Caster::Player, feet, 0, self.dash_trail_color, 1.0);
+    }
+
+    pub fn has_new_trails(&self) -> bool {
+        self.trails.iter().any(|trail| trail.snapshot.is_none())
+    }
+
+    /// Gives the new afterimages their shapes. Those of casters that are gone
+    /// go too.
+    pub(super) fn catch_trails(&mut self, shape: impl Fn(Caster, Vec2) -> Option<Snapshot>) {
+        self.trails.retain_mut(|trail| {
+            if trail.snapshot.is_none() {
+                trail.snapshot = shape(trail.caster, trail.position);
+            }
+            trail.snapshot.is_some()
+        });
+    }
+
+    /// A reload of the room takes them away.
+    pub fn clear_trails(&mut self) {
+        self.trails.clear();
     }
 
     pub fn clear_particles(&mut self, front_only: bool) {
@@ -1607,7 +1758,6 @@ impl Effects {
         let center = player.center();
         let (px, py) = player.position();
         let feet = vec2(px as f32, py as f32);
-        let facing = player.facing.sign() as f32;
 
         if state == State::Dash && player.speed != Vec2::ZERO {
             self.dash_particle_timer -= delta;
@@ -1633,15 +1783,7 @@ impl Effects {
         if state == State::Dash && self.dash_trail_left > 0 {
             self.dash_trail_timer -= delta;
             if self.dash_trail_timer <= 0.0 {
-                self.spawn_trail(
-                    TrailShape::Humanoid {
-                        facing,
-                        scale: (1.0, 1.0),
-                    },
-                    feet,
-                    self.dash_trail_color,
-                    1.0,
-                );
+                self.player_trail(feet);
                 self.dash_trail_left -= 1;
                 if self.dash_trail_left > 0 {
                     self.dash_trail_timer = 0.1;
@@ -1650,6 +1792,12 @@ impl Effects {
         }
 
         let previous = std::mem::replace(&mut self.previous_state, state);
+        if state == State::Dash {
+            self.dash_left -= delta;
+        } else if previous == State::Dash && self.dash_left <= delta / 2.0 {
+            // It ran its whole length, and nothing cut it short.
+            self.player_trail(feet);
+        }
         if state == State::SummitLaunch {
             if previous != State::SummitLaunch {
                 self.summit_particle_timer = 0.4;
@@ -1694,10 +1842,31 @@ impl Effects {
             }
         }
 
+        if state == State::RedDash && previous != State::RedDash {
+            self.eased_burst(center, 0.5, (0.0, 80.0), 0.666);
+        }
+        if state == State::Squash && previous == State::RedDash {
+            self.eased_burst(center, 0.5, (8.0, 48.0), 0.4);
+        }
+        // Once the feather has turned the player golden, and once it wears off.
+        let flies = player.flight_time().is_some();
+        let landed = previous == State::Fly && !matches!(state, State::Fly | State::Dead);
+        if flies && !self.was_flying || landed {
+            self.burst(center, 0.25, (8.0, 32.0), 1.0);
+        }
+        self.was_flying = flies;
+        self.flight_glow = match state {
+            State::Fly => approach(self.flight_glow, 0.7, 2.0 * delta),
+            _ => 0.0,
+        };
+
         if state == State::Boost && previous != State::Boost {
-            self.burst(center, 0.4, (8.0, 32.0), 0.5);
             self.particles(Kind::BoosterBurst, 12, center, vec2(6.0, 6.0), None);
         }
+    }
+
+    pub fn flight_glow(&self) -> f32 {
+        self.flight_glow
     }
 
     fn emit_one(
@@ -1759,9 +1928,6 @@ impl Effects {
     }
 
     pub fn draw_back(&self, frame: &mut Frame, view: (i32, i32)) {
-        for trail in &self.trails {
-            draw_trail(frame, view, trail);
-        }
         for particle in &self.particles {
             if particle.layer == Layer::Back {
                 draw_particle(frame, view, particle);
@@ -1770,14 +1936,8 @@ impl Effects {
     }
 
     pub fn draw_front(&self, frame: &mut Frame, view: (i32, i32)) {
-        for burst in &self.bursts {
-            draw_burst(frame, view, burst);
-        }
         for ring in &self.speed_rings {
             draw_speed_ring(frame, view, ring);
-        }
-        for slash in &self.slashes {
-            draw_slash(frame, view, slash);
         }
         for particle in &self.particles {
             if particle.layer != Layer::Back {
@@ -1787,6 +1947,61 @@ impl Effects {
         for effect in &self.death {
             draw_death(frame, view, effect);
         }
+    }
+
+    /// The afterimages whose depths are in the range.
+    pub fn draw_trails(&self, frame: &mut Frame, view: (i32, i32), depths: impl RangeBounds<i32>) {
+        // A scene takes in what a tick adds only on the next.
+        let shown = self.trails.iter().filter(|trail| trail.age > 0.0);
+        for trail in shown.filter(|trail| depths.contains(&trail.depth)) {
+            if let Some(snapshot) = &trail.snapshot {
+                let at = vec2(
+                    trail.position.x - view.0 as f32,
+                    trail.position.y - view.1 as f32,
+                );
+                let opacity = Snapshot::opacity(trail.age / trail.duration);
+                snapshot.draw(at, trail.color, opacity, |x, y, color| {
+                    frame.blend(x, y, color)
+                });
+            }
+        }
+    }
+
+    /// The slashes to draw: where the middle of each goes, how far it is
+    /// turned, and its frame of `effects/slash`.
+    pub fn slashes(&self) -> impl Iterator<Item = (Vec2, f32, usize)> + '_ {
+        let shown = self.slashes.iter().filter(|slash| slash.age > 0.0);
+        shown.map(|slash| {
+            // Straight to the left it stays as it is, which looks the same but
+            // for which side is up.
+            let is_left = (slash.angle - PI).abs() <= 0.01;
+            let angle = if is_left { 0.0 } else { slash.angle };
+            (slash.position, angle, ((slash.age / 0.1) as usize).min(3))
+        })
+    }
+
+    /// Warps the room under the bursts. `still` is what covers them.
+    pub fn displace(
+        &self,
+        frame: &mut Frame,
+        view: (i32, i32),
+        (atlas, textures): (&Atlas, &[Image]),
+        still: impl Iterator<Item = Rect>,
+    ) {
+        if self.bursts.is_empty() {
+            return;
+        }
+        let Some(circle) = atlas.sprite("util/displacementcircle") else {
+            return;
+        };
+        let mut map = DisplacementMap::default();
+        for burst in &self.bursts {
+            map.stamp(&textures[circle.source], circle, burst, view);
+        }
+        for area in still {
+            map.clear(area, view);
+        }
+        map.warp(&mut frame.pixels);
     }
 
     pub fn draw_opening(&self, frame: &mut Frame, progress: f32) {
@@ -1805,6 +2020,132 @@ impl Effects {
             _ => draw_fade_wipe(frame, progress),
         }
     }
+}
+
+/// How far to shift each pixel of the view, as a picture: red is across and
+/// green down, both around the middle of their range.
+struct DisplacementMap(Vec<[u8; 3]>);
+
+impl Default for DisplacementMap {
+    fn default() -> Self {
+        DisplacementMap(vec![Self::STILL; WIDTH * HEIGHT])
+    }
+}
+
+impl DisplacementMap {
+    /// The middle, as a byte. Half a level short of it, which moves no pixel.
+    const STILL: [u8; 3] = [127, 127, 0];
+    /// The largest shift on each axis, as a part of the view.
+    const REACH: (f32, f32) = (0.044, 0.078);
+
+    /// Lays the picture of a ripple over it, as large and as faint as the burst
+    /// is now, with the texture's pixels smoothed.
+    fn stamp(&mut self, texture: &Image, circle: &Sprite, burst: &Burst, view: (i32, i32)) {
+        let progress = burst.age / burst.seconds;
+        let faded = if burst.eased { quad_out(progress) } else { progress };
+        let alpha = burst.strength * (1.0 - faded);
+        let radius = burst.radius.0 + (burst.radius.1 - burst.radius.0) * progress;
+        let scale = radius / (circle.width / 2) as f32;
+        if alpha <= 0.0 || scale <= 0.0 {
+            return;
+        }
+        let texels = texture.rgba.as_chunks::<4>().0;
+        let clip = circle.clip;
+        // Where a pixel's middle falls in the stored picture.
+        let from = |at: f32, middle: u32, offset: i32| {
+            at / scale + middle as f32 / 2.0 - offset as f32
+        };
+        let covered = |at: f32, middle: u32, limit: usize| {
+            let half = middle as f32 / 2.0 * scale;
+            // Casts of negative numbers give zero.
+            (at - half).floor() as usize..((at + half).ceil() as usize).min(limit)
+        };
+        let at = (
+            burst.position.x - view.0 as f32,
+            burst.position.y - view.1 as f32,
+        );
+        for y in covered(at.1, circle.height, HEIGHT) {
+            let v = from(y as f32 + 0.5 - at.1, circle.height, circle.draw_offset.1);
+            if !(0.0..clip.height as f32).contains(&v) {
+                continue;
+            }
+            for x in covered(at.0, circle.width, WIDTH) {
+                let u = from(x as f32 + 0.5 - at.0, circle.width, circle.draw_offset.0);
+                let world = (view.0 + x as i32, view.1 + y as i32);
+                if !(0.0..clip.width as f32).contains(&u)
+                    || burst.clip.is_some_and(|clip| {
+                        !(clip.x..clip.right()).contains(&world.0)
+                            || !(clip.y..clip.bottom()).contains(&world.1)
+                    })
+                {
+                    continue;
+                }
+                let color = smooth(u, v, (clip.width, clip.height), |x, y| {
+                    let row = (clip.y + y) as usize * texture.width as usize;
+                    texels[row + (clip.x + x) as usize]
+                });
+                let keep = 1.0 - color[3] * alpha / 255.0;
+                let pixel = &mut self.0[y * WIDTH + x];
+                for (under, over) in pixel.iter_mut().zip(color) {
+                    *under = (over * alpha + f32::from(*under) * keep).round() as u8;
+                }
+            }
+        }
+    }
+
+    fn clear(&mut self, area: Rect, view: (i32, i32)) {
+        // Casts of negative numbers give zero.
+        let columns = (area.x - view.0).max(0) as usize..(area.right() - view.0).max(0) as usize;
+        let rows = (area.y - view.1).max(0) as usize..(area.bottom() - view.1).max(0) as usize;
+        let columns = columns.start.min(WIDTH)..columns.end.min(WIDTH);
+        for row in rows.start..rows.end.min(HEIGHT) {
+            self.0[row * WIDTH..][columns.clone()].fill(Self::STILL);
+        }
+    }
+
+    /// Shows at each pixel the one that it is shifted to, or that at the edge.
+    fn warp(&self, pixels: &mut [[u8; 4]]) {
+        let still = pixels.to_vec();
+        let shifted = |at: usize, level: u8, reach: f32, size: usize| {
+            let shift = (f32::from(level) / 255.0 * 2.0 - 1.0) * reach * size as f32;
+            let from = (at as f32 + 0.5 + shift).floor();
+            from.clamp(0.0, (size - 1) as f32) as usize
+        };
+        for (index, (pixel, &shift)) in pixels.iter_mut().zip(&self.0).enumerate() {
+            if shift != Self::STILL {
+                let x = shifted(index % WIDTH, shift[0], Self::REACH.0, WIDTH);
+                let y = shifted(index / WIDTH, shift[1], Self::REACH.1, HEIGHT);
+                *pixel = still[y * WIDTH + x];
+            }
+        }
+    }
+}
+
+/// A point of a picture between the middles of its four nearest pixels.
+fn smooth(
+    x: f32,
+    y: f32,
+    (width, height): (u32, u32),
+    pixel: impl Fn(u32, u32) -> [u8; 4],
+) -> [f32; 4] {
+    let (x, y) = (x - 0.5, y - 0.5);
+    let (across, down) = (x - x.floor(), y - y.floor());
+    let near = |at: f32, size: u32| {
+        let last = (size - 1) as f32;
+        let place = |at: f32| at.clamp(0.0, last) as u32;
+        (place(at.floor()), place(at.floor() + 1.0))
+    };
+    let ((left, right), (top, bottom)) = (near(x, width), near(y, height));
+    let corners = [
+        (pixel(left, top), (1.0 - across) * (1.0 - down)),
+        (pixel(right, top), across * (1.0 - down)),
+        (pixel(left, bottom), (1.0 - across) * down),
+        (pixel(right, bottom), across * down),
+    ];
+    std::array::from_fn(|channel| {
+        let parts = corners.iter();
+        parts.map(|(color, part)| f32::from(color[channel]) * part).sum()
+    })
 }
 
 fn plot(frame: &mut Frame, x: i32, y: i32, color: [u8; 4]) {
@@ -1856,27 +2197,6 @@ fn fill_circle(frame: &mut Frame, cx: f32, cy: f32, radius: f32, color: [u8; 4])
             let dx = x as f32 + 0.5 - cx;
             let dy = y as f32 + 0.5 - cy;
             if dx * dx + dy * dy <= r2 {
-                plot(frame, x, y, color);
-            }
-        }
-    }
-}
-
-fn fill_ring(frame: &mut Frame, cx: f32, cy: f32, radius: f32, thickness: f32, color: [u8; 4]) {
-    let outer = radius + thickness * 0.5;
-    let inner = (radius - thickness * 0.5).max(0.0);
-    let left = ((cx - outer).floor() as i32).max(0);
-    let right = ((cx + outer).ceil() as i32).min(WIDTH as i32 - 1);
-    let top = ((cy - outer).floor() as i32).max(0);
-    let bottom = ((cy + outer).ceil() as i32).min(HEIGHT as i32 - 1);
-    let outer2 = outer * outer;
-    let inner2 = inner * inner;
-    for y in top..=bottom {
-        for x in left..=right {
-            let dx = x as f32 + 0.5 - cx;
-            let dy = y as f32 + 0.5 - cy;
-            let d2 = dx * dx + dy * dy;
-            if d2 <= outer2 && d2 >= inner2 {
                 plot(frame, x, y, color);
             }
         }
@@ -2018,109 +2338,6 @@ fn draw_speed_ring(frame: &mut Frame, view: (i32, i32), ring: &SpeedRing) {
             });
         }
         last = Some(at);
-    }
-}
-
-fn draw_burst(frame: &mut Frame, view: (i32, i32), burst: &Burst) {
-    let progress = (burst.age / burst.seconds).clamp(0.0, 1.0);
-    let radius = burst.radius.0 + (burst.radius.1 - burst.radius.0) * quad_out(progress);
-    let alpha = burst.strength * (1.0 - progress);
-    if alpha <= 0.0 {
-        return;
-    }
-    let color = premul(WHITE, alpha);
-    let cx = burst.position.x - view.0 as f32;
-    let cy = burst.position.y - view.1 as f32;
-    let thickness = 2.0;
-    fill_ring(frame, cx, cy, radius.max(thickness * 0.5), thickness, color);
-}
-
-fn draw_slash(frame: &mut Frame, view: (i32, i32), slash: &Slash) {
-    let progress = (slash.age / SLASH_TIME).clamp(0.0, 1.0);
-    let frame_index = ((slash.age / 0.1) as usize).min(3);
-    let alpha = 1.0 - progress * 0.6;
-    let color = premul(WHITE, alpha);
-    let cx = slash.position.x - view.0 as f32;
-    let cy = slash.position.y - view.1 as f32;
-    let reach = 7.0 + frame_index as f32 * 3.0;
-    let base = slash.angle;
-    for index in -2..=2 {
-        let angle = base + index as f32 * 0.42;
-        let dir = angle_to_vector(angle, 1.0);
-        let inner = 1.5 + frame_index as f32 * 0.5;
-        let from = (cx + dir.x * inner, cy + dir.y * inner);
-        let to = (cx + dir.x * reach, cy + dir.y * reach);
-        draw_line(frame, from, to, color);
-    }
-    let across = angle_to_vector(base + FRAC_PI_2, 1.0);
-    let half = reach * 0.45;
-    draw_line(
-        frame,
-        (cx - across.x * half, cy - across.y * half),
-        (cx + across.x * half, cy + across.y * half),
-        color,
-    );
-}
-
-fn draw_trail(frame: &mut Frame, view: (i32, i32), trail: &Trail) {
-    let progress = (trail.age / trail.duration).clamp(0.0, 1.0);
-    let base_alpha = f32::from(trail.color[3]) / 255.0;
-    let alpha = base_alpha * 0.75 * (1.0 - cube_out(progress));
-    if alpha <= 0.0 {
-        return;
-    }
-    let color = premul([trail.color[0], trail.color[1], trail.color[2], 255], alpha);
-    let cx = trail.position.x - view.0 as f32;
-    let cy = trail.position.y - view.1 as f32;
-    match trail.shape {
-        TrailShape::Humanoid { facing, scale } => {
-            let (fw, fh) = (scale.0.abs().max(0.5), scale.1.abs().max(0.5));
-            let _ = facing;
-            fill_circle(frame, cx, cy - 20.0 * fh, 4.5 * fw, color);
-            fill_rect(
-                frame,
-                cx - 5.0 * fw,
-                cy - 17.0 * fh,
-                cx + 5.0 * fw,
-                cy - 5.0 * fh,
-                color,
-            );
-            fill_rect(
-                frame,
-                cx - 4.0 * fw,
-                cy - 5.0 * fh,
-                cx - 1.0 * fw,
-                cy,
-                color,
-            );
-            fill_rect(
-                frame,
-                cx + 1.0 * fw,
-                cy - 5.0 * fh,
-                cx + 4.0 * fw,
-                cy,
-                color,
-            );
-        }
-        TrailShape::Oshiro => {
-            fill_circle(frame, cx, cy - 26.0, 6.0, color);
-            fill_rect(frame, cx - 8.0, cy - 22.0, cx + 8.0, cy - 4.0, color);
-            fill_rect(frame, cx - 7.0, cy - 4.0, cx - 1.0, cy, color);
-            fill_rect(frame, cx + 1.0, cy - 4.0, cx + 7.0, cy, color);
-        }
-        TrailShape::Orb => {
-            fill_circle(frame, cx, cy, 5.0, color);
-            fill_circle(frame, cx, cy, 2.0, premul(WHITE, alpha * 0.6));
-        }
-        TrailShape::Seeker => {
-            let r = 5.0;
-            let a = (cx, cy - r);
-            let b = (cx + r, cy);
-            let c = (cx, cy + r);
-            let d = (cx - r, cy);
-            fill_triangle(frame, a, b, c, color);
-            fill_triangle(frame, a, c, d, color);
-        }
     }
 }
 
@@ -2364,15 +2581,62 @@ fn draw_drop_wipe(frame: &mut Frame, opening: &OpeningWipe, progress: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::DELTA;
 
     fn ring_alpha(lerp: f32) -> f32 {
         0.6 * (1.0 - lerp.clamp(0.0, 1.0))
     }
 
-    fn trail_alpha(trail: &Trail) -> f32 {
-        let progress = (trail.age / trail.duration).clamp(0.0, 1.0);
-        (f32::from(trail.color[3]) / 255.0) * 0.75 * (1.0 - cube_out(progress))
+    /// The opacity of the only pixel that a trail of one pixel draws.
+    fn shown(effects: &Effects, at: (i32, i32)) -> [u8; 4] {
+        let mut frame = Frame::default();
+        frame.clear([0; 4]);
+        effects.draw_trails(&mut frame, (0, 0), ..);
+        let others = frame.pixels.iter().enumerate();
+        let index = (at.1 * WIDTH as i32 + at.0) as usize;
+        assert!(others.into_iter().all(|(i, pixel)| i == index || *pixel == [0; 4]));
+        frame.pixels[index]
+    }
+
+    /// A shape of one pixel, this far from its caster.
+    fn dot(x: i32, y: i32, alpha: u8) -> Snapshot {
+        let middle = Snapshot::MIDDLE;
+        Snapshot::capture(|cell| {
+            Snapshot::plot(cell, middle + x, middle + y, [9, 9, 9, alpha]);
+        })
+    }
+
+    /// A picture of 16 by 16 pixels, whose trimmed rim of 2 is not stored.
+    fn picture(color: impl Fn(u32, u32) -> [u8; 4]) -> (Image, Sprite) {
+        let mut image = Image {
+            width: 12,
+            height: 12,
+            rgba: Vec::new(),
+        };
+        for y in 0..12 {
+            for x in 0..12 {
+                image.rgba.extend(color(x, y));
+            }
+        }
+        let sprite = Sprite {
+            name: "circle".into(),
+            source: 0,
+            clip: crate::atlas::Rect {
+                x: 0,
+                y: 0,
+                width: 12,
+                height: 12,
+            },
+            draw_offset: (2, 2),
+            width: 16,
+            height: 16,
+        };
+        (image, sprite)
+    }
+
+    fn numbered() -> Vec<[u8; 4]> {
+        (0..WIDTH * HEIGHT)
+            .map(|index| [(index % WIDTH % 256) as u8, (index / WIDTH) as u8, 7, 255])
+            .collect()
     }
 
     #[test]
@@ -2437,33 +2701,35 @@ mod tests {
     }
 
     #[test]
-    fn trail_snapshot_fades_and_caps_at_sixty_four_slots() {
+    fn a_trail_keeps_its_casters_shape_fades_and_caps_at_sixty_four_slots() {
         let mut effects = Effects::default();
-        effects.spawn_trail(
-            TrailShape::Humanoid {
-                facing: 1.0,
-                scale: (1.0, 1.0),
-            },
-            vec2(4.0, 5.0),
-            [255, 0, 0, 255],
-            1.0,
-        );
-        assert_eq!(effects.trail_count(), 1);
-        assert_eq!(effects.trails[0].age, 0.0);
-        let before = trail_alpha(&effects.trails[0]);
-        effects.advance(0.5);
-        let after = trail_alpha(&effects.trails[0]);
-        assert!(after < before);
-        assert!(after > 0.0);
+        let red = [255, 0, 0, 255];
+        effects.trail(Caster::Player, vec2(40.0, 50.0), 0, red, 1.0);
+        assert!(effects.has_new_trails());
+        effects.catch_trails(|caster, at| {
+            assert_eq!((caster, at), (Caster::Player, vec2(40.0, 50.0)));
+            Some(dot(-3, -7, 255))
+        });
+        assert!(!effects.has_new_trails());
+        // It joins the scene on the next tick, and never changes its shape.
+        assert_eq!(shown(&effects, (37, 43)), [0; 4]);
+        effects.advance(0.001);
+        effects.catch_trails(|_, _| unreachable!("it has a shape"));
+        let first = shown(&effects, (37, 43));
+        assert_eq!(first, [190, 0, 0, 190]);
+        effects.advance(0.499);
+        // Three quarters of an eighth.
+        assert_eq!(shown(&effects, (37, 43)), [23, 0, 0, 23]);
         effects.advance(0.6);
         assert_eq!(effects.trail_count(), 0);
+
+        // Someone who has left casts nothing.
+        effects.trail(Caster::Orb, vec2(0.0, 0.0), 0, red, 1.0);
+        effects.catch_trails(|_, _| None);
+        assert_eq!(effects.trail_count(), 0);
+
         for index in 0..70 {
-            effects.spawn_trail(
-                TrailShape::Orb,
-                vec2(index as f32, 0.0),
-                WHITE,
-                5.0,
-            );
+            effects.trail(Caster::Orb, vec2(index as f32, 0.0), 0, WHITE, 5.0);
         }
         assert_eq!(MAX_TRAILS, 64);
         assert_eq!(effects.trail_count(), MAX_TRAILS);
@@ -2471,6 +2737,146 @@ mod tests {
             effects.advance(DELTA);
         }
         assert_eq!(effects.trail_count(), 0);
+    }
+
+    #[test]
+    fn a_snapshot_is_one_flat_colour_with_the_sprites_opacity() {
+        let shape = Snapshot::capture(|cell| {
+            Snapshot::plot(cell, 0, 0, [200, 10, 30, 255]);
+            Snapshot::plot(cell, 63, 63, [10, 20, 30, 128]);
+            // Out of the cell.
+            Snapshot::plot(cell, 64, 0, WHITE);
+            Snapshot::plot(cell, 0, -1, WHITE);
+        });
+        let mut painted = Vec::new();
+        shape.draw(vec2(100.0, 100.0), [100, 50, 0, 100], 1.0, |x, y, color| {
+            painted.push((x, y, color));
+        });
+        assert_eq!(
+            painted,
+            [
+                (68, 68, [100, 50, 0, 100]),
+                (131, 131, [50, 25, 0, 50]),
+            ]
+        );
+    }
+
+    #[test]
+    fn trails_draw_right_behind_their_casters() {
+        let mut effects = Effects::default();
+        for (caster, depth) in [(Caster::Player, 0), (Caster::Oshiro, -12500)] {
+            effects.trail(caster, vec2(40.0, 40.0), depth, WHITE, 1.0);
+        }
+        effects.catch_trails(|caster, _| Some(dot(i32::from(caster == Caster::Player), 0, 255)));
+        effects.advance(DELTA);
+        let mut frame = Frame::default();
+        frame.clear([0; 4]);
+        effects.draw_trails(&mut frame, (0, 0), 1..);
+        assert_ne!(frame.pixels[40 * WIDTH + 41], [0; 4]);
+        assert_eq!(frame.pixels[40 * WIDTH + 40], [0; 4]);
+        effects.draw_trails(&mut frame, (0, 0), ..=-12499);
+        assert_ne!(frame.pixels[40 * WIDTH + 40], [0; 4]);
+    }
+
+    #[test]
+    fn a_slash_plays_four_frames_turned_to_its_direction() {
+        let mut effects = Effects::default();
+        effects.slash(vec2(10.0, 20.0), FRAC_PI_2);
+        effects.slash(vec2(10.0, 20.0), PI);
+        assert_eq!(effects.slashes().count(), 0, "shown a tick early");
+        let mut frames = Vec::new();
+        while effects.slash_count() > 0 {
+            effects.advance(DELTA);
+            let mut shown = effects.slashes();
+            if let (Some(down), Some(left)) = (shown.next(), shown.next()) {
+                assert_eq!((down.1, left.1), (FRAC_PI_2, 0.0));
+                assert!(down.0.y > 20.0 && left.0.x < 10.0);
+                frames.push(down.2);
+            }
+        }
+        assert_eq!(frames.len(), 23);
+        frames.dedup();
+        assert_eq!(frames, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_burst_grows_evenly_and_the_players_own_weaken_fast() {
+        // Fully to the right, so that how far pixels move tells the opacity.
+        let (texture, circle) = picture(|_, _| [255, 128, 0, 255]);
+        let map = |eased, age| {
+            let mut effects = Effects::default();
+            effects.burst(vec2(100.0, 90.0), 0.4, (8.0, 24.0), 1.0);
+            let burst = &mut effects.bursts[0];
+            assert_eq!(burst.age, DELTA);
+            (burst.eased, burst.age) = (eased, age);
+            let mut map = DisplacementMap::default();
+            map.stamp(&texture, &circle, burst, (0, 0));
+            map
+        };
+        let width = |map: &DisplacementMap| {
+            let row = &map.0[90 * WIDTH..91 * WIDTH];
+            row.iter().filter(|pixel| pixel[0] != 127).count()
+        };
+        // Three quarters of the picture are stored.
+        assert_eq!(width(&map(false, 0.0)), 12);
+        assert_eq!(width(&map(false, 0.2)), 24);
+        assert_eq!(width(&map(true, 0.2)), 24);
+        let middle = |map: DisplacementMap| map.0[90 * WIDTH + 100][0];
+        assert_eq!(middle(map(false, 0.0)), 255);
+        assert_eq!(middle(map(false, 0.2)), 191);
+        assert_eq!(middle(map(true, 0.2)), 159);
+        assert_eq!(width(&map(false, 0.4)), 0);
+    }
+
+    #[test]
+    fn a_ripple_shifts_pixels_apart_and_stops_at_the_edges() {
+        // Its left half looks to the right and its right half to the left.
+        let (texture, circle) = picture(|x, _| match x < 6 {
+            true => [255, 127, 0, 255],
+            false => [0, 127, 0, 255],
+        });
+        let mut effects = Effects::default();
+        effects.burst(vec2(100.0, 90.0), 1.0, (8.0, 8.0), 1.0);
+        effects.bursts[0].age = 0.0;
+        let warped = |effects: &Effects, view, still: Option<Rect>| {
+            let mut map = DisplacementMap::default();
+            map.stamp(&texture, &circle, &effects.bursts[0], view);
+            if let Some(area) = still {
+                map.clear(area, view);
+            }
+            let mut pixels = numbered();
+            map.warp(&mut pixels);
+            pixels
+        };
+        let pixels = warped(&effects, (0, 0), None);
+        let from = |pixels: &[[u8; 4]], x: usize, y: usize| {
+            let [column, row, ..] = pixels[y * WIDTH + x];
+            (i32::from(column) - x as i32, i32::from(row) - y as i32)
+        };
+        // The furthest shift is 14 pixels, 4.4 % of the view.
+        assert_eq!(from(&pixels, 95, 90), (14, 0));
+        assert_eq!(from(&pixels, 105, 90), (-14, 0));
+        let moved = |pixels: &[[u8; 4]]| {
+            let all = numbered();
+            all.iter().zip(pixels).filter(|(a, b)| a != b).count()
+        };
+        assert!(moved(&pixels) <= 12 * 12);
+        // The view's left edge is where it stops.
+        let pixels = warped(&effects, (95, 0), None);
+        assert_eq!(from(&pixels, 8, 90), (-8, 0));
+
+        // A fake wall covers it, and a dream block's edge cuts it off.
+        let wall = Rect::new(0, 0, 100, 180);
+        let covered = warped(&effects, (0, 0), Some(wall));
+        assert_eq!(from(&covered, 95, 90), (0, 0));
+        assert_eq!(from(&covered, 105, 90), (-14, 0));
+        effects.bursts.clear();
+        effects.dream_burst(vec2(100.0, 90.0), Rect::new(60, 60, 40, 60));
+        effects.bursts[0].age = 0.06;
+        let mut map = DisplacementMap::default();
+        map.stamp(&texture, &circle, &effects.bursts[0], (0, 0));
+        assert_ne!(map.0[90 * WIDTH + 101], DisplacementMap::STILL);
+        assert_eq!(map.0[90 * WIDTH + 102], DisplacementMap::STILL);
     }
 
     #[test]
@@ -2529,7 +2935,6 @@ mod tests {
             vec2(10.0, 10.0),
             vec2(10.0, 10.0),
             vec2(1.0, 0.0),
-            1.0,
             false,
             false,
             false,
