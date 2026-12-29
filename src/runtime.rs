@@ -483,6 +483,20 @@ impl Frame {
     }
 }
 
+/// Finds `Content` in the game folder or in the macOS app. A path with neither
+/// comes back as it is, since it should be `Content` itself.
+pub(crate) fn content_root(path: &Path) -> PathBuf {
+    [
+        "Content",
+        "Contents/Resources/Content",
+        "Contents/MacOS/Content",
+    ]
+    .iter()
+    .map(|nested| path.join(nested))
+    .find(|nested| nested.is_dir())
+    .unwrap_or_else(|| path.to_path_buf())
+}
+
 /// The player's own copy of the game's `Content` directory.
 #[derive(Clone, Debug)]
 pub struct Content {
@@ -490,20 +504,17 @@ pub struct Content {
 }
 
 impl Content {
-    /// Accepts the game folder or its `Content` folder. Checks the layout, so
-    /// a wrong path fails here instead of midway through loading.
+    /// Accepts the game folder, `Celeste.app` on macOS, or the `Content` folder
+    /// in either. Checks the layout, so a wrong path fails here instead of
+    /// midway through loading.
     pub fn open(path: &Path) -> Result<Content, String> {
-        let nested = path.join("Content");
-        let root = if nested.is_dir() {
-            nested
-        } else {
-            path.to_path_buf()
-        };
+        let root = content_root(path);
         for needed in ["Maps", "Graphics/Atlases"] {
             if !root.join(needed).is_dir() {
                 return Err(format!(
                     "{} is not Celeste's content: it has no {needed} folder. \
-                     Pass the folder that holds Celeste.exe, or its Content folder.",
+                     Pass the folder that holds Celeste.exe, Celeste.app on macOS, \
+                     or the Content folder in either.",
                     root.display()
                 ));
             }
@@ -1306,6 +1317,25 @@ mod display {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_opens_from_a_game_folder_an_app_or_itself() {
+        let root = std::env::temp_dir().join(format!("strawberry-content-{}", std::process::id()));
+        for (game, nested) in [
+            ("game", "Content"),
+            ("Celeste.app", "Contents/Resources/Content"),
+            ("Old.app", "Contents/MacOS/Content"),
+        ] {
+            let game = root.join(game);
+            let content = game.join(nested);
+            assert!(Content::open(&game).is_err());
+            std::fs::create_dir_all(content.join("Maps")).unwrap();
+            std::fs::create_dir_all(content.join("Graphics/Atlases")).unwrap();
+            assert_eq!(Content::open(&game).unwrap().root(), content);
+            assert_eq!(Content::open(&content).unwrap().root(), content);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     /// Moves a dot, so that both the frame and the trace depend on every input.
     #[derive(Default)]

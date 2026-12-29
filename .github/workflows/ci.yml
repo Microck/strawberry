@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: ${{ matrix.target || matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: macos-latest
+          - os: windows-latest
+          # FMOD's calling convention and exported names differ here.
+          - os: windows-latest
+            target: i686-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      # Cargo builds for the host when this is not set to a target.
+      TARGET_FLAG: ${{ matrix.target && format('--target={0}', matrix.target) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - if: matrix.target
+        run: rustup target add ${{ matrix.target }}
+      # Checking needs no SDL2 library, because nothing is linked.
+      - run: cargo check --locked $TARGET_FLAG
+      - run: cargo check --locked --no-default-features --features save-proof --tests $TARGET_FLAG
+      - run: cargo test --locked --no-default-features $TARGET_FLAG

@@ -25,7 +25,8 @@ use strawberry::settings::{self, Action, Key, Settings, SettingsStore};
 const USAGE: &str = "\
 Usage: strawberry <content> [options]
 
-<content> is your Celeste folder, or the Content folder inside it.
+<content> is your Celeste folder, Celeste.app on macOS, or the Content folder
+inside either.
 
   --map <name>         skip the menus and play this map, named without .bin,
                        with the first save file. Ends with the chapter

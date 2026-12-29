@@ -1,5 +1,5 @@
-//! Plays Celeste's sound through the FMOD runtime that ships with the Linux
-//! version of the game (FMOD Studio 1.10.14, in `lib64`).
+//! Plays Celeste's sound through the FMOD runtime that ships with the game
+//! (FMOD Studio 1.10.14) on Linux, macOS and Windows.
 //!
 //! FMOD is proprietary, so nothing here links to it: [`Audio::open`] loads the
 //! libraries and sound banks from the player's own copy at run time.
@@ -13,14 +13,16 @@
 //! audio.update()?;
 //! ```
 //!
-//! Linux only. `libfmod.so.10` asks for an executable stack, which glibc 2.41
-//! and later refuse; see [`AudioError::Library`].
+//! The libraries must be for the same processor type as this program. On Linux,
+//! `libfmod.so.10` also asks for an executable stack, which glibc 2.41 and later
+//! refuse; see [`AudioError::Library`].
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fmt, mem, ptr};
+
+use crate::runtime::content_root;
 
 /// The FMOD headers the game was built with: 1.10.14. FMOD refuses to start if
 /// its library disagrees, which also protects the signatures below.
@@ -37,6 +39,41 @@ const BANKS: [&str; 7] = [
     "dlc_music.bank",
     "dlc_sfx.bank",
 ];
+
+/// Where each version of the game keeps FMOD, relative to `Content`, in the
+/// order to look.
+#[cfg(all(unix, not(target_os = "macos")))]
+const LIBRARY_FOLDERS: &[&str] = &["../lib64"];
+/// In the bundle, `Content` is in `Contents/Resources` and FMOD in
+/// `Contents/MacOS/osx`. The rest covers copies unpacked by hand.
+#[cfg(target_os = "macos")]
+const LIBRARY_FOLDERS: &[&str] = &[
+    "../../MacOS/osx",
+    "../../MacOS",
+    "../../Frameworks",
+    "../osx",
+    "..",
+    "../lib64",
+    "../lib",
+];
+#[cfg(windows)]
+const LIBRARY_FOLDERS: &[&str] = &["..", "../x64", "../x86"];
+
+/// The core library, then the Studio library that needs it.
+#[cfg(all(unix, not(target_os = "macos")))]
+const LIBRARIES: [&str; 2] = ["libfmod.so.10", "libfmodstudio.so.10"];
+#[cfg(target_os = "macos")]
+const LIBRARIES: [&str; 2] = ["libfmod.dylib", "libfmodstudio.dylib"];
+#[cfg(windows)]
+const LIBRARIES: [&str; 2] = ["fmod.dll", "fmodstudio.dll"];
+
+/// The game's own SDL2 output for FMOD, which only the Linux version has. FMOD
+/// itself plays through CoreAudio on macOS and WASAPI on Windows.
+const SDL_OUTPUT: Option<&str> = if cfg!(all(unix, not(target_os = "macos"))) {
+    Some("libfmod_SDL.so")
+} else {
+    None
+};
 
 const MAX_CHANNELS: c_int = 1024;
 /// Half the gameplay resolution: sounds are placed relative to the view's centre.
@@ -62,7 +99,7 @@ type Handle = *mut c_void;
 /// Where the mix goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Output {
-    /// The default device, through SDL2 like the original.
+    /// The default device. On Linux, through SDL2 like the original.
     Speakers,
     /// Nowhere, and no audio device is opened. Each [`Audio::update`] mixes one
     /// tick of sound, so events advance with game time, not the wall clock.
@@ -122,67 +159,168 @@ fn c_string(text: &str) -> Result<CString> {
     CString::new(text).map_err(|_| AudioError::UnknownEvent(text.escape_debug().to_string()))
 }
 
-// The standard library already links the dynamic loader, so this needs no crate.
-unsafe extern "C" {
-    fn dlopen(path: *const c_char, flags: c_int) -> Handle;
-    fn dlsym(library: Handle, name: *const c_char) -> Handle;
-    fn dlerror() -> *const c_char;
+/// A path as FMOD and `dlopen` take it. The bytes are the path's own on Unix and
+/// UTF-8 on Windows, where FMOD expects it.
+fn c_path(path: &Path) -> Result<CString> {
+    CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| AudioError::Library(format!("{} has a zero byte", path.display())))
 }
-const RTLD_NOW: c_int = 2;
 
-fn loader_error() -> AudioError {
-    // SAFETY: `dlerror` returns null or a string valid until this thread's next
-    // loader call, and it is copied before then.
-    let message = unsafe {
-        let message = dlerror();
-        if message.is_null() {
-            "unknown error".to_owned()
+/// The system's dynamic loader. Neither version unloads a library: FMOD keeps
+/// threads and global state.
+#[cfg(unix)]
+mod loader {
+    use super::*;
+
+    // The standard library already links the dynamic loader, so this needs no crate.
+    unsafe extern "C" {
+        fn dlopen(path: *const c_char, flags: c_int) -> Handle;
+        fn dlsym(library: Handle, name: *const c_char) -> Handle;
+        fn dlerror() -> *const c_char;
+    }
+    const RTLD_NOW: c_int = 2;
+
+    fn error() -> AudioError {
+        // SAFETY: `dlerror` returns null or a string valid until this thread's next
+        // loader call, and it is copied before then.
+        let message = unsafe {
+            let message = dlerror();
+            if message.is_null() {
+                "unknown error".to_owned()
+            } else {
+                CStr::from_ptr(message).to_string_lossy().into_owned()
+            }
+        };
+        AudioError::Library(message)
+    }
+
+    pub fn load_library(path: &Path) -> Result<Handle> {
+        let c_path = c_path(path)?;
+        // SAFETY: `c_path` is a valid string. Loading runs the library's own setup
+        // code, which the caller accepted by pointing us at this game folder.
+        let library = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW) };
+        if library.is_null() {
+            Err(error())
         } else {
-            CStr::from_ptr(message).to_string_lossy().into_owned()
+            Ok(library)
         }
-    };
-    AudioError::Library(message)
-}
+    }
 
-/// Loads a library and never unloads it: FMOD keeps threads and global state.
-fn load_library(path: &Path) -> Result<Handle> {
-    let c_path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| AudioError::Library(format!("{} has a zero byte", path.display())))?;
-    // SAFETY: `c_path` is a valid string. Loading runs the library's own setup
-    // code, which the caller accepted by pointing us at this game folder.
-    let library = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW) };
-    if library.is_null() {
-        Err(loader_error())
-    } else {
-        Ok(library)
+    /// `_argument_bytes` only matters on 32-bit Windows.
+    pub fn find_function(library: Handle, name: &CStr, _argument_bytes: usize) -> Result<Handle> {
+        // SAFETY: `library` came from `load_library`, which never unloads it.
+        let function = unsafe { dlsym(library, name.as_ptr()) };
+        if function.is_null() {
+            Err(error())
+        } else {
+            Ok(function)
+        }
     }
 }
 
-fn find_function(library: Handle, name: &CStr) -> Result<Handle> {
-    // SAFETY: `library` came from `load_library`, which never unloads it.
-    let function = unsafe { dlsym(library, name.as_ptr()) };
-    if function.is_null() {
-        Err(loader_error())
-    } else {
-        Ok(function)
+#[cfg(windows)]
+mod loader {
+    use super::*;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(path: *const u16) -> Handle;
+        fn GetProcAddress(library: Handle, name: *const c_char) -> Handle;
     }
+    const ERROR_BAD_EXE_FORMAT: i32 = 193;
+
+    pub fn load_library(path: &Path) -> Result<Handle> {
+        // `LoadLibraryW` needs backslashes, and searches the system for a path
+        // that is not absolute. This settles both, and any `..`. It only fails
+        // for an empty path, which then fails to load.
+        let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let wide: Vec<u16> = full.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `wide` ends in a zero. Loading runs the library's own setup
+        // code, which the caller accepted by pointing us at this game folder.
+        let library = unsafe { LoadLibraryW(wide.as_ptr()) };
+        if !library.is_null() {
+            return Ok(library);
+        }
+        // This is `GetLastError`, with the system's text for the code.
+        let error = io::Error::last_os_error();
+        let reason = match error.raw_os_error() {
+            // The system's own text does not say what is wrong.
+            Some(ERROR_BAD_EXE_FORMAT) => format!(
+                "not a {}-bit library, which this build of strawberry needs",
+                usize::BITS
+            ),
+            _ => error.to_string(),
+        };
+        Err(AudioError::Library(format!("{}: {reason}", full.display())))
+    }
+
+    /// `argument_bytes` is the size of all the function's arguments. 32-bit
+    /// libraries may put it in the exported name, as in `_FMOD_System_Close@4`.
+    pub fn find_function(library: Handle, name: &CStr, argument_bytes: usize) -> Result<Handle> {
+        // SAFETY: `library` came from `load_library`, which never unloads it.
+        let find = |name: &CStr| unsafe { GetProcAddress(library, name.as_ptr()) };
+        let mut function = find(name);
+        if function.is_null() && cfg!(target_arch = "x86") {
+            let decorated = format!("_{}@{argument_bytes}", name.to_string_lossy());
+            function = find(&c_string(&decorated)?);
+        }
+        if function.is_null() {
+            let error = io::Error::last_os_error();
+            let name = name.to_string_lossy();
+            Err(AudioError::Library(format!("{name}: {error}")))
+        } else {
+            Ok(function)
+        }
+    }
+}
+use loader::{find_function, load_library};
+
+/// Loads FMOD's core and Studio libraries from the first folder whose copies
+/// work, and returns that folder too.
+fn load_fmod(content: &Path) -> Result<(Handle, Handle, PathBuf)> {
+    let folders = || LIBRARY_FOLDERS.iter().map(|folder| content.join(folder));
+    let mut present: Vec<_> = folders()
+        .filter(|folder| folder.join(LIBRARIES[0]).is_file())
+        .collect();
+    if present.is_empty() {
+        // Let the system say what is wrong with the usual place.
+        present.extend(folders().next());
+    }
+    let mut failure = None;
+    for folder in present {
+        // Core first: the other libraries need it, and the loader then finds it
+        // by name although it is outside the system folders.
+        let loaded = load_library(&folder.join(LIBRARIES[0]))
+            .and_then(|core| Ok((core, load_library(&folder.join(LIBRARIES[1]))?)));
+        match loaded {
+            Ok((core, studio)) => return Ok((core, studio, folder)),
+            // A later folder may hold copies for this processor type.
+            Err(error) => failure = failure.or(Some(error)),
+        }
+    }
+    Err(failure.expect("at least one folder was tried"))
 }
 
 /// Declares the FMOD functions this module uses as a struct of pointers, so
 /// each name and signature appears once. All of them return a result code.
+/// `extern "system"` is FMOD's `F_API`: stdcall on 32-bit Windows, C elsewhere.
 macro_rules! fmod_functions {
     ($($library:ident { $($field:ident = $symbol:literal ($($argument:ty),*);)* })*) => {
-        struct Fmod { $($($field: unsafe extern "C" fn($($argument),*) -> c_int,)*)* }
+        struct Fmod { $($($field: unsafe extern "system" fn($($argument),*) -> c_int,)*)* }
 
         impl Fmod {
             fn find($($library: Handle),*) -> Result<Fmod> {
                 Ok(Fmod {
                     $($($field: {
-                        let function = find_function($library, $symbol)?;
+                        // Every argument takes a whole number of 4-byte stack slots.
+                        let argument_bytes = 0 $(+ mem::size_of::<$argument>())*;
+                        let function = find_function($library, $symbol, argument_bytes)?;
                         // SAFETY: the signature is the one the game itself
                         // declares for this symbol in FMOD 1.10.14.
                         unsafe {
-                            mem::transmute::<Handle, unsafe extern "C" fn($($argument),*) -> c_int>(
+                            mem::transmute::<Handle, unsafe extern "system" fn($($argument),*) -> c_int>(
                                 function,
                             )
                         }
@@ -310,26 +448,18 @@ pub struct Audio {
 }
 
 impl Audio {
-    /// Starts FMOD and loads every bank. `path` is the game folder or the
-    /// `Content` folder inside it. Runs native code from that folder.
+    /// Starts FMOD and loads every bank. `path` is anything [`Content::open`]
+    /// accepts. Runs native code from that folder.
+    ///
+    /// [`Content::open`]: crate::runtime::Content::open
     ///
     /// Sample data goes on loading in the background afterwards. A sound
     /// played before its samples arrive starts once they do.
     ///
     /// Fails if there is no audio device. The game can go on without sound.
     pub fn open(path: &Path, output: Output) -> Result<Audio> {
-        let nested = path.join("Content");
-        let content = if nested.is_dir() {
-            nested
-        } else {
-            path.to_path_buf()
-        };
-        let libraries = content.join("../lib64");
-
-        // Core first: the other two libraries need it, and the loader then
-        // finds it by name although it is outside the system folders.
-        let core = load_library(&libraries.join("libfmod.so.10"))?;
-        let studio = load_library(&libraries.join("libfmodstudio.so.10"))?;
+        let content = content_root(path);
+        let (core, studio, libraries) = load_fmod(&content)?;
         let fmod = Fmod::find(core, studio)?;
 
         let mut system = ptr::null_mut();
@@ -367,14 +497,17 @@ impl Audio {
         // The output has to be chosen before the system is initialized.
         let flags = match output {
             Output::Speakers => {
-                // The game's own SDL2 output for FMOD. If SDL has no audio it
-                // logs that and leaves FMOD to look for a device itself, so
-                // the failure shows up when the system is initialized.
-                let plugin = load_library(&libraries.join("libfmod_SDL.so"))?;
-                let register = find_function(plugin, c"FMOD_SDL_Register")?;
-                // SAFETY: the game declares it as `void FMOD_SDL_Register(system)`.
-                unsafe {
-                    mem::transmute::<Handle, unsafe extern "C" fn(Handle)>(register)(core);
+                if let Some(plugin) = SDL_OUTPUT {
+                    // If SDL has no audio it logs that and leaves FMOD to look
+                    // for a device itself, so the failure shows up when the
+                    // system is initialized.
+                    let plugin = load_library(&libraries.join(plugin))?;
+                    let register =
+                        find_function(plugin, c"FMOD_SDL_Register", mem::size_of::<Handle>())?;
+                    // SAFETY: the game declares it as `void FMOD_SDL_Register(system)`.
+                    unsafe {
+                        mem::transmute::<Handle, unsafe extern "C" fn(Handle)>(register)(core);
+                    }
                 }
                 STUDIO_INIT_NORMAL
             }
@@ -405,8 +538,7 @@ impl Audio {
 
     fn load_bank(&self, path: &Path) -> Result<()> {
         let action = || format!("load {}", path.display());
-        let c_path = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| AudioError::Library(format!("{} has a zero byte", path.display())))?;
+        let c_path = c_path(path)?;
         let mut bank = ptr::null_mut();
         // SAFETY: the system is live, the path is a valid string, and `bank` is
         // a valid place for the handle the second call uses.
@@ -804,7 +936,7 @@ impl Audio {
     /// Looks up a bus or a volume control with the matching FMOD function.
     fn find_mixer(
         &self,
-        find: unsafe extern "C" fn(Handle, *const c_char, *mut Handle) -> c_int,
+        find: unsafe extern "system" fn(Handle, *const c_char, *mut Handle) -> c_int,
         path: &str,
     ) -> Result<Handle> {
         let c_path = c_string(path)?;
@@ -928,6 +1060,14 @@ impl LevelMix {
 mod mix_tests {
     use super::*;
     use crate::dialog::{Dialogue, Talker};
+
+    #[test]
+    fn missing_libraries_are_named() {
+        let folder = std::env::temp_dir().join("strawberry-no-such-game/Content");
+        let message = load_fmod(&folder).unwrap_err().to_string();
+        assert!(message.starts_with("cannot load FMOD: "), "{message}");
+        assert!(message.contains(LIBRARIES[0]), "{message}");
+    }
 
     #[test]
     fn only_authored_speeds_have_snapshots() {
@@ -1188,12 +1328,13 @@ mod tests {
         let mut audio = Audio::open(Path::new(&game), Output::Silent).unwrap();
         // Samples load in the background, which would make timing vary.
         let flush = find_function(
-            load_library(&Path::new(&game).join("lib64/libfmodstudio.so.10")).unwrap(),
+            load_fmod(&content_root(Path::new(&game))).unwrap().1,
             c"FMOD_Studio_System_FlushSampleLoading",
+            mem::size_of::<Handle>(),
         )
         .unwrap();
         // SAFETY: the game declares it as `RESULT f(system)`.
-        let flush: unsafe extern "C" fn(Handle) -> c_int = unsafe { mem::transmute(flush) };
+        let flush: unsafe extern "system" fn(Handle) -> c_int = unsafe { mem::transmute(flush) };
         assert_eq!(unsafe { flush(audio.system) }, OK);
 
         for (handle, path) in EVENT_HANDLES {
