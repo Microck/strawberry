@@ -658,6 +658,20 @@ pub struct Theo {
     tutorial_timer: f32,
 }
 
+impl Theo {
+    /// Strength of the light and bloom that the crystal bursts in.
+    pub(crate) fn burst_glow(&self) -> Option<f32> {
+        // It follows `progress` for a second, and stays as that left it: a tick
+        // short of full.
+        const LAST: f32 = 0.983_336;
+        self.shatter.map(|shatter| match shatter {
+            // The step counts `progress` on, after the glow has followed it.
+            Shatter::Floating { progress } => (progress - DELTA).clamp(0.0, LAST),
+            _ => LAST,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GliderPose {
     Idle,

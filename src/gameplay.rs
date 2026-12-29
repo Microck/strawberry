@@ -4556,12 +4556,7 @@ impl Level {
             Action::StartOpeningSound(event) => {
                 self.start_lasting(Lasting::Opening, event, self.player_center());
             }
-            Action::StopOpeningSound => {
-                let sound = self.lasting.remove(&Lasting::Opening);
-                if let (Some((audio, _)), Some((sound, _))) = (&self.sound, sound) {
-                    audio.stop(sound, Stop::Cut);
-                }
-            }
+            Action::StopOpeningSound => self.cut_opening_sound(),
             Action::StopGameplaySounds => self.cut_gameplay_sounds(),
             Action::EnterCabin => {
                 self.coming = Some((epilogue::CABIN_ROOM, Arrival::Cabin, false));
@@ -5165,6 +5160,7 @@ impl Level {
                 self.fade_in = None;
                 self.fade_out = None;
                 self.screen_wipe.cancel();
+                self.cut_opening_sound();
             }
             Action::OpenWithChapterWipe => self.screen_wipe.open(self.area().id),
         }
@@ -5830,14 +5826,9 @@ impl Level {
             Action::LeaveChapter => self.exit = Some(Exit::Completed),
             Action::Debris { area, from } => self.shatter('1', area, vec2(from.x, from.y), true),
             Action::FocusWipe(at) => {
-                if self.screen_wipe.focus(at) {
-                    self.change_sound(|audio| {
-                        audio
-                            .play("event:/game/general/spotlight_intro", None, &[])
-                            .map(drop)
-                    });
-                }
+                self.screen_wipe.focus(at);
             }
+            Action::CloseWithChapterWipe => self.screen_wipe.close(self.area().id),
             Action::Particles {
                 kind,
                 count,
@@ -6508,7 +6499,7 @@ impl Level {
                 }
                 traversal::Object::Feather(feather) => {
                     let at = feather.position;
-                    scene.add_point(at.x, at.y, feather.glow * 0.8, 20.0);
+                    scene.add_point(at.x, at.y + feather.sway(), feather.glow * 0.8, 20.0);
                 }
                 _ => {}
             }
@@ -6534,7 +6525,7 @@ impl Level {
         for object in self.place.entities.objects() {
             if let Object::Refill(refill) = object {
                 let at = refill.position;
-                scene.add_point(at.x, at.y, refill.glow * 0.8, 16.0);
+                scene.add_point(at.x, at.y + refill.sway(), refill.glow * 0.8, 16.0);
             }
         }
         for checkpoint in self.place.entities.checkpoints() {
@@ -6585,6 +6576,22 @@ impl Level {
             && !heart.fake
         {
             scene.add_point(heart.position.x, heart.position.y, 0.75, 16.0);
+        }
+        if let Some(satellite) = self.place.collectibles.satellite() {
+            for (at, alpha, radius) in satellite.glows() {
+                scene.add_point(at.x, at.y, alpha, radius);
+            }
+        }
+        if let Some(bird) = self.place.collectibles.bird() {
+            scene.add_point(bird.position.x, bird.position.y, 0.5, 12.0);
+        }
+        for thing in self.place.holdables.things() {
+            if let holdables::Kind::Theo(theo) = &thing.kind
+                && let Some(alpha) = theo.burst_glow()
+            {
+                let at = thing.position();
+                scene.add_point(at.x, at.y, alpha, 32.0);
+            }
         }
         if let Some(statue) = self.place.collectibles.statue() {
             for (position, _) in statue.gems() {
@@ -6828,6 +6835,14 @@ impl Level {
         session.level = room.to_owned();
         session.first_level = false;
         session.respawn_point = Some((spawn.x, spawn.y));
+        // The mirror's black is still there as the void loads, and hides it.
+        let opens = !matches!(
+            arrival,
+            Arrival::Temple(temple::Arrival {
+                cover: temple::Cover::Black,
+                ..
+            })
+        );
         let company = Company {
             train: self.place.entities.clone().into_train(),
             arrival,
@@ -6841,6 +6856,9 @@ impl Level {
         self.load_room(company);
         self.speech = None;
         self.appear(music::Entry::Teleport);
+        if opens {
+            self.open_circle();
+        }
         if dreams {
             self.camera.y -= 8.0;
         }
@@ -7101,6 +7119,14 @@ impl Level {
         self.player.speed = pose.speed;
         self.player.facing = pose.facing;
         self.posed = Some(pose.animation);
+    }
+
+    /// The circle's sound goes with it if something else takes its place.
+    fn cut_opening_sound(&mut self) {
+        let sound = self.lasting.remove(&Lasting::Opening);
+        if let (Some((audio, _)), Some((sound, _))) = (&self.sound, sound) {
+            audio.stop(sound, Stop::Cut);
+        }
     }
 
     fn cut_gameplay_sounds(&mut self) {
@@ -8668,14 +8694,24 @@ impl Level {
     /// Opens the screen on the player: from the respawn point as a chapter
     /// begins, and in the chapter's own way when they come back to it.
     fn open_screen(&mut self) {
-        let spawn = self.save.session().respawn_point;
-        match spawn.filter(|_| !self.just_respawned) {
-            Some((x, y)) => self.screen_wipe.open_around(Point {
-                x: x - self.camera.x,
-                y: y - self.camera.y,
-            }),
-            None => self.screen_wipe.open(self.area().id),
+        if self.just_respawned || self.save.session().respawn_point.is_none() {
+            self.screen_wipe.open(self.area().id);
+        } else {
+            self.open_circle();
         }
+    }
+
+    /// Opens a circle around the respawn point, with its sound.
+    fn open_circle(&mut self) {
+        let Some((x, y)) = self.save.session().respawn_point else {
+            return;
+        };
+        self.screen_wipe.open_around(Point {
+            x: x - self.camera.x,
+            y: y - self.camera.y,
+        });
+        let event = "event:/game/general/spotlight_intro";
+        self.start_lasting(Lasting::Opening, event, self.player_center());
     }
 
     /// The Prologue's first falling rock, and whether it shakes.
@@ -9885,6 +9921,11 @@ impl Level {
 
     /// Plays a sound that something will change or stop later.
     fn start_lasting(&mut self, name: Lasting, event: &str, at: Point) {
+        #[cfg(test)]
+        self.played_sounds.push(PlayedSound {
+            event: event.to_owned(),
+            parameters: Vec::new(),
+        });
         self.stop_lasting(name);
         if let Some((audio, _)) = &mut self.sound {
             // Also right for one that ends by itself: stopping it is harmless.
@@ -10212,9 +10253,12 @@ impl Level {
         for thing in self.place.holdables.things() {
             if let holdables::Kind::Theo(theo) = &thing.kind
                 && theo.dying.is_none()
-                && theo.broken_for.is_none()
             {
                 let at = thing.position();
+                if let Some(alpha) = theo.burst_glow() {
+                    let (at, fades) = ((at.x, at.y), (64.0, 200.0));
+                    lights.push(lighting::Light::new(at, lighting::ALICE_BLUE, alpha, fades));
+                }
                 lights.push(lighting::Light {
                     x: at.x,
                     y: at.y - 5.0,
@@ -10244,6 +10288,9 @@ impl Level {
                     }
                 }
             });
+        }
+        if let Some(credits) = &self.credits {
+            lights.extend(credits.lights());
         }
         lights.extend(self.player_light());
         lights
@@ -10291,6 +10338,13 @@ impl Level {
             let at = (cassette.position.x, cassette.position.y + cassette.bob());
             lights.push(lighting::Light::new(at, lighting::WHITE, 0.4, (32.0, 64.0)));
         }
+        // The bird after the fake heart has a light of its own besides the one
+        // that every bird has.
+        if let Some(bird) = collectibles.bird() {
+            let at = (bird.position.x, bird.position.y);
+            lights.push(lighting::Light::bird(at));
+            lights.push(lighting::Light::new(at, lighting::WHITE, 0.5, (8.0, 32.0)));
+        }
         let torches = collectibles.statue().into_iter().flat_map(|it| &it.torches);
         for torch in torches.filter(|torch| torch.is_lit()) {
             let at = (torch.position.x, torch.position.y);
@@ -10315,13 +10369,20 @@ impl Level {
         };
         // Badeline wherever she is not the player's double or their foe.
         const HERS: (f32, f32) = (20.0, 60.0);
+        const BIRDS: (f32, f32) = lighting::BIRD_FADES;
         for at in self.story_orbs() {
             add(at, 0.0, WHITE, 0.7, (12.0, 20.0));
         }
         for story in self.farewells() {
             for figure in story.figures() {
-                if let farewell::Look::Badeline { .. } = figure.look {
-                    add(figure.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
+                match figure.look {
+                    farewell::Look::Badeline { .. } => {
+                        add(figure.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
+                    }
+                    farewell::Look::Bird { shines: true, .. } => {
+                        add(figure.position, 8.0, WHITE, 1.0, BIRDS);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -10330,6 +10391,22 @@ impl Level {
                 let fires = cast.bonfires.iter();
                 for fire in fires.filter(|it| it.mode == forsaken_city::BonfireMode::Lit) {
                     add(fire.position, 6.0, PALE_VIOLET_RED, 1.0, (32.0, 64.0));
+                }
+                if let Some(bird) = cast.bird {
+                    add(bird.position, 8.0, WHITE, 1.0, BIRDS);
+                }
+            }),
+            Some(Story::Prologue(story)) => story.draw_with(|cast| {
+                if let Some(bird) = cast.bird {
+                    add(bird.position, 8.0, WHITE, 1.0, BIRDS);
+                }
+            }),
+            Some(Story::Epilogue(story)) => story.draw_with(|cast| {
+                if let Some(bird) = cast.bird {
+                    add(bird.position, 8.0, WHITE, 1.0, BIRDS);
+                }
+                if let Some(her) = cast.badeline {
+                    add(her.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
                 }
             }),
             Some(Story::Site(story)) => story.draw_with(|cast| {
@@ -10362,6 +10439,10 @@ impl Level {
                 if let Some(boss) = cast.boss.filter(|boss| boss.visible) {
                     add(boss.position, 0.0, WHITE, 1.0, (32.0, 64.0));
                 }
+                // Only the Theo by the open vent has one, not the one within.
+                if let Some(theo) = cast.theo.filter(|theo| theo.visible && theo.shines) {
+                    add(theo.position, 4.0, WHITE, 1.0, (32.0, 64.0));
+                }
                 if let Some(switch) = cast.switch {
                     let at = Point {
                         x: switch.position.x + 16.0,
@@ -10382,6 +10463,9 @@ impl Level {
                 if let Some(theo) = cast.theo.filter(|theo| !theo.reflected) {
                     add(theo.position, 12.0, WHITE, theo.light, (32.0, 64.0));
                 }
+                if let Some(seeker) = cast.seeker {
+                    add(seeker.position(), 0.0, WHITE, 1.0, (32.0, 64.0));
+                }
                 if let Some(phone) = cast.phone.filter(|phone| phone.lit) {
                     add(phone.position, 0.0, LAWN_GREEN, 1.0, (8.0, 16.0));
                 }
@@ -10392,6 +10476,11 @@ impl Level {
             Some(Story::Reflection(story)) => story.draw_with(|cast| {
                 if let Some(fire) = cast.fire {
                     add(fire.position, 6.0, PALE_VIOLET_RED, fire.glow, (32.0, 64.0));
+                }
+                for npc in [cast.theo, cast.granny].into_iter().flatten() {
+                    if let Some(glow) = npc.glow.filter(|_| npc.visible) {
+                        add(npc.position, glow.above, WHITE, npc.light, glow.fades);
+                    }
                 }
                 if let Some(her) = cast.crying {
                     add(her.position, 6.0, WHITE, her.light, (24.0, 64.0));
@@ -10722,12 +10811,13 @@ impl Level {
         } else {
             "objects/refill"
         };
-        let name = if refill.respawn_timer > 0.0 {
-            format!("{folder}/outline")
+        // The outline stays in place.
+        let (name, sway) = if refill.respawn_timer > 0.0 {
+            (format!("{folder}/outline"), 0.0)
         } else {
-            format!("{folder}/idle{:02}", self.clock / 6 % 5)
+            (format!("{folder}/idle{:02}", self.clock / 6 % 5), refill.sway())
         };
-        let at = (refill.position.x, refill.position.y);
+        let at = (refill.position.x, refill.position.y + sway);
         self.draw_named(frame, &name, at, (0.5, 0.5), 0);
     }
 
@@ -10910,14 +11000,15 @@ impl Level {
                 self.draw_named(frame, &name, at, (0.5, 0.5), 0);
             }
             Object::Feather(feather) => {
-                let name = if feather.present {
-                    format!("objects/flyFeather/idle{:02}", clock * 10 / 36 % 21)
+                let (name, sway) = if feather.present {
+                    let name = format!("objects/flyFeather/idle{:02}", clock * 10 / 36 % 21);
+                    (name, feather.sway())
                 } else if feather.is_returning() {
-                    "objects/flyFeather/outline".to_owned()
+                    ("objects/flyFeather/outline".to_owned(), 0.0)
                 } else {
                     return;
                 };
-                let at = (feather.position.x, feather.position.y);
+                let at = (feather.position.x, feather.position.y + sway);
                 self.draw_named(frame, &name, at, (0.5, 0.5), 0);
             }
             Object::Cloud(cloud) => {
@@ -11579,7 +11670,7 @@ impl Level {
                     self.draw_scaled(frame, image, at, foot, scale, 0.0, 1.0);
                 }
                 // Its feet are at (16, 24) in an image of 32 by 32.
-                farewell::Look::Bird { image, scale } => {
+                farewell::Look::Bird { image, scale, .. } => {
                     self.draw_scaled(frame, image, at, (0.5, 0.75), scale, 0.0, 1.0);
                 }
                 farewell::Look::Granny { image, mirrored } => {
@@ -15615,11 +15706,6 @@ impl Game for Level {
         }
         if let Some((time, seconds)) = self.fade_out {
             frame.darken((time / seconds).min(1.0));
-        }
-        if let Some(Story::Temple(story)) = &self.place.story {
-            // Its wipe is teeth that close from both sides. Until those are
-            // drawn, it fades.
-            frame.darken(story.closing_wipe().unwrap_or(0.0));
         }
         if let Some(story) = &self.place.story {
             frame.darken(story.darkness());
@@ -20336,10 +20422,31 @@ mod tests {
         ];
         let (mut goal, mut still, mut slowest) = (0, 0, 1.0_f32);
         let (mut was_at, mut free) = (Point::default(), 0);
+        let (mut teeth, mut circles) = (Vec::new(), 0);
+        let story_closes = |level: &Level| match &level.place.story {
+            Some(Story::Temple(story)) => {
+                let body = story.captive();
+                body.is_some_and(|body| body.burst.is_some()) && blacked_out(level) > 0
+            }
+            _ => false,
+        };
         for tick in 0..9000 {
             let name = level.map.rooms[level.room].name.clone();
             if rooms.last() != Some(&name) {
                 rooms.push(name.clone());
+                if name == "c-00" {
+                    // The chapter's own wipe has closed, and a circle opens.
+                    assert_eq!(teeth.last(), Some(&(1920 * 1080)));
+                    assert!(teeth.iter().any(|part| (1..1920 * 1080).contains(part)));
+                    assert!(teeth.is_sorted(), "{teeth:?}");
+                    assert_eq!(openings(&level), circles + 1);
+                    assert!(blacked_out(&level) > 0);
+                }
+            }
+            if story_closes(&level) {
+                teeth.push(blacked_out(&level));
+            } else {
+                circles = openings(&level);
             }
             // They wake up and fall down the shaft first.
             free = if name == "c-00" && level.has_control() {
@@ -26712,7 +26819,10 @@ mod tests {
             let lights = level.light_sources();
             let light = lights.iter().find(|it| (it.x, it.y, it.end) == (at.x, at.y, 48.0));
             let points = level.bloom_scene(0.0, 1.0).points;
-            let bloom = points.iter().find(|it| (it.x, it.y, it.radius) == (at.x, at.y, radius));
+            // A feather's bloom sways up to two pixels from its light.
+            let bloom = points.iter().find(|it| {
+                (it.x, it.radius) == (at.x, radius) && (it.y - at.y).abs() <= 2.0
+            });
             (light.map(|it| it.alpha), bloom.map(|it| it.alpha))
         };
         for (at, _) in feathers(&level) {
@@ -27773,7 +27883,7 @@ mod tests {
         );
     }
 
-    fn enter_fake_heart() -> Level {
+    fn touch_fake_heart() -> Level {
         let mut level = start("LostLevels", Some("e-08"), None);
         seat(
             &mut level,
@@ -27784,6 +27894,11 @@ mod tests {
             |_| {},
         );
         press(&mut level, "down dash");
+        level
+    }
+
+    fn enter_fake_heart() -> Level {
+        let mut level = touch_fake_heart();
         let mut burst = false;
         let mut glitch = false;
         for _ in 0..1400 {
@@ -27861,5 +27976,299 @@ mod tests {
         assert_eq!(level.climb.glitch.value(), 0.0);
         assert!(level.speech.is_none() && level.has_control());
         assert_eq!(level.player.dashes, 1);
+    }
+
+    // The smaller lights, and the sound and shape of the wipes
+
+    const INTRO: &str = "event:/game/general/spotlight_intro";
+
+    /// The light whose middle is here and that ends this far from it.
+    fn light_at(level: &Level, at: (f32, f32), end: f32) -> Option<lighting::Light> {
+        let lights = level.light_sources();
+        lights.into_iter().find(|it| (it.x, it.y, it.end) == (at.0, at.1, end))
+    }
+
+    fn bloom_at(level: &Level, at: (f32, f32), radius: f32) -> Option<f32> {
+        let points = level.bloom_scene(0.0, 1.0).points;
+        let point = points.iter().find(|it| (it.x, it.y, it.radius) == (at.0, at.1, radius));
+        point.map(|it| it.alpha)
+    }
+
+    /// How often the sound of an opening circle was asked for.
+    fn openings(level: &Level) -> usize {
+        level.played_sounds.iter().filter(|sound| sound.event == INTRO).count()
+    }
+
+    /// The original marks this light as a spotlight, but never draws it as one.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn the_payphones_lamp_shines_up_as_far_as_down() {
+        struct Nothing;
+        impl lighting::TileMask for Nothing {
+            fn solid(&self, _: i32, _: i32) -> bool {
+                false
+            }
+        }
+        let map = load_map(&content().1, area_for_map("2-OldSite").unwrap()).unwrap();
+        let has_phone = |room: &&Room| room.entities.iter().any(|it| it.name == "payphone");
+        let room = map.rooms.iter().find(has_phone).unwrap();
+        let phone = room.entities.iter().find(|it| it.name == "payphone").unwrap();
+        let lamp = (
+            room.bounds.x as f32 + phone.position.x - 6.0,
+            room.bounds.y as f32 + phone.position.y - 45.0,
+        );
+        let mut level = start("2-OldSite", Some(&room.name), None);
+        level.tick(&Input::default());
+        let light = light_at(&level, lamp, 96.0).expect("the lamp is lit");
+        assert_eq!((light.start, light.alpha), (8.0, 1.0));
+        assert_eq!(bloom_at(&level, lamp, 8.0), Some(0.8));
+
+        let mut frame = Frame::default();
+        frame.pixels.fill([255; 4]);
+        let mask = lighting::Mask {
+            tiles: &Nothing,
+            foreground: &lighting::ForegroundTiles::default(),
+            occluders: &[],
+            cutouts: &[],
+        };
+        let view = (light.x as i32 - 160, light.y as i32 - 90);
+        lighting::render(&mut frame, view, 0.75, &[light], &mask);
+        let at = |x: usize, y: usize| i32::from(frame.pixels[y * WIDTH + x][0]);
+        assert!(at(160, 130) > at(0, 0) + 20, "nothing is lit");
+        // The dither moves a pixel by one step at most.
+        assert!((at(160, 130) - at(160, 49)).abs() <= 1);
+        assert!((at(200, 90) - at(119, 90)).abs() <= 1);
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn refills_sway_with_their_bloom_and_not_with_their_light() {
+        let map = load_map(&content().1, area_for_map("1-ForsakenCity").unwrap()).unwrap();
+        let has_refill = |room: &&Room| room.entities.iter().any(|it| it.name == "refill");
+        let room = map.rooms.iter().find(has_refill).unwrap();
+        let mut level = start("1-ForsakenCity", Some(&room.name), None);
+        let mut heights = Vec::new();
+        play(&mut level, "100\n", |level| {
+            let refills = level.place.entities.objects().iter();
+            let refill = refills.filter_map(|object| match object {
+                Object::Refill(refill) => Some(refill),
+                _ => None,
+            });
+            let refill = refill.clone().next().unwrap();
+            let at = (refill.position.x, refill.position.y);
+            assert!(light_at(level, at, 48.0).is_some());
+            assert!(bloom_at(level, (at.0, at.1 + refill.sway()), 16.0).is_some());
+            heights.push(refill.sway());
+        });
+        assert!(heights.iter().any(|sway| *sway > 1.9));
+        assert!(heights.iter().any(|sway| *sway < -1.9));
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn farewells_birds_shine_unless_they_wait_to_carry_the_player() {
+        // The grave's bird flies in and settles by the player.
+        let mut level = start_at("LostLevels", farewell::FUTURE_ROOM, (1888, 40));
+        play(&mut level, "2 right dash talk\n", |_| {});
+        let mut shone = 0;
+        for tick in 0..3600 {
+            press(&mut level, if tick % 2 == 0 { "confirm" } else { "" });
+            for figure in level.farewells().flat_map(Farewell::figures) {
+                if let farewell::Look::Bird { shines, .. } = figure.look {
+                    assert!(shines);
+                    let at = (figure.position.x, figure.position.y - 8.0);
+                    let light = light_at(&level, at, 32.0).expect("the bird's light");
+                    assert_eq!((light.start, light.alpha), (8.0, 1.0));
+                    shone += 1;
+                }
+            }
+            if level.player.state() == State::Normal {
+                break;
+            }
+        }
+        assert!(shone > 0, "no bird came to the grave");
+
+        // Those of the hub and of both flights are plain sprites.
+        let map = load_map(&content().1, area_for_map("LostLevels").unwrap()).unwrap();
+        let has_bird = |room: &&Room| room.entities.iter().any(|it| it.name == "flingBirdIntro");
+        let mut waited = 0;
+        for room in map.rooms.iter().filter(has_bird) {
+            let mut level = start("LostLevels", Some(&room.name), None);
+            play(&mut level, "10\n", |_| {});
+            for figure in level.farewells().flat_map(Farewell::figures) {
+                if let farewell::Look::Bird { shines, .. } = figure.look {
+                    assert!(!shines, "{}", room.name);
+                    let at = (figure.position.x, figure.position.y - 8.0);
+                    assert!(light_at(&level, at, 32.0).is_none(), "{}", room.name);
+                    waited += 1;
+                }
+            }
+        }
+        assert!(waited > 0, "no bird waits anywhere");
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn the_bird_after_the_fake_heart_shines_twice_and_blooms() {
+        let mut level = touch_fake_heart();
+        let mut shone = 0;
+        for _ in 0..1400 {
+            level.tick(&Input::default());
+            if let Some(bird) = level.place.collectibles.bird() {
+                let at = (bird.position.x, bird.position.y);
+                assert!(light_at(&level, (at.0, at.1 - 8.0), 32.0).is_some());
+                let own = light_at(&level, at, 32.0).expect("its second light");
+                assert_eq!(own.alpha, 0.5);
+                assert_eq!(bloom_at(&level, at, 12.0), Some(0.5));
+                shone += 1;
+            }
+            if level.speech.is_some() {
+                break;
+            }
+        }
+        assert!(shone > 60, "{shone}");
+        // It has flown off by the time of the words.
+        assert!(level.place.collectibles.bird().is_none());
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn people_and_birds_of_the_scenes_give_off_their_light() {
+        // The bird that lands by the campfire of Forsaken City.
+        let mut level = start("1-ForsakenCity", Some("end"), None);
+        hop_to(&mut level, "Ending");
+        let bird = |level: &Level| match &level.place.story {
+            Some(Story::City(story)) => story.draw_with(|cast| cast.bird.map(|it| it.position)),
+            _ => None,
+        };
+        for tick in 0..3000 {
+            press(&mut level, if tick % 20 == 0 { "confirm" } else { "" });
+            if bird(&level).is_some() {
+                break;
+            }
+        }
+        let at = bird(&level).expect("a bird lands");
+        assert!(light_at(&level, (at.x, at.y - 8.0), 32.0).is_some());
+
+        // The bird that sleeps in the Epilogue.
+        let map = load_map(&content().1, area_for_map("8-Epilogue").unwrap()).unwrap();
+        let has_bird = |room: &&Room| room.entities.iter().any(|it| it.name == "bird");
+        let room = map.rooms.iter().find(has_bird).unwrap();
+        let level = start("8-Epilogue", Some(&room.name), None);
+        let Some(Story::Epilogue(story)) = &level.place.story else {
+            panic!("the Epilogue has a story");
+        };
+        let at = story.draw_with(|cast| cast.bird.unwrap().position);
+        assert!(light_at(&level, (at.x, at.y - 8.0), 32.0).is_some());
+
+        // Theo by the open vent.
+        let level = start("3-CelestialResort", Some("11-b"), None);
+        let Some(Story::Resort(story)) = &level.place.story else {
+            panic!("the resort has a story");
+        };
+        let at = story.draw_with(|cast| cast.theo.unwrap().position);
+        assert!(light_at(&level, (at.x, at.y - 4.0), 64.0).is_some());
+
+        // Theo on the plateau has another light than he and Granny at the end.
+        let mut seen = Vec::new();
+        let map = load_map(&content().1, area_for_map("6-Reflection").unwrap()).unwrap();
+        for room in &map.rooms {
+            let names = ["theo_06_plateau", "theo_06_ending", "granny_06_ending"];
+            let has_npc = room.entities.iter().any(|it| {
+                let npc = it.attributes.text("npc").unwrap_or_default();
+                it.name == "npc" && names.contains(&npc.as_ref())
+            });
+            if !has_npc {
+                continue;
+            }
+            let level = start("6-Reflection", Some(&room.name), None);
+            let Some(Story::Reflection(story)) = &level.place.story else {
+                panic!("Reflection has a story");
+            };
+            let people: Vec<_> = story.draw_with(|cast| {
+                let people = [cast.theo, cast.granny].into_iter().flatten();
+                people.map(|it| (it.position, it.visible, it.glow.unwrap())).collect()
+            });
+            for (at, visible, glow) in people {
+                let light = light_at(&level, (at.x, at.y - glow.above), glow.fades.1);
+                assert_eq!(light.is_some(), visible, "{}", room.name);
+                seen.push((glow.above, glow.fades));
+            }
+        }
+        seen.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(seen, [(6.0, (16.0, 48.0)), (8.0, (16.0, 32.0)), (8.0, (16.0, 32.0))]);
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn theos_crystal_bursts_in_a_light_of_its_own() {
+        let mut level = start("5-MirrorTemple", Some("e-11"), None);
+        level.tick(&Input::default());
+        let place = |level: &Level| level.place.holdables.theo().unwrap().position();
+        let at = place(&level);
+        assert!(light_at(&level, (at.x, at.y), 200.0).is_none());
+        level.place.holdables.shatter_theo();
+        play(&mut level, "30\n", |_| {});
+        let at = place(&level);
+        let light = light_at(&level, (at.x, at.y), 200.0).expect("it glows");
+        assert_eq!((light.start, light.color), (64.0, lighting::ALICE_BLUE));
+        assert!((light.alpha - 0.5).abs() < 0.05, "{}", light.alpha);
+        assert_eq!(bloom_at(&level, (at.x, at.y), 32.0), Some(light.alpha));
+        // It stays as strong as on the last tick of the first second.
+        play(&mut level, "60\n", |_| {});
+        let last = level.place.holdables.theo().unwrap();
+        let at = (last.position().x, last.position().y);
+        let alpha = light_at(&level, at, 200.0).unwrap().alpha;
+        assert!((alpha - 0.983_336).abs() < 1e-5, "{alpha}");
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn the_opening_circle_has_its_sound_wherever_a_chapter_begins() {
+        for map in [
+            "0-Intro",
+            "1-ForsakenCity",
+            "2-OldSite",
+            "3-CelestialResort",
+            "4-GoldenRidge",
+            "5-MirrorTemple",
+            "6-Reflection",
+            "7-Summit",
+            "8-Epilogue",
+        ] {
+            let mut level = open(map, None, None);
+            // Words come before the Prologue.
+            for tick in 0..12_000 {
+                if level.intro.is_none() {
+                    break;
+                }
+                press(&mut level, if tick % 20 == 0 { "confirm" } else { "" });
+            }
+            play(&mut level, "30\n", |_| {});
+            assert_eq!(openings(&level), 1, "{map}");
+            // Coming back to it is no beginning.
+            level.played_sounds.clear();
+            assert!(level.player.kill(Vec2::ZERO), "{map}");
+            level.record_death();
+            play(&mut level, "200\n", |_| {});
+            assert_eq!(openings(&level), 0, "{map} after a death");
+        }
+        let mut level = open("1-ForsakenCity", Some("7z"), None);
+        play(&mut level, "30\n", |_| {});
+        assert_eq!(openings(&level), 0, "a room is no beginning");
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn the_opening_circles_sound_plays_and_stops_with_a_cancelled_circle() {
+        let audio = Audio::open(&content().0, Output::Silent).unwrap();
+        let mut level = open("1-ForsakenCity", None, Some(audio));
+        assert!(level.lasting.contains_key(&Lasting::Opening));
+        play(&mut level, "10\n", |_| {});
+        assert!(level.sound.is_some(), "the sound failed");
+        level.cut_opening_sound();
+        assert!(!level.lasting.contains_key(&Lasting::Opening));
+        play(&mut level, "10\n", |_| {});
+        assert!(level.sound.is_some(), "the sound failed");
     }
 }

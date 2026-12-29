@@ -340,6 +340,8 @@ pub enum Action {
     LeaveChapter,
     /// Close the opening circle of the screen here, on the 320x180 screen.
     FocusWipe(Point),
+    /// Close the screen in the chapter's own way, in half a second.
+    CloseWithChapterWipe,
     Particles {
         kind: Particle,
         count: u32,
@@ -1468,7 +1470,7 @@ struct Wipe {
     seconds: f32,
     /// To black, not from it.
     closing: bool,
-    /// The chapter's own kind, not a plain fade.
+    /// Only counts the time of the chapter's own wipe, which the level draws.
     is_temples: bool,
 }
 
@@ -2352,6 +2354,7 @@ async fn leave_void(stage: Shared) {
         closing: true,
         is_temples: true,
     });
+    stage.act(Action::CloseWithChapterWipe);
     stage.wipe_done().await;
     frame().await;
     let stage = &mut *stage.get();
@@ -4305,12 +4308,6 @@ impl Temple {
                 1.0 - cube_in(wipe.percent)
             }
         })
-    }
-
-    /// How far the chapter's own wipe has closed, from 0 to 1.
-    pub fn closing_wipe(&self) -> Option<f32> {
-        let wipe = self.stage.get().wipe.filter(|wipe| wipe.is_temples);
-        wipe.map(|wipe| wipe.percent)
     }
 
     /// Opacity of the white over everything, as the big eye dies.

@@ -1272,6 +1272,26 @@ impl Satellite {
         (path, self.noise.frame())
     }
 
+    /// Where it blooms, how strongly from 0 to 1, and how far. None of it
+    /// gives off light.
+    pub(crate) fn glows(&self) -> impl Iterator<Item = (Point, f32, f32)> {
+        let at = |x: f32, y: f32| Point {
+            x: self.position.x + x,
+            y: self.position.y + y,
+        };
+        // The dish and the screen flash together.
+        let flash = [at(-12.0, -44.0), at(32.0, 20.0)];
+        let flash = self.light.map(|_| flash.map(|at| (at, 1.0, 8.0)));
+        // It grows as the birds gather, and stays until the heart is in place.
+        let gathering = match self.unlock {
+            Some(UnlockStep::Gather(time)) => Some(time.min(1.0)),
+            Some(UnlockStep::Start | UnlockStep::Clear | UnlockStep::Freeze) | None => None,
+            Some(_) => Some(1.0),
+        };
+        let gathering = gathering.map(|alpha| (to_point(self.birds_at), alpha, 32.0));
+        flash.into_iter().flatten().chain(gathering)
+    }
+
     /// The birds that show the code, all in front of the dish.
     pub fn birds(&self) -> &[CodeBird] {
         &self.birds
@@ -4209,6 +4229,49 @@ mod tests {
         let at = play.collectibles.heart().unwrap().position;
         assert_eq!((at.x.round(), at.y.round()), (216.0, 144.0));
         assert!(play.collectibles.satellite().unwrap().birds().is_empty());
+    }
+
+    #[test]
+    fn the_satellite_blooms_with_its_code_and_where_the_birds_gather() {
+        let room = room(&[(SATELLITE, [208, 72, 0, 0], 0)]);
+        let (mut play, _) = Play::new(&room, save(AreaMode::Normal), None);
+        let blooms = |play: &Play| -> Vec<(f32, f32, f32, f32)> {
+            let satellite = play.collectibles.satellite().unwrap();
+            let glows = satellite.glows();
+            glows.map(|(at, alpha, radius)| (at.x, at.y, alpha, radius)).collect()
+        };
+        play.tick();
+        assert_eq!(blooms(&play), []);
+        // The dish and the screen, for the half second of each colour.
+        let flash = [(196.0, 28.0, 1.0, 8.0), (240.0, 92.0, 1.0, 8.0)];
+        play.tick_until(|play| play.collectibles.satellite().unwrap().light.is_some());
+        assert_eq!(blooms(&play), flash);
+        play.tick_until(|play| play.collectibles.satellite().unwrap().light.is_none());
+        assert_eq!(blooms(&play), []);
+
+        enter_code(&mut play, 183.0);
+        play.tick_until(|play| play.collectibles.is_frozen());
+        let gathering = |play: &Play| {
+            let blooms = blooms(play);
+            let bloom = blooms.iter().find(|bloom| bloom.3 == 32.0);
+            bloom.map(|&(x, y, alpha, _)| {
+                assert_eq!((x, y), (120.0, 96.0));
+                alpha
+            })
+        };
+        let mut last = gathering(&play).unwrap();
+        assert!(last > 0.0 && last < 0.01, "{last}");
+        // It takes three seconds, and stays while the heart flies.
+        for _ in 0..170 {
+            play.tick();
+            let alpha = gathering(&play).unwrap();
+            assert!(alpha > last);
+            last = alpha;
+        }
+        play.tick_until(|play| play.collectibles.heart().is_some());
+        assert_eq!(gathering(&play), Some(1.0));
+        play.tick_until(|play| !play.collectibles.is_frozen());
+        assert_eq!(gathering(&play), None);
     }
 
     #[test]

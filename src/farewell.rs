@@ -1462,10 +1462,14 @@ pub enum Look {
         scale: f32,
         float: Point,
     },
-    /// Its origin is 16 and 24 pixels into the image. The birds that no longer
-    /// wait to carry the player give off a white light 8 pixels up, which fades
-    /// from 8 to 32.
-    Bird { image: Image, scale: (f32, f32) },
+    /// Its origin is 16 and 24 pixels into the image. If it `shines`, it gives
+    /// off a white light 8 pixels up, which fades from 8 to 32. Neither the
+    /// hub's bird nor those that wait to carry the player do.
+    Bird {
+        image: Image,
+        scale: (f32, f32),
+        shines: bool,
+    },
     /// Her origin is the middle of the image's bottom.
     Granny { image: Image, mirrored: bool },
     /// Centred on its position, but for the lean of the orb.
@@ -6128,6 +6132,7 @@ impl Entity {
             | Part::Fling(Fling { sprite, .. }) => Look::Bird {
                 image: sprite.image(),
                 scale: sprite.scale,
+                shines: matches!(self.part, Part::Bird { .. }),
             },
             Part::Granny(sprite, _) => Look::Granny {
                 image: sprite.image(),

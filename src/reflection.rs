@@ -1178,7 +1178,30 @@ pub struct Npc {
     /// How fast they fall when nothing holds them up.
     fall_speed: f32,
     wiggle: Option<Wiggle>,
+    /// Opacity of the white light that they give off.
+    pub light: f32,
+    /// Where that light is. The Granny who talks by the lake has none.
+    pub glow: Option<Glow>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glow {
+    /// Pixels above their feet.
+    pub above: f32,
+    /// The radii between which it fades.
+    pub fades: (f32, f32),
+}
+
+/// Theo's by the campfire.
+const PLATEAU_GLOW: Glow = Glow {
+    above: 6.0,
+    fades: (16.0, 48.0),
+};
+/// Theo's and Granny's as they say farewell.
+const FAREWELL_GLOW: Glow = Glow {
+    above: 8.0,
+    fades: (16.0, 32.0),
+};
 
 impl Npc {
     fn new(position: Point, clip: &'static Clip, scale_x: f32, visible: bool) -> Npc {
@@ -1189,7 +1212,26 @@ impl Npc {
             animation: Animation::new(clip),
             fall_speed: 0.0,
             wiggle: None,
+            light: 1.0,
+            glow: None,
         }
+    }
+
+    fn glowing(self, glow: Glow) -> Npc {
+        Npc {
+            glow: Some(glow),
+            ..self
+        }
+    }
+
+    /// Their light goes out as they leave the room. This follows their moves.
+    fn shine(&mut self, room: maps::Rect, delta: f32) {
+        let at = self.position;
+        let is_here = at.x > (room.x - 16) as f32
+            && at.y > (room.y - 16) as f32
+            && at.x < (room.x + room.width + 16) as f32
+            && at.y < (room.y + room.height + 16) as f32;
+        self.light = approach(self.light, f32::from(u8::from(is_here)), delta * 2.0);
     }
 
     /// Their atlas image and frame. The image's bottom centre goes on
@@ -3967,6 +4009,7 @@ async fn camp(stage: Shared) {
         let fire = stage.fire.as_ref().expect("it burns").position;
         stage.theo = Some(Npc {
             animation: Animation::ended(&THEO_SLEEP),
+            glow: Some(PLATEAU_GLOW),
             ..Npc::new(point(fire.x - 16.0, fire.y), &THEO_SLEEP, 1.0, true)
         });
         fire
@@ -4228,6 +4271,7 @@ fn end_campfire(shared: &Shared, skipped: bool) {
     });
     stage.theo = Some(Npc {
         animation: Animation::ended(&THEO_SLEEP),
+        glow: Some(PLATEAU_GLOW),
         ..Npc::new(point(fire.x - 16.0, fire.y), &THEO_SLEEP, 1.0, true)
     });
     let bed = point(fire.x + 20.0, fire.y);
@@ -6032,12 +6076,14 @@ fn update_figures(shared: &Shared, respawning: bool) {
     let (delta, player) = (stage.delta, stage.living());
     if let Some(theo) = &mut stage.theo {
         theo.update(delta, &mut stage.actions);
+        theo.shine(stage.bounds, delta);
         theo.fall(&stage.world, delta);
     }
     if stage.farewell {
         // The Granny of the last room, who starts its only scene.
         if let Some(granny) = &mut stage.granny {
             granny.npc.update(delta, &mut stage.actions);
+            granny.npc.shine(stage.bounds, delta);
         }
         if player.is_some_and(|body| body.on_ground) {
             stage.farewell = false;
@@ -7364,13 +7410,17 @@ fn add_npc(stage: &mut Stage, name: &str, at: Point, has: impl Fn(&str) -> bool)
             stage.granny = Some(granny(npc, had.count()));
         }
         "granny_06_ending" => {
-            let npc = Npc::new(at, &GRANNY_IDLE, -1.0, false);
+            let npc = Npc::new(at, &GRANNY_IDLE, -1.0, false).glowing(FAREWELL_GLOW);
             stage.granny = Some(granny(npc, usize::MAX));
             stage.farewell = true;
         }
-        "theo_06_ending" => stage.theo = Some(Npc::new(at, &THEO_IDLE, 1.0, false)),
+        "theo_06_ending" => {
+            let theo = Npc::new(at, &THEO_IDLE, 1.0, false);
+            stage.theo = Some(theo.glowing(FAREWELL_GLOW));
+        }
         "theo_06_plateau" => {
-            stage.theo = Some(Npc::new(at, &THEO_IDLE, 1.0, true));
+            let theo = Npc::new(at, &THEO_IDLE, 1.0, true);
+            stage.theo = Some(theo.glowing(PLATEAU_GLOW));
         }
         "badeline_06_crying" => {
             stage.crying = Some(Crying {

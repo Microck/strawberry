@@ -20,6 +20,7 @@ use crate::maps::{self, Point, Room};
 use crate::runtime::calc;
 use crate::save::{EntityId, SaveData};
 use crate::solids::{Axis, Grip, PlatformId, PlatformKind, Rect, Surface, World};
+use crate::weather::Wave;
 
 /// Seconds per tick. See `runtime::DELTA`.
 const DELTA: f32 = 0.016_666_7;
@@ -496,10 +497,22 @@ pub struct Refill {
     pub respawn_timer: f32,
     /// Opacity of its light. It has no say in anything but the picture.
     pub glow: f32,
+    /// Moves its image and bloom, but not its light. Only for the picture too.
+    sway: Wave,
     updated_before_player: bool,
 }
 
+/// How often refills and feathers sway up and down in a second.
+pub(crate) const SWAY_FREQUENCY: f32 = 0.6;
+/// How far they do, in pixels.
+pub(crate) const SWAY_HEIGHT: f32 = 2.0;
+
 impl Refill {
+    /// How far below `position` its image and bloom are.
+    pub(crate) fn sway(&self) -> f32 {
+        self.sway.value * SWAY_HEIGHT
+    }
+
     pub(crate) fn can_glow(&self) -> bool {
         self.respawn_timer == 0.0 && !self.updated_before_player
     }
@@ -529,6 +542,7 @@ impl Refill {
 
     fn update(&mut self, effects: &mut Effects) {
         self.advance(effects);
+        self.sway.update(SWAY_FREQUENCY, DELTA);
         let shown = f32::from(u8::from(self.respawn_timer <= 0.0));
         self.glow = crate::runtime::calc::approach(self.glow, shown, 4.0 * DELTA);
     }
@@ -1751,6 +1765,7 @@ impl Entities {
                 one_use: flag("oneUse", false),
                 respawn_timer: 0.0,
                 glow: 1.0,
+                sway: Wave::scattered(position.x, position.y),
                 updated_before_player: false,
             })),
             "fallingBlock" => {
@@ -2948,6 +2963,32 @@ mod tests {
         let effects = tick(&mut entities, &mut world, &visitor(150, 55));
         assert_eq!(effects[0], Effect::Refill { two_dashes: true });
         assert_eq!(entities.objects().len(), 1);
+    }
+
+    #[test]
+    fn a_refill_sways_two_pixels_each_way_and_its_place_decides_the_start() {
+        let mut world = world(None);
+        let at = [placed("refill", 50, 50), placed("refill", 90, 50)];
+        let mut entities = load(&at, &mut world);
+        let sways = |entities: &Entities| -> Vec<f32> {
+            let refills = entities.objects().iter().filter_map(|object| match object {
+                Object::Refill(refill) => Some(refill.sway()),
+                _ => None,
+            });
+            refills.collect()
+        };
+        let start = sways(&entities);
+        assert_ne!(start[0], start[1]);
+        assert_eq!(start, sways(&load(&at, &mut world)));
+        // 0.6 times a second is once in 100 ticks.
+        let (mut low, mut high) = (0.0_f32, 0.0_f32);
+        for _ in 0..100 {
+            tick(&mut entities, &mut world, &visitor(150, 55));
+            low = low.min(sways(&entities)[0]);
+            high = high.max(sways(&entities)[0]);
+        }
+        assert!((low + 2.0).abs() < 0.01 && (high - 2.0).abs() < 0.01, "{low} {high}");
+        assert!((sways(&entities)[0] - start[0]).abs() < 0.001);
     }
 
     fn is_block_moved(effect: &Effect) -> bool {

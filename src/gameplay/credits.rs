@@ -2035,6 +2035,26 @@ impl Credits {
             }
         }
     }
+
+    /// Of Badeline, her copies, the second player, and the bird, which is dark
+    /// until it nears.
+    pub(super) fn lights(&self) -> impl Iterator<Item = lighting::Light> + '_ {
+        let badeline = self.badeline.iter().filter(|her| her.visible);
+        let copies = self.arounds.iter().filter(|copy| copy.visible);
+        let hers = badeline.map(|her| her.position).chain(copies.map(|copy| copy.position));
+        let hers = hers.map(|at| {
+            let (at, color) = ((at.x, at.y - 8.0), lighting::PALE_VIOLET_RED);
+            lighting::Light::new(at, color, 1.0, (20.0, 60.0))
+        });
+        let bird = self.bird.iter().filter(|bird| bird.visible && bird.animation != "fall");
+        let bird = bird.map(|bird| lighting::Light::bird((bird.position.x, bird.position.y)));
+        // The second player has a player's light.
+        let other = self.other.iter().map(|other| {
+            let at = other.place();
+            lighting::Light::new((at.x, at.y - 8.0), lighting::WHITE, 1.0, (32.0, 64.0))
+        });
+        hers.chain(bird).chain(other)
+    }
 }
 
 /// Draws one animation frame of an actor at its feet, centred horizontally.

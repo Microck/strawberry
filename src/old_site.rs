@@ -1737,8 +1737,10 @@ impl Chaser {
 pub struct Payphone {
     pub position: Point,
     animation: Animation,
-    /// The lamp at (-6, -45) shines. Its spotlight points down, with a fade
-    /// from 8 to 96 pixels, and its bloom has 0.8 opacity and a radius of 8.
+    /// The lamp at (-6, -45) shines, with a fade from 8 to 96 pixels, and its
+    /// bloom has 0.8 opacity and a radius of 8. The original marks the light as
+    /// a spotlight that points down, but its renderer never reads the mark, so
+    /// it is as round as any other.
     pub lit: bool,
     /// How far `cutscenes/payphone/blink`, which shows while the lamp flickers
     /// off, is out of line with the phone.

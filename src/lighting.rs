@@ -35,6 +35,10 @@ pub const PALE_VIOLET_RED: Color = [219, 112, 147, 255];
 pub const TEAL: Color = [0, 128, 128, 255];
 /// `Color.Aqua`.
 pub const AQUA: Color = [0, 255, 255, 255];
+/// `Color.AliceBlue`.
+pub const ALICE_BLUE: Color = [240, 248, 255, 255];
+/// Between which radii the light of a `BirdNPC` fades.
+pub const BIRD_FADES: (f32, f32) = (8.0, 32.0);
 /// `Color.LawnGreen`.
 pub const LAWN_GREEN: Color = [124, 252, 0, 255];
 
@@ -76,6 +80,11 @@ impl Light {
             end,
             visible: true,
         }
+    }
+
+    /// The light of a bird whose feet are here.
+    pub fn bird((x, y): (f32, f32)) -> Light {
+        Light::new((x, y - 8.0), WHITE, 1.0, BIRD_FADES)
     }
 }
 
@@ -1233,6 +1242,14 @@ mod tests {
         assert_eq!(dimmed.pixels[centre][0], open.pixels[centre][0]);
         let shadowed = 75 * WIDTH + 160;
         assert!(dimmed.pixels[shadowed][0] + 20 < open.pixels[shadowed][0]);
+    }
+
+    #[test]
+    fn a_birds_light_is_small_and_above_its_feet() {
+        let light = Light::bird((40.0, 50.0));
+        assert_eq!((light.x, light.y), (40.0, 42.0));
+        assert_eq!((light.start, light.end, light.alpha), (8.0, 32.0, 1.0));
+        assert_eq!(light.color, WHITE);
     }
 
     #[test]

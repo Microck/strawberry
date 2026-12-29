@@ -214,15 +214,7 @@ impl Bird {
     }
 
     pub(crate) fn light(&self) -> Option<lighting::Light> {
-        (self.phase != Phase::Gone).then_some(lighting::Light {
-            x: self.at.x,
-            y: self.at.y - 8.,
-            alpha: 1.,
-            color: lighting::WHITE,
-            start: 8.,
-            end: 32.,
-            visible: true,
-        })
+        (self.phase != Phase::Gone).then(|| lighting::Light::bird((self.at.x, self.at.y)))
     }
     pub(crate) fn draw(&self, level: &Level, frame: &mut Frame, front: bool) {
         use Phase::*;

@@ -37,7 +37,7 @@ use crate::atlas::{self, Atlas, Image, Sprite};
 use crate::maps::{Backdrop, Decal, Map, Point, Rect, Room};
 use crate::player::{Vec2, vec2};
 use crate::rooms::Body;
-use crate::runtime::{Frame, HEIGHT, WIDTH, calc};
+use crate::runtime::{Frame, HEIGHT, Random, WIDTH, calc};
 use crate::triggers::WindPattern;
 
 /// Pixels a second. The player moves at a tenth of the wind's speed.
@@ -1138,12 +1138,20 @@ impl Stardust {
 
 /// Monocle's `SineWave`.
 #[derive(Clone, Copy, Debug, Default)]
-struct Wave {
+pub(crate) struct Wave {
     angle: f32,
-    value: f32,
+    /// From -1 to 1.
+    pub(crate) value: f32,
 }
 
 impl Wave {
+    /// `SineWave.Randomize`, for a wave that only the picture shows. The place
+    /// decides the angle, so that the level's random stream is left alone.
+    pub(crate) fn scattered(x: f32, y: f32) -> Wave {
+        let seed = (x as i32).wrapping_mul(31).wrapping_add(y as i32);
+        Wave::at(Random::new(seed).next_f32() * TAU * 2.0)
+    }
+
     fn at(angle: f32) -> Wave {
         let turn = wide(PI * 8.0);
         let angle = ((wide(angle) + turn) % turn) as f32;
@@ -1153,7 +1161,7 @@ impl Wave {
         }
     }
 
-    fn update(&mut self, frequency: f32, delta: f32) {
+    pub(crate) fn update(&mut self, frequency: f32, delta: f32) {
         let step = wide(TAU) * wide(frequency) * wide(delta);
         *self = Wave::at((wide(self.angle) + step) as f32);
     }

@@ -1137,6 +1137,9 @@ pub struct Theo {
     animation: Animation,
     /// Crawls to here, and is gone.
     crawls_to: Option<f32>,
+    /// Gives off a white light 4 pixels above his feet, which fades from 32 to
+    /// 64. The Theo who looks out of the ceiling's vent does not.
+    pub shines: bool,
 }
 
 impl Theo {
@@ -1153,6 +1156,7 @@ impl Theo {
             offset: Point::default(),
             animation: Animation::new(&THEO_IDLE),
             crawls_to: None,
+            shines: false,
         }
     }
 
@@ -6472,6 +6476,7 @@ impl Stage {
                 self.vent_x = (rect.x + 4) as f32;
                 let mut theo = Theo::new(point(self.vent_x, at.y));
                 theo.offset.x = -4.0;
+                theo.shines = true;
                 theo.animation.play(&THEO_GO_TO_VENT);
                 self.grate = Some(Grate::new(shifted(theo.position, 4.0, -8.0), false));
                 self.theo = Some(theo);

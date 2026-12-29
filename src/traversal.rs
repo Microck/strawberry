@@ -24,6 +24,7 @@
 //! [`Traversal::is_waking`] is false, and ends with
 //! [`Traversal::learn_dream_dash`]. If skipped, it goes straight to the last.
 
+use crate::entities::{SWAY_FREQUENCY, SWAY_HEIGHT};
 use crate::maps::{self, Room};
 use crate::player::{
     BoosterId, DELTA, DashCollision, Facing, Player, PlayerInput, Rect, Solid, SolidId, State,
@@ -31,6 +32,7 @@ use crate::player::{
 };
 use crate::save::EntityId;
 use crate::solids::{self, Axis, PlatformId, PlatformKind};
+use crate::weather::Wave;
 
 /// Every map entity name that [`Traversal::load`] understands.
 pub const HANDLED: [&str; 7] = [
@@ -525,9 +527,16 @@ pub struct Feather {
     respawn_timer: f32,
     /// Opacity of its light. It has no say in anything but the picture.
     pub glow: f32,
+    /// Moves its image and bloom, but not its light. Only for the picture too.
+    sway: Wave,
 }
 
 impl Feather {
+    /// How far below `position` its image and bloom are.
+    pub(crate) fn sway(&self) -> f32 {
+        self.sway.value * SWAY_HEIGHT
+    }
+
     /// Whether to draw the outline that marks where it will come back.
     pub fn is_returning(&self) -> bool {
         self.respawn_timer > 0.0
@@ -577,6 +586,7 @@ impl Feather {
                 effects.sound("event:/game/06_reflection/feather_reappear", self.position);
             }
         }
+        self.sway.update(SWAY_FREQUENCY, DELTA);
         let shown = f32::from(u8::from(self.present));
         self.glow = crate::runtime::calc::approach(self.glow, shown, 4.0 * DELTA);
     }
@@ -1313,6 +1323,7 @@ impl Traversal {
             present: true,
             respawn_timer: 0.0,
             glow: 1.0,
+            sway: Wave::scattered(position.x, position.y),
         }));
     }
 
@@ -1835,6 +1846,7 @@ fn load_object(
             present: true,
             respawn_timer: 0.0,
             glow: 1.0,
+            sway: Wave::scattered(position.x, position.y),
         }),
         "cloud" => {
             let (inset, width) = if setup.side_chapter {
@@ -1937,6 +1949,7 @@ mod tests {
             present: true,
             respawn_timer: 0.0,
             glow: 1.0,
+            sway: Wave::default(),
         };
         feather.update(&mut effects);
         assert_eq!(feather.glow, 1.0);
@@ -1952,5 +1965,24 @@ mod tests {
         let (present, glow) = run(170);
         assert!(present && glow > 0.0 && glow < 1.0, "{glow}");
         assert_eq!(run(15), (true, 1.0));
+    }
+
+    #[test]
+    fn a_feather_sways_two_pixels_even_while_it_is_gone() {
+        let mut effects = Effects::default();
+        let mut feather = Feather {
+            position: Vec2::ZERO,
+            shielded: false,
+            single_use: false,
+            present: false,
+            respawn_timer: 0.0,
+            glow: 1.0,
+            sway: Wave::default(),
+        };
+        // A quarter, a half and three quarters of its 100 ticks.
+        for sway in [2.0, 0.0, -2.0] {
+            (0..25).for_each(|_| feather.update(&mut effects));
+            assert!((feather.sway() - sway).abs() < 0.001, "{}", feather.sway());
+        }
     }
 }
