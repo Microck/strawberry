@@ -12,7 +12,7 @@ windowed play, SDL2:
 | --- | --- |
 | Linux | Install the development package, such as `libsdl2-dev`. |
 | macOS | Run `brew install sdl2`, then `export LIBRARY_PATH="$(brew --prefix)/lib"`. |
-| Windows | Install CMake and the Visual Studio C++ build tools, then add `--features sdl2/bundled` to each windowed `cargo` command to build SDL2 from source. |
+| Windows | Install CMake and the Visual Studio C++ build tools, then add `--features sdl2/bundled` to each windowed `cargo` command to build SDL2 from source. On CMake 4+, set `CMAKE_POLICY_VERSION_MINIMUM=3.5` (and `CMAKE_GENERATOR="NMake Makefiles"` if your CMake predates your Visual Studio version). |
 
 Keep your copy of the game intact. You can pass its folder, `Celeste.app` on
 macOS, or the `Content` folder in either.
@@ -107,7 +107,7 @@ Integration tests marked `#[ignore]` require a local game installation.
 | **Trail afterimages (`TrailManager`)** | 1:1 | 64x64 silhouettes of the caster's live sprite, with hair for Madeline and Badeline, in the original colors, depths and fades. |
 | **Slash bursts (`SlashFx`)** | 1:1 | The four `effects/slash` frames, turned to the direction of the slash. |
 | **Dynamic entity lights & bloom points** | 1:1 | Feathers, refills, boosters, bumpers, Badeline and her orbs, the bosses, hearts, cassettes, berries, seeds and scores, keys, touch switches, torches, lookouts, campfires, payphones, the satellite and the player, including the glow of a feather flight and the fade at death. The birds and people of every chapter's scenes shine where Celeste lights them. Refills and feathers sway two pixels with their bloom while their light stays still; each starts at an angle of its own, off the level's random stream. The payphone's lamp is round, as in Celeste, which marks it as a cone but never draws one. Dream, Swap, Core and Kevin blocks have neither in Celeste. |
-| **Live macOS & Windows FMOD / SDL2 playback** | Remaining | Headless builds, unit tests (`450+1`), and TAS traces (`53,004` frames) pass on real macOS ARM64 and Windows 11 ARM64, and windowed SDL2 linking (`libSDL2.dylib`) is verified on macOS ARM64; live FMOD `.dylib`/`.dll` sound from macOS/Windows game installs and Windows SDL2 linking still need verification. |
+| **Cross-platform builds, SDL2 & FMOD** | 1:1 (Linux & Windows) / Partial (macOS) | Headless builds, unit tests (`450+1`), and TAS traces (`53,004` frames) match byte-for-byte on Linux x64, macOS ARM64, and Windows 11 ARM64; windowed SDL2 linking is verified on Linux, macOS ARM64, and Windows (`i686-pc-windows-msvc` + `sdl2/bundled`), and live FMOD sound is verified on Linux and Windows (`fmod.dll` / `fmodstudio.dll`). Only live macOS `libfmod.dylib` playback from a macOS Celeste install remains unverified. |
 
 ## Assets and copyright
 
