@@ -416,6 +416,11 @@ impl Homecoming {
         })
     }
 
+    /// Whether the wipe that the map opens with is still there.
+    pub(crate) fn is_opening(&self) -> bool {
+        self.wipe.is_some_and(|wipe| wipe.wipes_in)
+    }
+
     /// How black the screen is, over everything but snow.
     pub fn darkness(&self) -> f32 {
         if matches!(self.scene, Scene::Credits) {

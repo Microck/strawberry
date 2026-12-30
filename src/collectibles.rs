@@ -1005,6 +1005,31 @@ fn along_curve(from: Vec2, control: Vec2, to: Vec2, percent: f32) -> Point {
     to_point(from * (left * left) + control * middle + to * (percent * percent))
 }
 
+/// The dark that comes in over the room as a bubble or a heart takes the player.
+/// It keeps to real time, and stands still wherever the level does.
+#[derive(Clone, Copy, Debug, Default)]
+struct Veil {
+    is_shown: bool,
+    /// How dark it gets, which it keeps on its way out.
+    opacity: f32,
+    fade: f32,
+}
+
+impl Veil {
+    fn show(&mut self, opacity: f32) {
+        self.is_shown = true;
+        self.opacity = opacity;
+    }
+
+    fn hide(&mut self) {
+        self.is_shown = false;
+    }
+
+    fn update(&mut self) {
+        self.fade = approach(self.fade, f32::from(u8::from(self.is_shown)), DELTA * 3.0);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Hearts
 // ---------------------------------------------------------------------------
@@ -1749,7 +1774,7 @@ pub struct Collectibles {
     zoom: Option<Zoom>,
     poem: Option<Poem>,
     notice: Option<Notice>,
-    backdrop: Option<f32>,
+    veil: Veil,
     glitch: f32,
     bird: Option<Bird>,
     can_pause: bool,
@@ -1810,7 +1835,7 @@ impl Collectibles {
             zoom: None,
             poem: None,
             notice: None,
-            backdrop: None,
+            veil: Veil::default(),
             glitch: 0.0,
             bird: None,
             can_pause: true,
@@ -2159,9 +2184,32 @@ impl Collectibles {
         self.notice
     }
 
-    /// The opacity of the dark clouds behind the player, while they show.
-    pub fn backdrop(&self) -> Option<f32> {
-        self.backdrop
+    /// How dark it is over the room, from 0 to 1. Cover it with black at 0.85
+    /// times this opacity.
+    pub fn darkness(&self) -> f32 {
+        self.veil.opacity * self.veil.fade
+    }
+
+    /// Moves the dark on by a tick. Call this before anything else in every tick
+    /// that is not a pause, a skip or a room change.
+    pub fn update_darkness(&mut self) {
+        self.veil.update();
+    }
+
+    /// Whether the player is in front of the dark, as a bubble or a heart's burst
+    /// brings them there.
+    pub fn player_in_front(&self) -> bool {
+        let is_flying = self
+            .flight
+            .is_some_and(|flight| flight.step != FlightStep::Start);
+        let has_burst = self.heart.as_ref().is_some_and(|heart| {
+            use HeartStep as Step;
+            !matches!(
+                heart.step,
+                Step::Waiting | Step::Vanish | Step::Start | Step::Freeze | Step::Burst
+            )
+        });
+        is_flying || has_burst
     }
 
     /// How badly the picture is torn, from 0 to 1.
@@ -2915,7 +2963,9 @@ impl Collectibles {
         match flight.step {
             FlightStep::Start => {
                 self.can_retry = false;
-                self.backdrop = Some(0.5);
+                self.veil.show(0.5);
+                // The player still moves before the dark does in this tick.
+                self.veil.update();
                 flight.wait = 0.4;
                 flight.step = FlightStep::Move;
             }
@@ -2935,7 +2985,7 @@ impl Collectibles {
             }
             FlightStep::Land => {
                 self.can_retry = true;
-                self.backdrop = None;
+                self.veil.hide();
                 player.end_bubble_return();
                 self.flight = None;
                 return;
@@ -3495,7 +3545,7 @@ impl Collectibles {
                     Effect::Shake,
                     Effect::Flash,
                 ]);
-                self.backdrop = Some(1.0);
+                self.veil.show(1.0);
                 heart.visible = false;
                 self.time_rate = approach(0.5, 0.0, DELTA * 0.25);
                 heart.step = Step::Slow(0.0);
@@ -3560,7 +3610,7 @@ impl Collectibles {
                     heart.wait = 3.25;
                     heart.step = Step::Finish;
                 } else {
-                    self.backdrop = None;
+                    self.veil.hide();
                     self.fade_poem(1.0);
                     heart.step = Step::PoemOut(0.0);
                 }
@@ -3605,7 +3655,7 @@ impl Collectibles {
     fn end_heart(&mut self, heart: &Heart, stage: &mut Stage) {
         self.is_frozen = false;
         self.can_retry = true;
-        self.backdrop = None;
+        self.veil.hide();
         self.time_rate = 1.0;
         self.poem = None;
         for wall in heart.walls {
@@ -3737,7 +3787,7 @@ impl Collectibles {
             Step::TextFade(progress) => {
                 // -1 stands for not started: the first step does not count time.
                 let progress = if progress < 0.0 {
-                    self.backdrop = None;
+                    self.veil.hide();
                     0.0
                 } else {
                     add(progress, quotient(DELTA, 0.2))
@@ -4056,6 +4106,7 @@ mod tests {
                 menu: self.menu,
             };
             let collectibles = &mut self.collectibles;
+            collectibles.update_darkness();
             if collectibles.is_frozen() {
                 return collectibles.update_frozen(&mut stage);
             }
@@ -4166,6 +4217,28 @@ mod tests {
         next.areas[1].cassette = true;
         let (next, _) = Play::new(&room, next, None);
         assert!(next.collectibles.cassette().unwrap().ghost);
+    }
+
+    /// The dark takes a third of a second each way, from the tick in which the
+    /// bubble holds the player and until after it has let go of them.
+    #[test]
+    fn the_dark_behind_a_bubble_comes_and_goes_slowly() {
+        let (mut play, _) = Play::new(&room(&[CASSETTE]), save(AreaMode::Normal), None);
+        play.player.set_position((100, 104));
+        play.menu.confirm = true;
+        play.tick_until(|play| play.collectibles.control() == Control::Flight);
+        assert_eq!(play.collectibles.darkness(), 0.0);
+        for tick in 1..=30 {
+            play.tick();
+            let expected = 0.5 * (tick as f32 * 0.05).min(1.0);
+            let dark = play.collectibles.darkness();
+            assert!((dark - expected).abs() < 0.001, "tick {tick}: {dark}");
+            assert!(play.collectibles.player_in_front());
+        }
+        play.tick_until(|play| play.collectibles.control() == Control::Free);
+        assert_eq!(play.collectibles.darkness(), 0.5);
+        assert!(!play.collectibles.player_in_front());
+        assert_eq!(play.tick_until(|play| play.collectibles.darkness() == 0.0), 20);
     }
 
     #[test]

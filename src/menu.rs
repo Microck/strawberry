@@ -2456,7 +2456,8 @@ impl Menu {
     fn mountain_snow_target(&self) -> (f32, f32) {
         let next = self.turn.as_ref().filter(|turn| turn.age > 0);
         let title = next.map_or(self.screen, |turn| turn.to) == Screen::Title;
-        let wipes = self.wipe.as_ref().is_some_and(|wipe| wipe.progress > 0.0);
+        let wipes = self.wipe.as_ref().is_some_and(|wipe| wipe.progress > 0.0)
+            || self.ending.as_ref().is_some_and(ending::EndingView::opens_map);
         let target = if title || wipes { 1.0 } else { 0.0 };
         let duration = if wipes { Wipe::LENGTH } else { 1.0 };
         (target, duration)
@@ -2474,11 +2475,10 @@ impl Menu {
     /// Advances one tick and returns what happened, in order.
     pub fn tick(&mut self, input: &Input) -> Vec<Action> {
         let press = self.keys.read(input, &self.art.console);
-        if self.ending.as_ref().is_some_and(|ending| !ending.arrived) {
+        if self.ending.is_some() {
             self.clock += 1;
             self.tick_mountain();
-            self.tick_ending(&press, input);
-            if self.ending.as_ref().is_some_and(|ending| ending.arrived) {
+            if self.tick_ending(&press, input) {
                 // The tally returns focus before the panel reads this tick's
                 // buttons, or goes straight on to the next chapter.
                 match self.chapters.advance {
@@ -2487,9 +2487,6 @@ impl Menu {
                 }
             }
             return std::mem::take(&mut self.actions);
-        }
-        if self.update_ending_snow() {
-            self.ending = None;
         }
         self.update_hints();
         // The keys go on repeating while the count-up keeps them from the panel.
@@ -2645,17 +2642,10 @@ impl Menu {
         if self.away {
             return;
         }
-        let presenting = self
-            .ending
-            .as_ref()
-            .is_some_and(|ending| !ending.arrived);
-        let tally = if presenting {
-            match self.ending.as_ref().map(ending::EndingView::view) {
-                Some(crate::sides::View::Panel(tally)) => Some(tally),
-                _ => None,
-            }
-        } else {
-            None
+        let presenting = self.ending.is_some();
+        let tally = match self.ending.as_ref().map(ending::EndingView::view) {
+            Some(crate::sides::View::Panel(tally)) => Some(tally),
+            _ => None,
         };
         let mut canvas = Canvas {
             art: &self.art,
@@ -2710,14 +2700,10 @@ impl Menu {
         if let Some(wipe) = wipe.filter(behind_snow) {
             wipe.draw(&mut canvas, frame);
         }
-        if presenting
-            && let (Some(ending), Some((_, save))) = (&self.ending, &self.file)
-        {
+        if let (Some(ending), Some((_, save))) = (&self.ending, &self.file) {
             ending.draw(&mut canvas, save);
-        } else if let Some(ending) = &self.ending {
-            ending.draw_snow(&mut canvas);
         }
-        if self.ending.is_none() {
+        if !presenting || tally.is_some() {
             self.mountain.draw_snow(&mut canvas);
         }
         if let Some(wipe) = wipe.filter(|wipe| !behind_snow(wipe)) {
@@ -2728,9 +2714,7 @@ impl Menu {
 
     /// Appends tab-separated state, as [`crate::runtime::Game::trace`] does.
     pub fn trace(&self, line: &mut String) {
-        if let Some(ending) = &self.ending
-            && !ending.arrived
-        {
+        if let Some(ending) = &self.ending {
             ending.trace(line);
             return;
         }

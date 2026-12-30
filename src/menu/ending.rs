@@ -57,8 +57,8 @@ fn floor(point: Vec2) -> Vec2 {
     vec2(point.x.floor(), point.y.floor())
 }
 
-/// The ending's controller and art. `arrived` leaves only its snow running while
-/// the ordinary menu takes input and draws the panel again.
+/// The ending's controller and art. It is gone once the ordinary menu takes
+/// input and draws the panel again. Its snow goes on over the map before that.
 pub(super) struct EndingView {
     way: Homecoming,
     input: PlayerInput,
@@ -73,7 +73,6 @@ pub(super) struct EndingView {
     postcard: Picture,
     hires_snow: Rc<SnowArt>,
     clock_art: Rc<MenuArt>,
-    pub(super) arrived: bool,
 }
 
 impl EndingView {
@@ -130,7 +129,6 @@ impl EndingView {
                 postcard,
                 hires_snow,
                 clock_art,
-                arrived: false,
             },
             steps,
         ))
@@ -138,6 +136,11 @@ impl EndingView {
 
     pub(super) fn view(&self) -> View<'_> {
         self.way.view()
+    }
+
+    /// Whether the map shows by now, but not in full light yet.
+    pub(super) fn opens_map(&self) -> bool {
+        matches!(self.view(), View::Panel(_)) && self.way.is_opening()
     }
 
     fn update(&mut self) {
@@ -161,11 +164,6 @@ impl EndingView {
         }
     }
 
-    fn fade(&mut self) -> bool {
-        self.snow.fade();
-        self.snow.alpha() == 0.0
-    }
-
     pub(super) fn trace(&self, line: &mut String) {
         line.push_str("Home\t");
         let _ = match self.way.view() {
@@ -187,7 +185,7 @@ impl EndingView {
         };
     }
 
-    pub(super) fn draw_snow(&self, canvas: &mut Canvas<'_>) {
+    fn draw_snow(&self, canvas: &mut Canvas<'_>) {
         self.snow.draw(canvas, &self.hires_snow, 1.0);
         if let Some(next) = &self.next_snow {
             next.draw(canvas, &self.hires_snow, 1.0);
@@ -214,7 +212,8 @@ impl EndingView {
             self.draw_snow(canvas);
         }
         canvas.cover(BLACK, self.way.darkness());
-        if !opens {
+        // The map draws the snow over its panel itself.
+        if !opens && !matches!(self.way.view(), View::Panel(_)) {
             self.draw_snow(canvas);
         }
     }
@@ -404,14 +403,8 @@ impl Snowfall {
         }
     }
 
-    pub(crate) fn fade(&mut self) {
-        let mut snow = self.snow;
-        approach(&mut snow.alpha, 0.0, DELTA * 2.0);
-        self.update(snow);
-    }
-
-    pub(crate) fn alpha(&self) -> f32 {
-        self.snow.alpha
+    pub(crate) fn set_alpha(&mut self, alpha: f32) {
+        self.snow.alpha = alpha;
     }
 
     /// Draws it over everything that is on the frame.
@@ -1281,7 +1274,8 @@ impl Menu {
         Ok(())
     }
 
-    pub(super) fn tick_ending(&mut self, press: &Press, input: &Input) {
+    /// Returns whether the panel is the menu's again from now on.
+    pub(super) fn tick_ending(&mut self, press: &Press, input: &Input) -> bool {
         let mut ending = self.ending.take().expect("the ending is running");
         let console = self.art.console.clone();
         ending.input.update(&ending_controls(input));
@@ -1312,6 +1306,9 @@ impl Menu {
                     };
                     let area = self.save().last_area.id;
                     self.mountain.select(&self.art.mountain, area, true);
+                    // The map takes this snow over. Only its flakes fade out
+                    // there, while the haze over all of it stays.
+                    self.mountain.follow_snow(ending.snow.clone());
                 }
                 Err(error) => {
                     // Abandon the whole presentation, including work queued by
@@ -1326,7 +1323,7 @@ impl Menu {
                     self.actions.push(Action::EndingError(error));
                     self.screen = Screen::Chapters;
                     self.busy = self.enter_chapters(Screen::Main);
-                    return;
+                    return false;
                 }
             }
         }
@@ -1351,13 +1348,7 @@ impl Menu {
         }
         self.ending = Some(ending);
         self.apply_ending_steps(steps);
-    }
-
-    pub(super) fn update_ending_snow(&mut self) -> bool {
-        let Some(ending) = &mut self.ending else {
-            return false;
-        };
-        ending.arrived && ending.fade()
+        self.ending.is_none()
     }
 
     pub fn take_ending_steps(&mut self) -> Vec<Step> {
@@ -1466,13 +1457,11 @@ impl Menu {
     }
 
     fn arrive_from_ending(&mut self, advance: bool) {
-        let Some(mut ending) = self.ending.take() else {
+        let Some(ending) = self.ending.take() else {
             return;
         };
         let darkness = ending.way.darkness();
         self.wipe = (darkness > 0.0).then(|| Wipe::fade_in((1.0 - darkness).cbrt()));
-        ending.arrived = true;
-        self.ending = Some(ending);
         self.panel.held_back = None;
         for (_, tab) in &mut self.panel.sides {
             tab.appear = 1.0;
@@ -2466,27 +2455,32 @@ mod ending_tests {
         for skip in [false, true] {
             menu.show_ending(Slot::First, save.clone(), Outcome::Completed, 7).unwrap();
             let mut steps = menu.take_ending_steps();
+            let mut tally = None;
             for tick in 0..1500 {
-                let input = match menu.ending.as_ref().unwrap().view() {
+                let Some(ending) = &menu.ending else { break };
+                if let View::Panel(it) = ending.view() {
+                    // The map goes on with the snow that fell over the picture.
+                    let snow = menu.mountain.snow();
+                    assert_eq!(snow.timer, ending.snow.timer, "tick {tick}");
+                    assert_eq!(snow.snow.alpha, 1.0, "tick {tick}");
+                    tally = Some((it.berries, it.deaths, it.heart.visible, it.tab.is_some()));
+                }
+                let input = match ending.view() {
                     View::Picture(_) if tick % 30 == 0 => press(&[Button::Confirm], (0, 0)),
                     View::Panel(tally) if skip && tally.can_skip() => press(&[Button::Pause], (0, 0)),
                     _ => Input::default(),
                 };
                 assert!(menu.tick(&input).is_empty());
                 steps.extend(menu.take_ending_steps());
-                if menu.ending.as_ref().unwrap().arrived {
-                    break;
-                }
             }
-            let ending = menu.ending.as_ref().unwrap();
-            assert!(ending.arrived);
-            let View::Panel(tally) = ending.view() else {
-                panic!("no chapter panel")
-            };
-            assert_eq!(tally.berries.amount, 1);
-            assert_eq!(tally.berries.out_of, Some(facts.total() as i32));
-            assert_eq!(tally.deaths.amount, 1);
-            assert!(tally.heart.visible && tally.tab.is_some());
+            assert!(menu.ending.is_none());
+            // The haze over the map does not go as the panel is the menu's again.
+            assert_eq!(menu.mountain.snow().snow.alpha, 1.0);
+            let (berries, deaths, has_heart, has_tab) = tally.expect("no chapter panel");
+            assert_eq!(berries.amount, 1);
+            assert_eq!(berries.out_of, Some(facts.total() as i32));
+            assert_eq!(deaths.amount, 1);
+            assert!(has_heart && has_tab);
             assert_eq!(steps.contains(&Step::Sound("event:/new_content/ui/skip_all")), skip);
             assert_eq!(steps.contains(&Step::Sound("event:/ui/postgame/unlock_bside")), !skip);
             assert!(menu.save().current_session.is_none());

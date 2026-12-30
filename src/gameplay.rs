@@ -41,7 +41,7 @@ use crate::dialog::{
     self, Color, Glyph, Language, Layout, Metrics, MiniTextbox, Node, Portrait, Text, Textbox,
 };
 use crate::entities::{
-    Direction, Effect, Entities, Fixture, FixtureKind, Object, Refill, SpikeArt, Strawberry, TENTACLE_CLIPS, Train, Visitor,
+    Checkpoint, Direction, Effect, Entities, Fixture, FixtureKind, Object, Refill, SpikeArt, Strawberry, TENTACLE_CLIPS, Train, Visitor,
 };
 use crate::epilogue::{self, Epilogue, Flutterbirds};
 use crate::farewell::{self, Farewell};
@@ -180,6 +180,8 @@ struct Pan {
     camera_to: Point,
     /// How far the camera has got, from 0 to 1.
     progress: f32,
+    /// [`Level::clock`] as it set off, at which the old room's prompt stands still.
+    clock: usize,
     /// Where the player ends up.
     target: (i32, i32),
     from: RoomId,
@@ -387,6 +389,8 @@ struct Intro {
     sound: Option<Sound>,
     /// The outgoing scene owns the update that schedules LevelLoader.
     loading: bool,
+    /// The menu still shows in the tick that closes it.
+    closed_menu: Option<PauseMenu>,
 }
 
 /// The words before the Prologue, or those before the Core.
@@ -2021,6 +2025,7 @@ impl Level {
             cover: 1.0,
             sound: None,
             loading: false,
+            closed_menu: None,
         });
         let assists = player_assists(&save.assists, intro.is_some());
         let player = if credits_entry {
@@ -2572,6 +2577,8 @@ impl Level {
         }
         if is_open {
             self.pause = Some(menu);
+        } else if let Some(intro) = &mut self.intro {
+            intro.closed_menu = Some(menu);
         }
     }
 
@@ -2796,6 +2803,9 @@ impl Level {
         }
         let pause = input.pressed.has(Button::Pause);
         let was_paused = self.pause.is_some();
+        if let Some(intro) = &mut self.intro {
+            intro.closed_menu = None;
+        }
         if let Some(menu) = self.pause.take() {
             self.update_pause(input, menu);
         }
@@ -3038,7 +3048,8 @@ impl Level {
     fn draw_intro(&self, frame: &mut Frame, intro: &Intro) {
         frame.darken(0.7 * intro.vignette.menu_backdrop());
         // A menu joins its scene in the tick after the one that opens it.
-        if let Some(menu) = self.pause.as_ref().filter(|menu| !menu.is_new()) {
+        let opened = self.pause.as_ref().filter(|menu| !menu.is_new());
+        if let Some(menu) = opened.or(intro.closed_menu.as_ref()) {
             menu.draw_with_shade(frame, 0.0);
         }
         intro.snow.draw_over(frame, &self.art);
@@ -3110,17 +3121,12 @@ impl Level {
         // Scene.BeforeUpdate recycles removals even on transition turns.
         self.debris_pool.recycle(&mut self.debris);
         self.shake.update();
+        if !is_full && !self.is_retrying {
+            self.place.collectibles.update_darkness();
+        }
         self.effects.update(delta, &self.player);
-        if let Some(Story::Prologue(story)) = &self.place.story
-            && story.snow().overworld > 0.0
-        {
-            let snow = sides::Snow {
-                alpha: story.snow().overworld,
-                ..sides::Snow::CALM
-            };
-            self.ending_snow
-                .get_or_insert_with(|| Snowfall::new(snow, Random::new(1)))
-                .update(snow);
+        if let Some(snow) = &mut self.ending_snow {
+            snow.update(sides::Snow::CALM);
         }
         self.ripple_dream();
         if !self.place.collectibles.heart_orbs.is_empty() {
@@ -4315,6 +4321,17 @@ impl Level {
         self.using_cafe()
             .then_some("WaveDashTutorialMachine")
             .or_else(|| self.place.story.as_ref().and_then(Story::scene))
+    }
+
+    /// Whether the save sign goes on in the tick that starts now. It does behind
+    /// the pause menu, but not while the engine is frozen, in the moment after a
+    /// pause, during a skip or in a room change.
+    fn moves_sign(&self) -> bool {
+        self.freeze <= 0.0
+            && (self.pause.is_some()
+                || self.resuming.is_none_or(|left| left <= 0.0)
+                    && !self.is_skipping()
+                    && self.transition.is_none())
     }
 
     fn is_skipping(&self) -> bool {
@@ -6709,13 +6726,13 @@ impl Level {
             }
         }
         let bloom_add = self.save.session().bloom_base_add;
-        for object in self.place.entities.objects() {
+        for object in self.shown_objects() {
             if let Object::Refill(refill) = object {
                 let at = refill.position;
                 scene.add_point(at.x, at.y + refill.sway(), refill.glow * 0.8, 16.0);
             }
         }
-        for checkpoint in self.place.entities.checkpoints() {
+        for checkpoint in self.shown_checkpoints() {
             if checkpoint.lit {
                 scene.add_point(
                     checkpoint.position.x,
@@ -6949,13 +6966,15 @@ impl Level {
         for at in self.story_orbs() {
             scene.add_point(at.x, at.y, 0.5, 12.0);
         }
-        match &self.place.story {
-            Some(Story::Resort(story)) => story.draw_with(|cast| {
+        for story in self.resorts() {
+            story.draw_with(|cast| {
                 if let (Some(light), Some(oshiro)) = (cast.limelight, cast.oshiro) {
                     let at = oshiro.position;
                     scene.add_point(at.x, at.y - 8.0, light.bloom, 16.0);
                 }
-            }),
+            });
+        }
+        match &self.place.story {
             Some(Story::Reflection(story)) => story.draw_with(|cast| {
                 for orb in cast.crying.into_iter().flat_map(|her| &her.orbs) {
                     scene.add_point(orb.position.x, orb.position.y, orb.ease, 32.0);
@@ -8666,6 +8685,7 @@ impl Level {
             camera_from: self.camera,
             camera_to: self.hold_view(self.camera_target(at)),
             progress: 0.0,
+            clock: self.clock,
             target,
             from,
             drops_blocks,
@@ -10431,14 +10451,14 @@ impl Level {
         }
         self.collectible_lights(&mut lights);
         self.story_lights(&mut lights);
-        for object in self.place.entities.objects() {
+        for object in self.shown_objects() {
             if let Object::Refill(refill) = object {
                 let at = (refill.position.x, refill.position.y);
                 let fades = (16.0, 48.0);
                 lights.push(lighting::Light::new(at, lighting::WHITE, refill.glow, fades));
             }
         }
-        for checkpoint in self.place.entities.checkpoints() {
+        for checkpoint in self.shown_checkpoints() {
             if checkpoint.lit {
                 lights.push(lighting::Light {
                     x: checkpoint.position.x,
@@ -10655,6 +10675,39 @@ impl Level {
                 }
             }
         }
+        for story in self.resorts() {
+            story.draw_with(|cast| {
+                if let Some(him) = cast.oshiro.filter(|him| him.visible) {
+                    if let Some(glow) = him.glow {
+                        add(him.position, glow.above, WHITE, him.light, glow.fades);
+                    }
+                    if let Some(light) = cast.limelight {
+                        let at = Point {
+                            x: him.position.x + light.offset.x,
+                            y: him.position.y + light.offset.y,
+                        };
+                        add(at, 0.0, WHITE, light.alpha, (32.0, 64.0));
+                    }
+                }
+                if let Some(boss) = cast.boss.filter(|boss| boss.visible) {
+                    add(boss.position, 0.0, WHITE, 1.0, (32.0, 64.0));
+                }
+                // Only the Theo by the open vent has one, not the one within.
+                if let Some(theo) = cast.theo.filter(|theo| theo.visible && theo.shines) {
+                    add(theo.position, 4.0, WHITE, 1.0, (32.0, 64.0));
+                }
+                if let Some(switch) = cast.switch {
+                    let at = Point {
+                        x: switch.position.x + 16.0,
+                        y: switch.position.y,
+                    };
+                    add(at, 1.0, AQUA, 1.0, switch.light);
+                }
+                if let Some(her) = cast.badeline {
+                    add(her.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
+                }
+            });
+        }
         match &self.place.story {
             Some(Story::City(story)) => story.draw_with(|cast| {
                 let fires = cast.bonfires.iter();
@@ -10689,37 +10742,6 @@ impl Level {
                     add(across(16.0), 28.0, WHITE, phone.glow, (32.0, 48.0));
                 }
                 if let Some(her) = cast.double {
-                    add(her.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
-                }
-            }),
-            Some(Story::Resort(story)) => story.draw_with(|cast| {
-                if let Some(him) = cast.oshiro.filter(|him| him.visible) {
-                    if let Some(glow) = him.glow {
-                        add(him.position, glow.above, WHITE, him.light, glow.fades);
-                    }
-                    if let Some(light) = cast.limelight {
-                        let at = Point {
-                            x: him.position.x + light.offset.x,
-                            y: him.position.y + light.offset.y,
-                        };
-                        add(at, 0.0, WHITE, light.alpha, (32.0, 64.0));
-                    }
-                }
-                if let Some(boss) = cast.boss.filter(|boss| boss.visible) {
-                    add(boss.position, 0.0, WHITE, 1.0, (32.0, 64.0));
-                }
-                // Only the Theo by the open vent has one, not the one within.
-                if let Some(theo) = cast.theo.filter(|theo| theo.visible && theo.shines) {
-                    add(theo.position, 4.0, WHITE, 1.0, (32.0, 64.0));
-                }
-                if let Some(switch) = cast.switch {
-                    let at = Point {
-                        x: switch.position.x + 16.0,
-                        y: switch.position.y,
-                    };
-                    add(at, 1.0, AQUA, 1.0, switch.light);
-                }
-                if let Some(her) = cast.badeline {
                     add(her.position, 8.0, PALE_VIOLET_RED, 1.0, HERS);
                 }
             }),
@@ -10969,8 +10991,7 @@ impl Level {
     /// stand right in front of the background terrain.
     fn draw_checkpoints(&self, frame: &mut Frame) {
         const FOOT: (f32, f32) = (0.5, 1.0);
-        let left = self.leaving().map_or(&[][..], |it| it.entities.checkpoints());
-        for checkpoint in left.iter().chain(self.place.entities.checkpoints()) {
+        for checkpoint in self.shown_checkpoints() {
             let at = checkpoint.position;
             let own = checkpoint.background.trim();
             let picture = match own.is_empty() {
@@ -10994,6 +11015,28 @@ impl Level {
         leaving.filter(|_| matches!(self.transition, Some(Transition::Moving(_))))
     }
 
+    /// The checkpoints here, after those of a room that the view still leaves.
+    fn shown_checkpoints(&self) -> impl Iterator<Item = &Checkpoint> {
+        let leaving = self.leaving().map_or(&[][..], |it| it.entities.checkpoints());
+        leaving.iter().chain(self.place.entities.checkpoints())
+    }
+
+    /// The same for springs, spikes and refills.
+    fn shown_objects(&self) -> impl Iterator<Item = &Object> {
+        let leaving = self.leaving().map_or(&[][..], |it| it.entities.objects());
+        leaving.iter().chain(self.place.entities.objects())
+    }
+
+    /// The Resort's story here, after that of a room that the view still leaves.
+    fn resorts(&self) -> impl Iterator<Item = &Resort> {
+        let here = match &self.place.story {
+            Some(Story::Resort(story)) => Some(story),
+            _ => None,
+        };
+        let behind = self.leaving().and_then(|it| it.resort.as_ref());
+        behind.into_iter().chain(here)
+    }
+
     fn draw_entities(&self, frame: &mut Frame) {
         let hides_booster = matches!(&self.place.story,
             Some(Story::Farewell(story)) if story.hides_booster());
@@ -11002,8 +11045,7 @@ impl Level {
                 self.draw_traversal(frame, object);
             }
         }
-        let leaving = self.leaving().map_or(&[][..], |it| it.entities.objects());
-        for object in leaving.iter().chain(self.place.entities.objects()) {
+        for object in self.shown_objects() {
             match object {
                 Object::Fixture(fixture) if fixture.shown => self.draw_fixture(frame, fixture),
                 Object::Fixture(_) => {}
@@ -12600,15 +12642,17 @@ impl Level {
                     self.draw_phone(frame, phone);
                 }
             }),
-            Some(Story::Resort(story)) => {
-                // Drawing the player asks the story, which then has to be free.
-                let player = story.has_reflections().then(|| {
-                    let mut room = Frame::default();
-                    room.clear([0; 4]);
-                    self.draw_player(&mut room);
-                    room
-                });
-                story.draw_with(|cast| self.draw_resort_back(frame, &cast, player.as_ref()));
+            Some(Story::Resort(_)) => {
+                for story in self.resorts() {
+                    // Drawing the player asks the story, which then has to be free.
+                    let player = story.has_reflections().then(|| {
+                        let mut room = Frame::default();
+                        room.clear([0; 4]);
+                        self.draw_player(&mut room);
+                        room
+                    });
+                    story.draw_with(|cast| self.draw_resort_back(frame, &cast, player.as_ref()));
+                }
             }
             Some(Story::Temple(story)) => {
                 story.draw_with(|cast| self.draw_temple_back(frame, &cast));
@@ -13057,10 +13101,7 @@ impl Level {
         let (at, foot) = (mirror.position, (0.5, 1.0));
         let place = (at.x, at.y);
         let (width, height) = resort::Mirror::SIZE;
-        let left_top = Point {
-            x: at.x - width / 2.0,
-            y: at.y - height,
-        };
+        let left_top = mirror.left_top();
         let mut pane = Pane::new(left_top, (width as usize, height as usize), self.view());
         if mirror.smashed {
             pane.show(UNMOVED, |room| {
@@ -13250,8 +13291,10 @@ impl Level {
                     self.draw_badeline(frame, 2 + her.index(), at, scale, her.alpha);
                 }
             }),
-            Some(Story::Resort(story)) => {
-                story.draw_with(|cast| self.draw_resort_front(frame, &cast));
+            Some(Story::Resort(_)) => {
+                for story in self.resorts() {
+                    story.draw_with(|cast| self.draw_resort_front(frame, &cast));
+                }
             }
             Some(Story::Ridge(story)) => {
                 story.draw_with(|cast| self.draw_ridge_front(frame, &cast));
@@ -13847,6 +13890,12 @@ impl Level {
                 }
             }),
             Some(Story::Resort(story)) => story.draw_with(|cast| {
+                if let Some((mirror, her)) =
+                    cast.mirror.and_then(|it| Some((it, it.badeline.as_ref()?)))
+                {
+                    let at = sum(sum(mirror.left_top(), her.position), her.float);
+                    add(0, self.badeline_image(0), at, sided(her.facing, her.scale), 0);
+                }
                 if let Some(her) = cast.badeline {
                     let at = sum(her.position, her.float);
                     add(1, self.badeline_image(1), at, sided(her.facing, her.scale), 0);
@@ -14230,12 +14279,19 @@ impl Level {
         }
         self.draw_actor_hud(frame);
         // Not while the game is frozen, as in the original.
-        // Nor while a scene runs, which nobody can talk during.
-        let in_scene = self.cutscene().is_some() || self.is_directed();
-        if self.freeze <= 0.0 && !in_scene && self.player.state() != State::Dead {
+        if self.freeze <= 0.0 {
+            let now = self.clock as f32 * DELTA;
             let told = self.place.story.as_ref().and_then(Story::prompt);
             let is_bell = matches!(&self.place.story,
                 Some(Story::Resort(story)) if story.prompt_is_bell());
+            let left = self.leaving().and_then(|it| {
+                let story = it.resort.as_ref()?;
+                let Some(Transition::Moving(pan)) = &self.transition else {
+                    return None;
+                };
+                let time = pan.clock as f32 * DELTA;
+                Some((story.prompt()?, story.prompt_is_bell(), None, time))
+            });
             let lookouts = self
                 .place
                 .lookouts
@@ -14253,15 +14309,18 @@ impl Level {
                         },
                         false,
                         Some(&it.prompt),
+                        it.prompt.age.unwrap_or(now),
                     )
                 });
-            let mapped = self.triggers.prompts().map(|prompt| (prompt, false, None));
-            let story = told.map(|prompt| (prompt, is_bell, None));
-            for (prompt, is_bell, motion) in mapped.chain(lookouts).chain(story) {
+            let mapped = self.triggers.prompts().map(|prompt| (prompt, false, None, now));
+            let story = told.map(|prompt| (prompt, is_bell, None, now));
+            // Nor while a scene runs, which nobody can talk during. What the
+            // view leaves behind has nothing to do with the new room's scene.
+            let in_scene = self.cutscene().is_some() || self.is_directed();
+            let can_talk = !in_scene && self.player.state() != State::Dead;
+            let here = mapped.chain(lookouts).chain(story).filter(|_| can_talk);
+            for (prompt, is_bell, motion, time) in left.into_iter().chain(here) {
                 let (view, scale) = (self.view(), HUD_SCALE as f32);
-                let time = motion
-                    .and_then(|it| it.age)
-                    .unwrap_or(self.clock as f32 * DELTA);
                 let bob = (time * 4.0).sin() * 12.0;
                 let at = (
                     match self.save.assists.mirror_mode {
@@ -15914,8 +15973,20 @@ impl Game for Level {
         if self.freeze <= 0.0 {
             self.screen_wipe.update();
         }
+        let sign_moves = self.moves_sign();
         self.step(input);
-        SaveSign::step(&mut self.save_sign);
+        if sign_moves {
+            SaveSign::step(&mut self.save_sign);
+        }
+        // The Prologue's end brings in the map's snow. It shows from the tick that
+        // creates it, already as thick as the story has just made it.
+        if let Some(Story::Prologue(story)) = &self.place.story
+            && story.snow().overworld > 0.0
+        {
+            self.ending_snow
+                .get_or_insert_with(|| Snowfall::new(sides::Snow::CALM, Random::new(1)))
+                .set_alpha(story.snow().overworld);
+        }
         if let Some(Story::Epilogue(story)) = &self.place.story
             && story.is_wiping()
         {
@@ -16011,7 +16082,7 @@ impl Game for Level {
                 story.ascent().map_or(0.0, |ascent| ascent.void),
             );
         }
-        if let Some(Story::Resort(story)) = &self.place.story {
+        for story in self.resorts() {
             shade(&mut frame.pixels, story.night());
         }
         self.draw_heart_puzzles(frame);
@@ -16130,12 +16201,15 @@ impl Game for Level {
         self.draw_keys(frame, ..GROUND_DEPTH);
         self.draw_slashes(frame);
         self.effects.draw_front(frame, view);
-        if let Some(dark) = self.place.collectibles.backdrop() {
+        let dark = self.place.collectibles.darkness();
+        if dark > 0.0 {
             // The sky is composited later, so the veil also needs to cover transparent pixels.
             let veil = [0, 0, 0, (255.0 * 0.85 * dark) as u8];
             for pixel in &mut frame.pixels {
                 runtime::blend(pixel, veil);
             }
+        }
+        if self.place.collectibles.player_in_front() {
             self.draw_player(frame);
         }
         self.draw_statue_orbs(frame);
@@ -16409,6 +16483,7 @@ struct Leaving {
     hazards: Hazards,
     entities: Entities,
     platforms: Vec<solids::Platform>,
+    resort: Option<Resort>,
 }
 
 /// How the player comes into a room.
@@ -17273,6 +17348,10 @@ impl Place {
                 hazards: before.hazards,
                 entities: before.entities,
                 platforms,
+                resort: match before.story {
+                    Some(Story::Resort(story)) => Some(story),
+                    _ => None,
+                },
             });
         }
         Ok(())
@@ -18441,6 +18520,57 @@ mod tests {
         assert_eq!(glass(x - 30..x - 18) + glass(x + 18..x + 30), 0);
     }
 
+    /// Badeline's hair follows her in the suite's mirror too.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn badeline_has_her_hair_in_the_suites_mirror() {
+        let mut level = open("3-CelestialResort", Some("00-d"), None);
+        let is_there = |level: &Level| match &level.place.story {
+            Some(Story::Resort(story)) => {
+                story.draw_with(|cast| cast.mirror.is_some_and(|it| it.badeline.is_some()))
+            }
+            _ => false,
+        };
+        // The scene starts by itself. Its words wait for a press.
+        for _ in 0..150 {
+            if is_there(&level) {
+                break;
+            }
+            play(&mut level, "19\n1 confirm", |_| {});
+        }
+        assert!(is_there(&level), "she did not come");
+        play(&mut level, "60", |_| {});
+        assert!(is_there(&level));
+        let shown = screen(&level);
+        assert!(level.badelines.remove(&0).is_some());
+        assert_ne!(shown, screen(&level), "her hair does not show");
+    }
+
+    /// The suite stays in view, with its light and the prompt over Oshiro or
+    /// Theo, while the view scrolls up to the roof.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn the_suite_stays_until_the_view_is_on_the_roof() {
+        let mut level = open("3-CelestialResort", Some("00-d"), None);
+        play(&mut level, "70", |_| {});
+        let next = level.map.rooms.iter().position(|room| room.name == "roof00").unwrap();
+        let (x, y) = level.player.position();
+        level.enter(next, body(level.player.hitbox()), (x, y));
+        let has_mirror = |story: &Resort| story.draw_with(|cast| cast.mirror.is_some());
+        assert!(level.resorts().next().is_some_and(has_mirror));
+        let kept = screen(&level);
+        let resort = level.place.leaving.as_mut().unwrap().resort.take();
+        assert_ne!(kept, screen(&level));
+        level.place.leaving.as_mut().unwrap().resort = resort;
+        for _ in 0..200 {
+            if level.transition.is_none() {
+                break;
+            }
+            level.tick(&Input::default());
+        }
+        assert!(level.transition.is_none() && level.place.leaving.is_none());
+    }
+
     /// The words have a menu of their own, in front of the map's snow.
     #[test]
     #[ignore = "needs a Celeste install"]
@@ -18485,6 +18615,30 @@ mod tests {
         assert_eq!((ticks, level.save_sign), (49, None));
     }
 
+    /// The sign's pictures belong to the scene, and wait wherever it does.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn the_save_sign_waits_for_freezes_and_for_the_moment_after_a_pause() {
+        let mut level = open("1-ForsakenCity", None, None);
+        play(&mut level, "120", |_| {});
+        level.save_sign = Some(SaveSign::after(0));
+        play(&mut level, "5", |_| {});
+        let sign = level.save_sign;
+        level.hold(0.05);
+        play(&mut level, "3", |level| assert_eq!(level.save_sign, sign));
+        play(&mut level, "1", |level| assert_ne!(level.save_sign, sign));
+        // It goes on behind the menu, but not in the moment after that.
+        let sign = level.save_sign;
+        play(&mut level, "1 pause", |_| {});
+        assert!(level.pause.is_some());
+        play(&mut level, "1", |level| assert_ne!(level.save_sign, sign));
+        play(&mut level, "1 pause", |_| {});
+        let sign = level.save_sign;
+        play(&mut level, "9", |level| assert_eq!(level.save_sign, sign));
+        play(&mut level, "2", |_| {});
+        assert_ne!(level.save_sign, sign);
+    }
+
     #[test]
     #[ignore = "needs a Celeste install"]
     fn skipping_the_prologue_words_waits_for_the_wipe() {
@@ -18492,6 +18646,7 @@ mod tests {
         play(&mut level, "60\n1 pause\n20\n1 menu-down\n10\n1 confirm", |_| {});
         assert!(level.pause.is_none());
         let intro = level.intro.as_ref().unwrap();
+        assert!(intro.closed_menu.is_some(), "the menu shows until the next tick");
         assert_eq!(intro.vignette.darkness(), 0.0);
         play(&mut level, "32", |level| assert!(level.intro.is_some()));
         assert!(level.intro.as_ref().unwrap().loading);
@@ -20133,6 +20288,8 @@ mod tests {
             assert_eq!(level.tick(&Input::default()), Flow::Continue);
             assert_eq!(level.is_skipping(), tick < 18);
             assert!(!level.timer.completed);
+            // The map's snow is there with the final shot, not a tick later.
+            assert_eq!(level.ending_snow.is_some(), tick == 18);
         }
         // The new delay entity yields once, spends 180 ticks waiting and resumes.
         for tick in 1..=182 {

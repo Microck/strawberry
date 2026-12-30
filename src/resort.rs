@@ -1959,6 +1959,12 @@ impl Mirror {
         }
     }
 
+    /// Where the image goes.
+    pub(crate) fn left_top(&self) -> Point {
+        let (width, height) = Self::SIZE;
+        point(self.position.x - width / 2.0, self.position.y - height)
+    }
+
     /// The breaking glass, whose bottom centre goes on the image's.
     pub fn glass(&self) -> Option<Image> {
         self.glass.as_ref().map(Animation::image)

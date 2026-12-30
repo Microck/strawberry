@@ -258,13 +258,17 @@ impl Level {
         let player = self.player.center();
         for &(id, kind, at, _) in spinners {
             let fixed = kind == HazardKind::Spinner;
-            let moved = match &self.place.story {
-                Some(Story::Resort(story)) if fixed && is_here => story.draw_with(|cast| {
-                    let it = cast.creatures.iter().find(|it| it.id == id)?;
-                    Some((it.position, it.visible, it.scale))
-                }),
+            let story = match &self.place.story {
+                _ if !is_here => self.leaving().and_then(|it| it.resort.as_ref()),
+                Some(Story::Resort(story)) => Some(story),
                 _ => None,
             };
+            let moved = story.filter(|_| fixed).and_then(|story| {
+                story.draw_with(|cast| {
+                    let it = cast.creatures.iter().find(|it| it.id == id)?;
+                    Some((it.position, it.visible, it.scale))
+                })
+            });
             let (at, visible, scale) = moved.unwrap_or((at, true, 1.0));
             if !visible || scale <= 0.0 {
                 continue;
