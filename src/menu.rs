@@ -467,6 +467,7 @@ const DOWN: usize = 3;
 struct Keys {
     /// Seconds until each held direction repeats, or `None` when it is up.
     held: [Option<f32>; 4],
+    stick: [bool; 4],
 }
 
 /// What was pressed this tick.
@@ -526,12 +527,16 @@ impl Keys {
         };
         for (index, (button, lean)) in ways.into_iter().enumerate() {
             let held = &mut self.held[index];
-            if !input.held.has(button) && lean < Self::STICK {
+            // Tilting the stick is a new press even when the d-pad is held.
+            let tilted = lean >= Self::STICK;
+            let stick_pressed = tilted && !self.stick[index];
+            self.stick[index] = tilted;
+            if !input.held.has(button) && !tilted {
                 *held = None;
                 continue;
             }
             match held {
-                Some(wait) if !input.pressed.has(button) => {
+                Some(wait) if !input.pressed.has(button) && !stick_pressed => {
                     *wait -= DELTA;
                     if *wait <= 0.0 {
                         *wait = Self::NEXT_REPEAT;
@@ -765,7 +770,9 @@ impl MenuArt {
         ];
         for sprite in gui.sprites() {
             let name = sprite.name.as_str();
-            if GUI_NAMES.contains(&name) || GUI_FOLDERS.iter().any(|f| name.starts_with(f)) {
+            if GUI_NAMES.iter().any(|key| name.eq_ignore_ascii_case(key))
+                || GUI_FOLDERS.iter().any(|f| name.starts_with(f))
+            {
                 keep("gui", sprite, &gui_pages[sprite.source])?;
             }
         }
@@ -2374,6 +2381,12 @@ impl Menu {
             }
             self.tick_mountain();
             self.tick_ending(&press, input);
+            // The tally returns focus before the panel reads this tick's buttons.
+            if self.ending.as_ref().is_some_and(|ending| ending.arrived)
+                && self.chapters.advance.is_none()
+            {
+                self.control_panel(press);
+            }
             return std::mem::take(&mut self.actions);
         }
         if self.update_ending_snow() {
@@ -3715,13 +3728,16 @@ impl Menu {
     fn start_prologue(&mut self) {
         self.leave_files(Screen::Chapters);
         let area = AreaKey::new(0, AreaMode::Normal);
-        self.mountain.idle(&self.art.mountain, 0);
-        self.mountain_zoom_wait = Some((0, 0.3));
+        // The file slots leave in sequence, then the camera reaches the mountain
+        // before the pause and zoom into the Prologue.
+        let travel = self.mountain.idle(&self.art.mountain, 0);
+        let zoom = (1 + Slot::FILES.len() * 3) as f32 * DELTA + travel + 0.3;
+        self.mountain_zoom_wait = Some((0, zoom));
         let start = Start::Chapter {
             area,
             checkpoint: None,
         };
-        self.launch(start, 0.7);
+        self.launch(start, zoom + 0.4);
     }
 }
 
@@ -7983,7 +7999,7 @@ pub struct PauseMenu {
     /// and Options.
     minimal: bool,
     /// How far the fade to black is, and what follows it.
-    leaving: Option<(f32, PauseAction)>,
+    leaving: Option<(crate::sides::Wipe, PauseAction)>,
 }
 
 impl PauseMenu {
@@ -8172,11 +8188,8 @@ impl PauseMenu {
         self.clock += 1;
         approach(&mut self.shade, 1.0, DELTA * 8.0);
         let mut actions = Vec::new();
-        if let Some((progress, action)) = &mut self.leaving {
-            // Tell the host once, on the tick that turns black.
-            let was_black = *progress >= 1.0;
-            *progress = (*progress + DELTA / Wipe::LENGTH).min(1.0);
-            if *progress >= 1.0 && !was_black {
+        if let Some((wipe, action)) = &mut self.leaving {
+            if wipe.update() {
                 actions.push(*action);
             }
             return actions;
@@ -8263,7 +8276,12 @@ impl PauseMenu {
         match choice {
             Choice::Do(PauseAction::Resume) => Self::resume(actions),
             Choice::Do(action) => actions.push(action),
-            Choice::Leave(action) => self.leaving = Some((0.0, action)),
+            Choice::Leave(action) => {
+                // Screen wipes get their first update on the tick that creates them.
+                let mut wipe = crate::sides::Wipe::new(false, Wipe::LENGTH);
+                wipe.update();
+                self.leaving = Some((wipe, action));
+            }
             Choice::AskRestart => self.ask(
                 [
                     "menu_restart_title",
@@ -8325,8 +8343,8 @@ impl PauseMenu {
             let has_focus = self.leaving.is_none();
             self.list.draw(&mut canvas, SCREEN.x / 2.0, 1.0, has_focus);
         }
-        if let Some((progress, _)) = &self.leaving {
-            canvas.cover(BLACK, cube_out(*progress));
+        if let Some((wipe, _)) = &self.leaving {
+            canvas.cover(BLACK, cube_out(wipe.progress));
         }
         canvas.put(frame);
     }
@@ -8377,6 +8395,10 @@ impl PauseMenu {
             }
             _ => self.list.trace(line),
         }
+    }
+
+    pub(crate) fn saving(&self) -> bool {
+        matches!(self.leaving, Some((_, PauseAction::SaveAndQuit)))
     }
 
     /// The action Confirm directly triggers on the selected main-page row.

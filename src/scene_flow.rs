@@ -51,11 +51,9 @@ const FROM_PANEL_TO_TITLE_PAGE: Way = &[
     (Scene::LoadLevel, &[]),
 ];
 
-/// A paused level moves its wipe in the update that makes it, so only the last is left.
-/// The exit then asks for a save. The sign for that stays a quarter of a second and takes
+/// After the wipe the exit asks for a save. The sign for that stays a quarter of a second and takes
 /// half a second to go, and the exit looks for it before it moves.
 const OUT_OF_LEVEL: Way = &[
-    (Scene::Leaving, &[]),
     (Scene::ExitLevel, &[0.0, 0.25, 0.5, 0.0, 0.0]),
     (Scene::LoadMap, &[]),
 ];
@@ -80,6 +78,16 @@ impl Passage {
             } if area.mode == AreaMode::BSide => FROM_PANEL_TO_TITLE_PAGE,
             Start::Chapter { .. } => FROM_PANEL,
         })
+    }
+
+    /// The Summit picture goes straight to the loader. The Epilogue first
+    /// spends one update in the entry scene.
+    pub fn credits() -> Self {
+        Self::along(&[(Scene::LoadLevel, &[])])
+    }
+
+    pub fn epilogue() -> Self {
+        Self::along(&[(Scene::EnterLevel, &[]), (Scene::LoadLevel, &[])])
     }
 
     /// From the pause menu to the map or the title screen.
@@ -325,7 +333,9 @@ mod tests {
             ))),
             5
         );
-        assert_eq!(passage(Passage::out_of_level()), 53);
+        assert_eq!(passage(Passage::out_of_level()), 52);
+        assert_eq!(passage(Passage::credits()), 1);
+        assert_eq!(passage(Passage::epilogue()), 2);
     }
 
     #[test]

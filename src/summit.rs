@@ -456,8 +456,8 @@ pub struct Sky {
     refill_breaks: Vec<Option<f32>>,
     absorb_delays: Vec<f32>,
     /// How many tiles of broken move blocks were ever made. They are used again.
-    made_pieces: u32,
-    /// How many particles of glow and of travel the boosters leave in this
+    pub(crate) made_pieces: u32,
+    /// How many particles of glow or disappearance, and of travel the boosters leave in this
     /// tick, once it is their turn.
     boost_trail: Option<(u32, u32)>,
     pub streaks: Vec<SkyParticle>,
@@ -647,8 +647,7 @@ impl Sky {
                 }
                 Action::Particles { kind, count, .. } => match kind {
                     Particle::Split => self.consume(count * (Self::BASIC + 1)),
-                    Particle::Vanish => self.consume(count * Self::BASIC),
-                    Particle::BoostGlow => glow += count,
+                    Particle::Vanish | Particle::BoostGlow => glow += count,
                     Particle::BoostMove => travel += count,
                 },
                 _ => {}

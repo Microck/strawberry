@@ -463,15 +463,15 @@ impl Saving {
 
 /// A fade to or from black.
 #[derive(Clone, Copy, Debug)]
-struct Wipe {
+pub(crate) struct Wipe {
     wipes_in: bool,
     duration: f32,
-    progress: f32,
+    pub(crate) progress: f32,
     is_full: bool,
 }
 
 impl Wipe {
-    fn new(wipes_in: bool, duration: f32) -> Wipe {
+    pub(crate) fn new(wipes_in: bool, duration: f32) -> Wipe {
         Wipe {
             wipes_in,
             duration,
@@ -481,7 +481,7 @@ impl Wipe {
     }
 
     /// Returns whether it is over, which is two ticks after it is full.
-    fn update(&mut self) -> bool {
+    pub(crate) fn update(&mut self) -> bool {
         if self.is_full {
             return true;
         }

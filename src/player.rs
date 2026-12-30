@@ -4313,6 +4313,22 @@ impl Player {
         Some(Routine::TempleFalling(routine))
     }
 
+    /// Collectibles moves the bubble itself. The flight outlasts the player's
+    /// timers, so only facing, inventory, dashes and stamina carry through.
+    pub(crate) fn begin_bubble_return(&mut self) {
+        let mut bubble = Player::new(self.position(), self.inventory);
+        bubble.state = State::CassetteFlight;
+        bubble.facing = self.facing;
+        bubble.dashes = self.dashes;
+        bubble.stamina = self.stamina;
+        bubble.set_remainder(self.remainder());
+        *self = bubble;
+    }
+
+    pub(crate) fn end_bubble_return(&mut self) {
+        self.state = State::Normal;
+    }
+
     /// Sends the player to `target` in a cassette's bubble, along a curve bent
     /// towards `control`. They drop what they hold. [`Player::update`] flies
     /// them, and gives control back at the end.

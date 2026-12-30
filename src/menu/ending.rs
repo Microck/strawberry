@@ -1392,7 +1392,7 @@ impl Menu {
         self.chapters.icons[area.id].selected = true;
         self.chapters.icons[area.id].hidden = false;
         if advance {
-            self.busy = 1.2;
+            // The tally already waited before handing the panel back.
             self.chapters.advance = Some(1.0);
         }
     }
@@ -1480,7 +1480,7 @@ enum Opening {
     Summit,
 }
 
-fn opening(start: &Start, save: &SaveData, headless: bool) -> Option<Opening> {
+fn opening(start: &Start, save: &SaveData) -> Option<Opening> {
     let Start::Chapter {
         area,
         checkpoint: None,
@@ -1488,9 +1488,6 @@ fn opening(start: &Start, save: &SaveData, headless: bool) -> Option<Opening> {
     else {
         return None;
     };
-    if headless {
-        return None;
-    }
     match (area.mode, area.id) {
         (AreaMode::Normal, id @ 1..=6) if save.debug_mode || !save.mode_stats(*area).completed => {
             Some(Opening::Card(id))
@@ -1546,6 +1543,7 @@ pub struct ChapterEntry {
 
 enum EntryScreen {
     Card(sides::Postcard, Picture),
+    CardFinished,
     Remix {
         title: String,
         by: String,
@@ -1554,7 +1552,7 @@ enum EntryScreen {
     Summit {
         backdrop: Backdrop,
         mirrored: bool,
-        wipe: Option<f32>,
+        wipe: Option<sides::Wipe>,
     },
 }
 
@@ -1563,9 +1561,8 @@ impl ChapterEntry {
         content: &Content,
         art: &MenuArt,
         launch: &Launch,
-        headless: bool,
     ) -> Result<Option<Self>, String> {
-        let screen = match opening(&launch.start, &launch.save, headless) {
+        let screen = match opening(&launch.start, &launch.save) {
             None => return Ok(None),
             Some(Opening::Card(id)) => {
                 let card = chapter_card(id);
@@ -1599,7 +1596,14 @@ impl ChapterEntry {
         self.elapsed += DELTA;
         let confirm = input.pressed.has(Button::Confirm);
         match &mut self.screen {
-            EntryScreen::Card(card, _) => self.elapsed < 1.0 || !card.update(confirm, steps),
+            EntryScreen::Card(card, _) => {
+                // LevelEnter resumes one tick after the postcard routine returns.
+                if self.elapsed >= 1.0 && card.update(confirm, steps) {
+                    self.screen = EntryScreen::CardFinished;
+                }
+                true
+            }
+            EntryScreen::CardFinished => false,
             EntryScreen::Remix { .. } => {
                 if first {
                     steps.push(Step::Sound("event:/ui/main/bside_intro_text"));
@@ -1613,12 +1617,11 @@ impl ChapterEntry {
                     steps.push(Step::Ambience(audio.ambience.map(|track| track.event)));
                 }
                 backdrop.update();
-                if let Some(percent) = wipe {
-                    *percent += DELTA / 0.5;
-                    return *percent < 1.0;
+                if let Some(wipe) = wipe {
+                    return !wipe.update();
                 }
                 if confirm || self.elapsed >= 7.5 + 0.2 {
-                    *wipe = Some(0.0);
+                    *wipe = Some(sides::Wipe::new(false, 0.5));
                 }
                 true
             }
@@ -1635,6 +1638,7 @@ impl ChapterEntry {
             time: self.elapsed,
         };
         match &self.screen {
+            EntryScreen::CardFinished => return,
             EntryScreen::Card(card, picture) => draw_card(&mut canvas, card, picture),
             EntryScreen::Remix { title, by, artist } => {
                 for (i, line) in [title.as_str(), by.as_str(), art.words("remix_album")]
@@ -1675,7 +1679,8 @@ impl ChapterEntry {
                 ) * -1.0;
                 backdrop.draw(&mut canvas, scroll, *mirrored, &mut |_, _| {});
                 canvas.cover(BLACK, 1.0 - 2.0 * p);
-                if let Some(percent) = wipe {
+                if let Some(wipe) = wipe {
+                    let percent = wipe.progress;
                     for (y, row) in canvas.image.rgba.chunks_exact_mut(CANVAS.0 * 4).enumerate() {
                         // MountainWipe raises a triangle with its base ten HUD pixels past each edge.
                         let middle = CANVAS.0 / 2;
@@ -1736,7 +1741,7 @@ mod ending_tests {
     #[test]
     fn chapter_entry_selection_respects_history_and_launch_source() {
         let mut file = save(AreaKey::new(1, AreaMode::Normal));
-        assert_eq!(opening(&Start::Resume, &file, false), None);
+        assert_eq!(opening(&Start::Resume, &file), None);
         for id in 0..=10 {
             for mode in AreaMode::ALL {
                 let area = AreaKey::new(id, mode);
@@ -1753,13 +1758,12 @@ mod ending_tests {
                     (_, AreaMode::BSide) => Some(Opening::Remix(id)),
                     _ => None,
                 };
-                assert_eq!(opening(&fresh, &file, false), expected);
-                assert_eq!(opening(&fresh, &file, true), None);
+                assert_eq!(opening(&fresh, &file), expected);
                 let checkpoint = Start::Chapter {
                     area,
                     checkpoint: Some("middle".into()),
                 };
-                assert_eq!(opening(&checkpoint, &file, false), None);
+                assert_eq!(opening(&checkpoint, &file), None);
             }
         }
         let fresh = Start::Chapter {
@@ -1767,9 +1771,9 @@ mod ending_tests {
             checkpoint: None,
         };
         file.areas[1].modes[0].completed = true;
-        assert_eq!(opening(&fresh, &file, false), None);
+        assert_eq!(opening(&fresh, &file), None);
         file.debug_mode = true;
-        assert_eq!(opening(&fresh, &file, false), Some(Opening::Card(1)));
+        assert_eq!(opening(&fresh, &file), Some(Opening::Card(1)));
     }
 
     #[test]
@@ -1830,7 +1834,7 @@ mod ending_tests {
                     start: Start::Resume,
                 };
                 assert!(
-                    ChapterEntry::open(&content, &art, &launch, false)
+                    ChapterEntry::open(&content, &art, &launch)
                         .unwrap()
                         .is_none()
                 );
@@ -1839,7 +1843,7 @@ mod ending_tests {
                     checkpoint: Some("middle".into()),
                 };
                 assert!(
-                    ChapterEntry::open(&content, &art, &launch, false)
+                    ChapterEntry::open(&content, &art, &launch)
                         .unwrap()
                         .is_none()
                 );
@@ -1847,7 +1851,7 @@ mod ending_tests {
                     area,
                     checkpoint: None,
                 };
-                let mut entry = ChapterEntry::open(&content, &art, &launch, false)
+                let mut entry = ChapterEntry::open(&content, &art, &launch)
                     .unwrap()
                     .unwrap();
                 let mut steps = Vec::new();

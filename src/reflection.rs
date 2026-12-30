@@ -3948,6 +3948,7 @@ impl Choice {
 
 /// Sets the stage before the room shows.
 fn begin_campfire(stage: &mut Stage) {
+    stage.cutscene = Some(Cutscene::Campfire);
     stage.actions.push(Action::PlayMusic(None));
     stage.actions.push(Action::SetColorGrade(None));
     stage.actions.push(Action::SnapBloom(0.0));
@@ -3974,6 +3975,7 @@ fn begin_campfire(stage: &mut Stage) {
 }
 
 async fn camp(stage: Shared) {
+    begin_campfire(&mut stage.get());
     stage.wait(0.1).await;
     let shared = stage.clone();
     stage.spawn(Turn::Late, async move {
@@ -6618,8 +6620,6 @@ impl Reflection {
         }
         let has_camp = stage.plateau.is_some() && stage.theo.is_some() && stage.fire.is_some();
         if has_camp && !session.flag(CAMPFIRE_FLAG) {
-            begin_campfire(stage);
-            stage.cutscene = Some(Cutscene::Campfire);
             stage.queue_scene(respawning, camp(shared.clone()));
         }
         drop(borrowed);

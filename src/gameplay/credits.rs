@@ -344,8 +344,7 @@ pub(crate) struct Credits {
     /// `fillbg.Color`, black at this opacity.
     fill_alpha: f32,
     /// The final `FadeWipe(wipeIn: false)` over the roll, from 0 to 1.
-    end_wipe: f32,
-    end_duration: f32,
+    end_wipe: Option<crate::sides::Wipe>,
     /// Whether the cutscene was skipped: the skip wipe runs, then the end.
     skipping: bool,
     /// Whether the ending fade or skip is running.
@@ -400,8 +399,7 @@ impl Credits {
             fade: 1.0,
             fade_target: 1.0,
             fill_alpha: 0.0,
-            end_wipe: 0.0,
-            end_duration: 0.5,
+            end_wipe: None,
             skipping: false,
             ending: false,
             done: false,
@@ -459,8 +457,6 @@ impl Credits {
         }
         self.skipping = true;
         self.ending = true;
-        self.end_wipe = 0.0;
-        self.end_duration = 0.25;
         true
     }
 
@@ -477,7 +473,7 @@ impl Credits {
     }
 
     pub(crate) fn end_wipe(&self) -> f32 {
-        self.end_wipe
+        self.end_wipe.map_or(0.0, |wipe| wipe.progress)
     }
 
     /// The roll, for the host's overlay and for controls that check its order.
@@ -553,11 +549,14 @@ impl Credits {
     }
 
     fn advance_end(&mut self, level: &mut Level) {
-        if self.end_wipe < 1.0 {
-            self.end_wipe = (self.end_wipe + DELTA / self.end_duration).min(1.0);
-        }
-        if self.end_wipe >= 1.0 {
-            self.finish(level);
+        // The skip coroutine creates its wipe on its first update.
+        match &mut self.end_wipe {
+            None => self.end_wipe = Some(crate::sides::Wipe::new(false, 0.25)),
+            Some(wipe) => {
+                if wipe.update() {
+                    self.finish(level);
+                }
+            }
         }
     }
 
@@ -1537,8 +1536,7 @@ impl Credits {
                     // `new FadeWipe(Level, wipeIn: false, delegate {
                     // EndCutscene(Level); })`.
                     self.ending = true;
-                    self.end_wipe = 0.0;
-                    self.end_duration = 0.5;
+                    self.end_wipe = Some(crate::sides::Wipe::new(false, 0.5));
                     return;
                 }
             }

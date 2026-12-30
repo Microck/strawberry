@@ -2865,14 +2865,7 @@ impl Collectibles {
         };
         let (x, y) = player.position();
         let from = vec2(x as f32, y as f32);
-        // The flight outlasts every timer of the player's, so nothing but these
-        // carries over to its end.
-        let mut landed = Player::new((x, y), player.inventory);
-        landed.facing = player.facing;
-        landed.dashes = player.dashes;
-        landed.stamina = player.stamina;
-        landed.set_remainder(player.remainder());
-        *player = landed;
+        player.begin_bubble_return();
         self.flight = Some(Flight {
             position: Point {
                 x: from.x,
@@ -2943,6 +2936,7 @@ impl Collectibles {
             FlightStep::Land => {
                 self.can_retry = true;
                 self.backdrop = None;
+                player.end_bubble_return();
                 self.flight = None;
                 return;
             }
@@ -4157,7 +4151,9 @@ mod tests {
         });
         play.menu.confirm = true;
         play.tick_until(|play| play.collectibles.control() == Control::Flight);
+        assert_eq!(play.player.state(), State::CassetteFlight);
         play.tick_until(|play| play.collectibles.control() == Control::Free);
+        assert_eq!(play.player.state(), State::Normal);
         assert_eq!(play.player.position(), (260, 160));
         assert!(play.collectibles.beat().is_none() && play.collectibles.can_pause());
         // Only solidity is settled here: the last beats may leave it a pixel off.

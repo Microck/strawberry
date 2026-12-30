@@ -139,8 +139,6 @@ fn parse_bind(text: &str) -> Result<(Action, Key), String> {
 /// Everything loaded before play.
 struct Setup<'a> {
     options: &'a Options,
-    /// Replays and hosts without a window have no interactive entry screens.
-    headless: bool,
     content: Content,
     languages: Languages,
     /// The settings, which the menus change.
@@ -158,7 +156,6 @@ impl Setup<'_> {
         let store = options.save.as_ref().map(SaveStore::new);
         Ok(Setup {
             options,
-            headless: display == NO_LIMIT || options.headless.is_some(),
             content,
             languages,
             console,
@@ -192,10 +189,13 @@ impl Setup<'_> {
 struct Between {
     passage: Passage,
     entry: Option<menu::ChapterEntry>,
-    launch: Option<Launch>,
-    /// Non-completed exits finish when this wait starts, so reopening mid-wait
-    /// finds their save. Consumed once when the passage ends.
-    ending: Option<(Slot, Ending)>,
+    next: Destination,
+}
+
+enum Destination {
+    Chapter(Launch),
+    Credits,
+    Results(Slot, Ending),
 }
 
 /// The whole game: the menus, and the chapter that they or the command line
@@ -207,6 +207,7 @@ struct Application<'a> {
     menu: Option<Menu>,
     /// The chapter that runs, and the file that it is saved in.
     level: Option<(Slot, Level)>,
+    move_block_pool: u32,
     /// The running level has this instead.
     audio: Option<Audio>,
     /// Changed settings that the window is to apply.
@@ -230,6 +231,7 @@ impl<'a> Application<'a> {
             ),
             menu: None,
             level: None,
+            move_block_pool: 0,
             audio,
             changes: Vec::new(),
             ending_sounds: HashMap::new(),
@@ -278,7 +280,10 @@ impl<'a> Application<'a> {
             }
         };
         match level {
-            Ok(level) => self.level = Some((slot, level)),
+            Ok(mut level) => {
+                level.swap_move_block_pool(&mut self.move_block_pool);
+                self.level = Some((slot, level));
+            }
             Err(error) => {
                 eprintln!("strawberry: {error}");
                 let menu = self.menu.as_mut().expect("the menu asked for the chapter");
@@ -293,7 +298,6 @@ impl<'a> Application<'a> {
             &self.setup.content,
             &self.art,
             &launch,
-            self.setup.headless,
         ) {
             Ok(entry) => entry,
             Err(error) => {
@@ -308,8 +312,7 @@ impl<'a> Application<'a> {
         self.between = Some(Between {
             passage: Passage::into_level(&launch.start),
             entry,
-            launch: Some(launch),
-            ending: None,
+            next: Destination::Chapter(launch),
         });
     }
 
@@ -439,7 +442,13 @@ impl<'a> Application<'a> {
                 Step::StopGameplaySounds => {
                     self.sound(|audio| audio.stop_bus("bus:/gameplay_sfx", Stop::Cut));
                 }
-                Step::Credits => self.start_credits(),
+                Step::Credits => {
+                    self.between = Some(Between {
+                        passage: Passage::credits(),
+                        entry: None,
+                        next: Destination::Credits,
+                    });
+                }
                 Step::SaveFile | Step::SaveSettings | Step::Arrive { .. } => {
                     unreachable!("the menu handles these ending steps")
                 }
@@ -476,26 +485,10 @@ impl<'a> Application<'a> {
         let settings = self.setup.console.settings.borrow().clone();
         let host = self.host(slot, &settings);
         match Level::start_credits(host, save) {
-            Ok(level) => self.level = Some((slot, level)),
-            Err(error) => {
-                eprintln!("strawberry: {error}");
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.return_to_map(slot, old_save, true);
-                }
+            Ok(mut level) => {
+                level.swap_move_block_pool(&mut self.move_block_pool);
+                self.level = Some((slot, level));
             }
-        }
-    }
-
-    /// `LevelEnter.Go(new Session(new AreaKey(8)), fromSaveData: false)`: a
-    /// fresh normal Epilogue session in the same save, which the existing
-    /// Epilogue plays and returns to the map from.
-    fn start_epilogue(&mut self, slot: Slot, save: SaveData) {
-        let old_save = save.clone();
-        let settings = self.setup.console.settings.borrow().clone();
-        let host = self.host(slot, &settings);
-        let area = AreaKey::new(8, AreaMode::Normal);
-        match Level::start(host, save, area, None) {
-            Ok(level) => self.level = Some((slot, level)),
             Err(error) => {
                 eprintln!("strawberry: {error}");
                 if let Some(menu) = self.menu.as_mut() {
@@ -554,7 +547,8 @@ impl<'a> Application<'a> {
 
     /// Finishes the current level, preserving the save result for the menu.
     fn finish_level(&mut self) -> (Slot, Ending) {
-        let (slot, level) = self.level.take().expect("a level has ended");
+        let (slot, mut level) = self.level.take().expect("a level has ended");
+        level.swap_move_block_pool(&mut self.move_block_pool);
         let mut ending = level.finish();
         self.audio = ending.audio.take();
         // The menu still has the progress, so a later save may work.
@@ -562,12 +556,6 @@ impl<'a> Application<'a> {
             eprintln!("strawberry: {error}");
         }
         (slot, ending)
-    }
-
-    /// Goes from a level that has ended to the menu.
-    fn return_to_menu(&mut self) {
-        let (slot, ending) = self.finish_level();
-        self.show_ending(slot, ending);
     }
 
     /// Hands an already finished level to the menu.
@@ -662,11 +650,10 @@ impl Game for Application<'_> {
             }
             if finished {
                 let between = self.between.take().expect("the passage is running");
-                match (between.launch, between.ending) {
-                    (Some(launch), None) => self.launch(launch),
-                    (None, Some((slot, ending))) => self.show_ending(slot, ending),
-                    (None, None) => self.return_to_menu(),
-                    _ => unreachable!("a passage cannot launch and finish a level"),
+                match between.next {
+                    Destination::Chapter(launch) => self.launch(launch),
+                    Destination::Credits => self.start_credits(),
+                    Destination::Results(slot, ending) => self.show_ending(slot, ending),
                 }
             }
             self.apply_changes();
@@ -691,7 +678,18 @@ impl Game for Application<'_> {
             // Both the normal end of the roll and its skip end here: the
             // Epilogue begins in a fresh area 8 session.
             let (slot, ending) = self.finish_level();
-            self.start_epilogue(slot, ending.save);
+            self.between = Some(Between {
+                passage: Passage::epilogue(),
+                entry: None,
+                next: Destination::Chapter(Launch {
+                    slot,
+                    save: ending.save,
+                    start: Start::Chapter {
+                        area: AreaKey::new(8, AreaMode::Normal),
+                        checkpoint: None,
+                    },
+                }),
+            });
             return Flow::Continue;
         }
         // Only a windowed game shows the mountain fall. Headless play keeps
@@ -711,20 +709,16 @@ impl Game for Application<'_> {
         if self.menu.is_none() {
             return Flow::Quit;
         }
-        if completed {
-            self.return_to_menu();
-        } else {
-            // The original asks for the save at the start of this wait. Finish
-            // now so a reopen during it sees the same file; show the ending once
-            // when the wait ends.
-            let ending = Some(self.finish_level());
-            self.between = Some(Between {
-                passage: Passage::out_of_level(),
-                entry: None,
-                launch: None,
-                ending,
-            });
+        let (slot, ending) = self.finish_level();
+        if ending.presentation.is_some() || completed && ending.save.last_area.id != 0 {
+            self.show_ending(slot, ending);
+            return Flow::Continue;
         }
+        self.between = Some(Between {
+            passage: Passage::out_of_level(),
+            entry: None,
+            next: Destination::Results(slot, ending),
+        });
         Flow::Continue
     }
 
@@ -1134,42 +1128,27 @@ mod tests {
         }
         assert!(game.level.is_some(), "still in {}", state(&game));
         confirm_save_and_quit_during_city_entry(&mut game);
-        // The replay's confirm is tick 101. PauseMenu::leave takes 30 updates
-        // at DELTA / Wipe::LENGTH, so Level::finish and a fresh Passage start on
-        // tick 131. The creation tick consumes no passage update.
+        // The wipe starts on confirmation and holds the paused level through
+        // the first fully black frame. Its last update switches to LevelExit.
         let mut tick = 101;
-        for expected in 1..=30 {
+        for _ in 0..30 {
             play(&mut game, "1\n");
             tick += 1;
-            if expected < 30 {
-                assert!(
-                    game.between.is_none(),
-                    "passage started before the 30th leave-wipe update at tick {tick}"
-                );
-            }
-            assert_eq!(tick, 101 + expected);
+            assert!(game.between.is_none(), "passage started early at tick {tick}");
+            assert!(state(&game).contains("\tPaused\t"));
         }
-        assert_eq!(tick, 131);
-        let between = game
-            .between
-            .as_ref()
-            .expect("passage did not start on the 30th wipe update");
-        assert_eq!(between.passage.scene(), Scene::Leaving);
-        assert!(
-            game.level.is_none(),
-            "level was not finished at passage start"
-        );
-        // The menu still backs the display while Leaving is suppressed by trace.
-        // Backing state and display trace are therefore asserted separately.
-        assert_ne!(state(&game), "Menu\tMain\t0");
+        play(&mut game, "1\n");
+        tick += 1;
+        assert_eq!(tick, 132);
+        assert!(game.level.is_none());
+        assert_eq!(state(&game), "Menu\tExitLevel");
 
-        // Passage::out_of_level takes exactly 53 updates from its fresh state.
         // Main is set synchronently by show_ending on the completing tick; the
         // menu's busy/reopen wipe affects input and drawing, not this trace.
-        for expected in 1..=53 {
+        for expected in 1..=52 {
             play(&mut game, "1\n");
             tick += 1;
-            if expected < 53 {
+            if expected < 52 {
                 assert!(game.between.is_some(), "passage ended early at tick {tick}");
                 assert_ne!(
                     state(&game),
@@ -1177,12 +1156,12 @@ mod tests {
                     "Main arrived early at tick {tick}"
                 );
             }
-            assert_eq!(tick, 131 + expected);
+            assert_eq!(tick, 132 + expected);
         }
         assert_eq!(tick, 184);
         assert!(
             game.between.is_none(),
-            "passage did not finish after exactly 53 updates"
+            "passage did not finish after exactly 52 updates"
         );
         assert_eq!(state(&game), "Menu\tMain\t0");
         let session = second().current_session.unwrap();
@@ -1533,7 +1512,7 @@ mod tests {
         let total_strawberries = during.total_strawberries;
 
         // Every real passage tick: no call and no identical rewrite of any artifact.
-        for tick in 1..53 {
+        for tick in 1..52 {
             assert_eq!(game.tick(&input()), Flow::Continue);
             let now = snapshot(&store, Slot::Second);
             assert_eq!(
@@ -1544,7 +1523,7 @@ mod tests {
             assert!(game.between.is_some());
         }
         assert_eq!(game.tick(&input()), Flow::Continue);
-        assert!(game.between.is_none(), "passage did not finish on tick 53");
+        assert!(game.between.is_none(), "passage did not finish on tick 52");
         let at_menu = snapshot(&store, Slot::Second);
         assert_eq!(
             at_menu.calls, at_wait_start.calls,
@@ -1640,7 +1619,9 @@ mod tests {
         assert!(game.between.is_some());
         let failure = {
             let between = game.between.as_ref().unwrap();
-            let (_, ending) = between.ending.as_ref().expect("production ending");
+            let Destination::Results(_, ending) = &between.next else {
+                panic!("expected the production ending");
+            };
             assert!(ending.saved.is_err(), "real later-stage error was lost");
             ending.saved.as_ref().unwrap_err().clone()
         };
@@ -1801,6 +1782,7 @@ mod tests {
 
             let mut rooms: Vec<String> = Vec::new();
             let mut skipped = false;
+            let mut loading = Vec::new();
             let mut pause_step = 0;
             let mut ticks = 0;
             loop {
@@ -1818,7 +1800,11 @@ mod tests {
                 if room == "outside" {
                     break;
                 }
-                assert!(room.starts_with("credits-"), "unexpected state {line}");
+                if room == "Menu" {
+                    loading.push(line.clone());
+                } else {
+                    assert!(room.starts_with("credits-"), "unexpected state {line}");
+                }
                 let input = if skip && !skipped {
                     if pause_step == 0 && line.contains("\tCredits\t") {
                         pause_step = 1;
@@ -1842,6 +1828,7 @@ mod tests {
                 ticks += 1;
                 assert!(ticks < 40000, "the credits did not end: {line}");
             }
+            assert_eq!(loading, ["Menu\tEnterLevel", "Menu\tLoadLevel"]);
             if skip {
                 assert!(skipped, "Skip Cutscene was never chosen");
             }

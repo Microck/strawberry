@@ -2204,6 +2204,28 @@ impl Level {
         &self.save
     }
 
+    /// Move block debris is pooled across chapters. Only newly allocated tiles
+    /// draw a random image and facing. Transfer the pool on entry and exit.
+    pub fn swap_move_block_pool(&mut self, tiles: &mut u32) {
+        std::mem::swap(&mut self.climb.sky.made_pieces, tiles);
+    }
+
+    /// Confirmation counts the death before the wipe. Closing the application
+    /// outside that wipe prepares the same session at shutdown.
+    fn prepare_save_and_quit(&mut self) {
+        if let Some(Transition::Moving(pan)) = self.transition.take() {
+            self.player.set_position(pan.target);
+            self.settle_respawn();
+            self.leave_summit(pan.behind);
+            let story = self.place.leaving_story.take();
+            self.leave_farewell(story);
+        }
+        if let Some(session) = self.doorstep.take() {
+            *self.save.session_mut() = session;
+        }
+        self.save.save_and_quit();
+    }
+
     /// Ends the level and writes the save. A level that is still running counts
     /// as [`Exit::SaveAndQuit`], and one that has yet to begin as given up.
     pub fn finish(mut self) -> Ending {
@@ -2244,21 +2266,11 @@ impl Level {
             }
         }
         match exit {
-            Exit::SaveAndQuit => {
-                if let Some(Transition::Moving(pan)) = self.transition.take() {
-                    self.player.set_position(pan.target);
-                    self.settle_respawn();
-                    self.leave_summit(pan.behind);
-                    let story = self.place.leaving_story.take();
-                    self.leave_farewell(story);
-                }
-                if let Some(session) = self.doorstep.take() {
-                    *self.save.session_mut() = session;
-                }
-                self.save.save_and_quit();
+            Exit::SaveAndQuit if !self.pause.as_ref().is_some_and(PauseMenu::saving) => {
+                self.prepare_save_and_quit();
             }
             Exit::GiveUp => self.save.give_up(),
-            Exit::Completed => {}
+            Exit::SaveAndQuit | Exit::Completed => {}
         }
         Ending {
             exit,
@@ -2450,7 +2462,12 @@ impl Level {
 
     fn update_pause(&mut self, input: &Input, mut menu: PauseMenu) {
         let mut is_open = true;
-        for action in menu.tick(&input.for_menus()) {
+        let saving = menu.saving();
+        let actions = menu.tick(&input.for_menus());
+        if !saving && menu.saving() {
+            self.prepare_save_and_quit();
+        }
+        for action in actions {
             match action {
                 // The words before the Prologue play this one themselves.
                 PauseAction::Sound("event:/ui/game/unpause") if self.intro.is_some() => {}
@@ -2742,6 +2759,7 @@ impl Level {
                 return;
             }
             self.appear(music::Entry::Start);
+            return;
         }
         let time_rate = match &self.place.story {
             Some(story) => story.time_rate(),
@@ -3466,6 +3484,7 @@ impl Level {
                 collectibles.fly(stage);
                 Vec::new()
             });
+            dashed = self.finish_player_turn(was_at);
         }
         if self.place.is_space && self.player.state() != State::Dead {
             // The original asks its camera for whole pixels here.
@@ -7348,6 +7367,7 @@ impl Level {
             self.climb.glitch.set_value(self.place.collectibles.glitch().max(0.0));
         }
         match (before, self.place.collectibles.control()) {
+            (from, HeartControl::Flight) if from != HeartControl::Flight => self.play_player_clip("bubble"),
             (HeartControl::Free, HeartControl::Paused) if is_up => self.player.start_dummy(&mut self.place),
             (HeartControl::Paused | HeartControl::Dummy, HeartControl::Free) => self.player.stop_dummy(&mut self.place),
             _ => {}
@@ -7424,10 +7444,9 @@ impl Level {
                         .set_platform_collidable(platform, enabled);
                 }
                 Effect::AreaCompleted => {
-                    // The heart stops both clocks before it records completion.
+                    // The poem freezes play but still allows Pause until the wipe.
                     self.timer.stopped = true;
                     self.complete_area();
-                    self.is_leaving = true;
                 }
                 Effect::FadeOut(seconds) => self.fade_out = Some((0.0, seconds)),
                 Effect::ChapterFinished => {
@@ -19269,6 +19288,7 @@ mod tests {
         play(&mut level, "1 menu-down\n1\n1 menu-down\n", |_| {});
         assert_eq!(level.selected_pause_action(), Some(PauseAction::SaveAndQuit));
         press(&mut level, "confirm");
+        assert_eq!(level.save.total_deaths, checkpoint.total_deaths + 1);
         assert!((0..60).any(|_| level.tick(&Input::default()) == Flow::Quit));
         let ending = level.finish();
         assert_eq!(ending.exit, Exit::SaveAndQuit);
