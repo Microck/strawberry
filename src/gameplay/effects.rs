@@ -96,6 +96,7 @@ enum FadeMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
     Dot,
+    Blob,
     Rect,
     Shard,
     Feather,
@@ -110,6 +111,7 @@ pub enum Kind {
     BoostGlow,
     BoostMove,
     BoosterBurst,
+    RedBooster,
     DashA,
     DashB,
     DashBadB,
@@ -306,6 +308,12 @@ fn spec(kind: Kind) -> Spec {
             accel: vec2(0.0, 90.0),
             scale_out: true,
             ..Spec::default()
+        },
+        Kind::RedBooster => Spec {
+            layer: Layer::Back,
+            color: rgb(0x942c3e),
+            shape: Shape::Blob,
+            ..spec(Kind::BoosterBurst)
         },
         Kind::DashA => Spec {
             layer: Layer::Front,
@@ -1549,7 +1557,6 @@ impl Effects {
             (true, false) => NORMAL_HAIR,
             (true, true) => BADELINE_HAIR,
         };
-        self.player_trail(feet);
         self.dash_kind = if !was_dash_b {
             Kind::DashA
         } else if badeline {
@@ -1557,6 +1564,11 @@ impl Effects {
         } else {
             Kind::DashB
         };
+        self.start_dash_trail(feet, super_dashing);
+    }
+
+    fn start_dash_trail(&mut self, feet: Vec2, super_dashing: bool) {
+        self.player_trail(feet);
         self.dash_particle_timer = 0.02;
         self.dash_trail_timer = if super_dashing { 0.1 } else { 0.08 };
         self.dash_trail_left = if super_dashing { 2 } else { 1 };
@@ -1601,6 +1613,27 @@ impl Effects {
             color,
             age: 0.0,
         });
+    }
+
+    pub fn switch_burst(&mut self, center: Vec2) {
+        let spark = Spec {
+            color: WHITE,
+            fade: FadeMode::Late,
+            accel: vec2(0.0, -40.0),
+            life: (0.8, 1.2),
+            size: 0.5,
+            size_range: 0.4,
+            speed: (12.0, 10.0),
+            speed_mul: 0.2,
+            scale_out: true,
+            direction_range: FRAC_PI_6,
+            shape: Shape::Blob,
+            ..Spec::default()
+        };
+        for _ in 0..32 {
+            let angle = self.random.next_angle();
+            self.emit_one(&spark, center + angle_to_vector(angle, 6.0), angle, None);
+        }
     }
 
     pub fn particles(
@@ -1776,10 +1809,16 @@ impl Effects {
                 let spec = spec(self.dash_kind);
                 self.emit_one(&spec, position, angle, None);
             }
-        } else {
+        } else if state != State::RedDash {
             self.dash_particle_timer = 0.0;
         }
 
+        // Booster dashes don't announce a normal dash to the level.
+        if state == State::Dash && self.previous_state == State::Boost {
+            self.dash_trail_color = USED_HAIR;
+            self.dash_kind = Kind::DashA;
+            self.start_dash_trail(feet, false);
+        }
         if state == State::Dash && self.dash_trail_left > 0 {
             self.dash_trail_timer -= delta;
             if self.dash_trail_timer <= 0.0 {
@@ -1794,7 +1833,7 @@ impl Effects {
         let previous = std::mem::replace(&mut self.previous_state, state);
         if state == State::Dash {
             self.dash_left -= delta;
-        } else if previous == State::Dash && self.dash_left <= delta / 2.0 {
+        } else if previous == State::Dash && self.dash_left <= delta {
             // It ran its whole length, and nothing cut it short.
             self.player_trail(feet);
         }
@@ -1842,8 +1881,25 @@ impl Effects {
             }
         }
 
-        if state == State::RedDash && previous != State::RedDash {
-            self.eased_burst(center, 0.5, (0.0, 80.0), 0.666);
+        if state == State::RedDash {
+            if previous != State::RedDash {
+                self.eased_burst(center, 0.5, (0.0, 80.0), 0.666);
+                self.dash_trail_timer = 0.0;
+            }
+            if player.speed != Vec2::ZERO {
+                self.dash_particle_timer -= delta;
+                self.dash_trail_timer -= delta;
+                if self.dash_particle_timer <= 0.0 {
+                    self.dash_particle_timer += 0.02;
+                    let dir = player.dash_direction();
+                    let at = center - dir * 3.0 - vec2(0.0, 2.0);
+                    self.particles(Kind::RedBooster, 2, at, vec2(3.0, 3.0), Some(vector_angle(dir) + PI));
+                }
+                if self.dash_trail_timer <= 0.0 {
+                    self.dash_trail_timer += 0.08;
+                    self.trail(Caster::Player, feet, 0, rgb(0x942c3e), 0.5);
+                }
+            }
         }
         if state == State::Squash && previous == State::RedDash {
             self.eased_burst(center, 0.5, (8.0, 48.0), 0.4);
@@ -1900,7 +1956,7 @@ impl Effects {
         let rotation = match spec.shape {
             Shape::Shard | Shape::Feather => self.random.next_angle(),
             Shape::Rect => move_direction,
-            Shape::Dot => 0.0,
+            Shape::Dot | Shape::Blob => 0.0,
         };
         let mut spin = self.random.range_f32(spec.spin.0, spec.spin.1);
         if spec.spin_flip && self.random.chance(0.5) {
@@ -2280,6 +2336,7 @@ fn draw_particle(frame: &mut Frame, view: (i32, i32), particle: &Particle) {
     let x = particle.position.x - view.0 as f32;
     let y = particle.position.y - view.1 as f32;
     match particle.shape {
+        Shape::Blob => fill_circle(frame, x, y, particle.size * 4.0, color),
         Shape::Dot => {
             let radius = (particle.size * 1.5).max(0.7);
             fill_circle(frame, x, y, radius, color);
@@ -2663,6 +2720,19 @@ mod tests {
         }
         assert_eq!(effects.speed_ring_count(), 0);
         assert!(ticks < 100);
+    }
+
+    #[test]
+    fn switch_contact_lights_a_ring_and_the_sparks_expire() {
+        let mut effects = Effects::default();
+        effects.switch_burst(vec2(32.0, 32.0));
+        let mut frame = Frame::default();
+        frame.clear([0; 4]);
+        effects.draw_front(&mut frame, (0, 0));
+        assert_eq!(frame.pixels[32 * WIDTH + 32], [0; 4]);
+        assert!(frame.pixels.iter().filter(|p| **p == WHITE).count() > 40);
+        effects.advance(1.3);
+        assert_eq!(effects.particle_count(), 0);
     }
 
     #[test]

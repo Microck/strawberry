@@ -656,8 +656,7 @@ struct Wipe {
     /// Came this tick, so it first shows and moves on the next. For that tick,
     /// the original shows what an opening one should hide.
     fresh: bool,
-    /// It takes a tick to notice that it is done and another to go, in which it
-    /// still shows.
+    /// A wipe completes one tick after reaching its target and leaves on the next.
     done: bool,
     gone: bool,
     /// The chapter ends with it.
@@ -667,7 +666,7 @@ struct Wipe {
 impl Wipe {
     fn opacity(&self) -> f32 {
         match (self.focus, self.closing) {
-            _ if self.fresh => 0.0,
+            _ if self.fresh || self.gone => 0.0,
             (Some(_), _) => 0.0,
             (None, true) => cube_out(self.percent),
             (None, false) => 1.0 - cube_in(self.percent),
@@ -684,7 +683,7 @@ impl Wipe {
         } else {
             lerp(HELD, 1920.0, (self.percent - 0.8) / 0.2)
         };
-        let focus = self.focus.filter(|_| !self.fresh);
+        let focus = self.focus.filter(|_| !self.fresh && !self.gone);
         focus.map(|focus| Spotlight { focus, radius })
     }
 

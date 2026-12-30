@@ -215,6 +215,7 @@ struct Drift {
 
 #[derive(Clone, Debug)]
 pub struct DreamBlock {
+    pub(crate) seed: i32,
     pub platform: PlatformId,
     /// Vanishes after one dash through it.
     pub one_use: bool,
@@ -1867,6 +1868,7 @@ fn load_object(
     let area = solids::Rect::new(x, y, entity.width, entity.height);
     Some(match entity.name.as_str() {
         "dreamBlock" => Object::DreamBlock(DreamBlock {
+            seed: entity.id,
             platform: world.add_solid(area),
             one_use: flag("oneUse", false),
             below: flag("below", false),
@@ -1982,6 +1984,7 @@ mod tests {
         let mut traversal = Traversal::default();
         let id = world.add_solid(solids::Rect::new(0, 0, 16, 16));
         traversal.add(Object::DreamBlock(DreamBlock {
+            seed: 1,
             platform: id,
             one_use: true,
             below: false,

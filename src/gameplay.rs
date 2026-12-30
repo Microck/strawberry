@@ -16,6 +16,7 @@ mod birds;
 #[path = "scenery/props.rs"]
 mod props;
 mod effects;
+mod obstacles;
 #[path = "gameplay/room-objects.rs"]
 mod room_objects;
 use room_objects::{FinalFlag, PathBird, WhiteBlock};
@@ -1780,6 +1781,7 @@ pub struct Level {
     random: Random,
     /// Purely visual effects, with their own random stream.
     effects: effects::Effects,
+    ending_snow: Option<(crate::menu::Snowfall, Random)>,
     /// Seconds until the sound of the way out of Farewell's hub.
     hub_exit: Option<f32>,
     /// The chapter's own end is running, which cannot be paused.
@@ -2067,6 +2069,7 @@ impl Level {
             debris_pool: DebrisPool::default(),
             random,
             effects: effects::Effects::default(),
+            ending_snow: None,
             hub_exit: None,
             left_hub: false,
             is_leaving: false,
@@ -3035,12 +3038,25 @@ impl Level {
         // Scene.BeforeUpdate recycles removals even on transition turns.
         self.debris_pool.recycle(&mut self.debris);
         self.shake.update();
-        self.effects.update(DELTA, &self.player);
+        self.effects.update(delta, &self.player);
+        if let Some(Story::Prologue(story)) = &self.place.story
+            && story.snow().overworld > 0.0
+        {
+            let snow = crate::sides::Snow {
+                alpha: story.snow().overworld,
+                direction: Point { x: -1.0, y: 0.0 },
+            };
+            let (fall, random) = self.ending_snow.get_or_insert_with(|| {
+                let mut random = Random::new(1);
+                (crate::menu::Snowfall::new(snow, &mut random), random)
+            });
+            fall.update(snow, random);
+        }
         self.ripple_dream();
         if !self.place.collectibles.heart_orbs.is_empty() {
             self.place.collectibles.advance_orbs(self.player.center());
         }
-        self.flash = (self.flash - DELTA * 3.0).max(0.0);
+        self.flash = (self.flash - delta * 3.0).max(0.0);
         if let Some((time, _)) = &mut self.fade_out {
             *time += DELTA;
         }
@@ -6107,6 +6123,7 @@ impl Level {
             }
             Action::LoadLake => {
                 self.land_in(reflection::LAKE_ROOM, Arrival::Other);
+                self.open_circle();
                 let music = &mut self.save.session_mut().audio.music;
                 music.set_event(Some("event:/music/lvl6/main"));
                 self.with_music(|music, audio, session| music.apply(audio, session));
@@ -6934,9 +6951,10 @@ impl Level {
         session.first_level = false;
         session.respawn_point = Some((spawn.x, spawn.y));
         // The mirror's black is still there as the void loads, and hides it.
+        // The cabin script creates and cancels its own opening circle.
         let opens = !matches!(
             arrival,
-            Arrival::Temple(temple::Arrival {
+            Arrival::Cabin | Arrival::Temple(temple::Arrival {
                 cover: temple::Cover::Black,
                 ..
             })
@@ -7467,9 +7485,7 @@ impl Level {
                     self.apply(effects, false);
                 }
                 Effect::Orbs { from, to } => {
-                    if self.place.collectibles.in_cutscene() {
-                        self.place.collectibles.burst_heart(from, to);
-                    }
+                    self.place.collectibles.burst_heart(from, to);
                 }
                 Effect::Say(key) => {
                     if let Some(Story::Farewell(story)) = &mut self.place.story {
@@ -7959,6 +7975,7 @@ impl Level {
         use platforms::Effect;
         for effect in effects {
             match effect {
+                Effect::SwitchBurst(position) => self.effects.switch_burst(position),
                 Effect::Sound { event, position } => {
                     let at = Point {
                         x: position.x,
@@ -10998,6 +11015,11 @@ impl Level {
         };
         let at = (refill.position.x, refill.position.y + sway);
         self.draw_named(frame, &name, at, (0.5, 0.5), 0);
+        if refill.respawn_timer <= 0.0 && self.now >= 2.0 {
+            let image = ((self.now % 2.0) / 0.05) as usize;
+            let flash = format!("{folder}/flash{image:02}");
+            self.draw_named(frame, &flash, at, (0.5, 0.5), 0);
+        }
     }
 
     fn draw_strawberry(&self, frame: &mut Frame, berry: &Strawberry) {
@@ -11108,8 +11130,6 @@ impl Level {
         }
     }
 
-    /// Without what moves inside them, such as a dream block's stars, and with
-    /// straight edges where a dream block's waver.
     fn draw_traversal(&self, frame: &mut Frame, object: &traversal::Object) {
         use traversal::Object;
         let clock = self.clock;
@@ -11122,42 +11142,7 @@ impl Level {
                 let Some(rect) = rect(block.platform) else {
                     return;
                 };
-                let (mut x, mut y) = self.view();
-                if block.shaking {
-                    // Any new offset each tick will do.
-                    let mut random = Random::new(clock as i32);
-                    x += random.below(3) as i32 - 1;
-                    y += random.below(3) as i32 - 1;
-                }
-                let (back, edge) = if block.awake {
-                    ([0, 0, 0], [255; 3])
-                } else {
-                    ([0x1f, 0x2e, 0x2d], [0x6a, 0x84, 0x80])
-                };
-                let whiten = |color: [u8; 3]| {
-                    let [r, g, b] = color.map(|part| {
-                        let part = f32::from(part);
-                        (part + (255.0 - part) * block.white) as u8
-                    });
-                    [r, g, b, 255]
-                };
-                let white_until = rect.y as f32 + rect.height as f32 * block.white_height;
-                for row in rect.y..rect.bottom() {
-                    for column in rect.x..rect.right() {
-                        let is_edge = column == rect.x
-                            || row == rect.y
-                            || column == rect.right() - 1
-                            || row == rect.bottom() - 1;
-                        let color = if is_edge {
-                            whiten(edge)
-                        } else if (row as f32) < white_until {
-                            whiten(back)
-                        } else {
-                            [back[0], back[1], back[2], 255]
-                        };
-                        frame.blend(column - x, row - y, color);
-                    }
-                }
+                self.draw_dream_block(frame, block, rect);
             }
             Object::Booster(booster) => {
                 let kind = if booster.red { "boosterRed" } else { "booster" };
@@ -11188,6 +11173,13 @@ impl Level {
                     return;
                 };
                 let at = (feather.position.x, feather.position.y + sway);
+                if feather.present && feather.shielded {
+                    let center = vec2(at.0, at.1);
+                    let point = |i| center + runtime::calc::angle_to_vector(i as f32 * TAU / 12.0, 10.0);
+                    for i in 0..12 {
+                        self.draw_segment(frame, point(i), point(i + 1), [1.0; 4]);
+                    }
+                }
                 self.draw_named(frame, &name, at, (0.5, 0.5), 0);
             }
             Object::Cloud(cloud) => {
@@ -12086,14 +12078,9 @@ impl Level {
         }
     }
 
-    /// The heart and the cassette. A heart that has been broken open is in
-    /// front of a dark sky with the player.
+    /// The heart and the cassette.
     fn draw_collectibles(&self, frame: &mut Frame) {
         let collectibles = &self.place.collectibles;
-        if let Some(dark) = collectibles.backdrop() {
-            shade(&mut frame.pixels, 0.85 * dark);
-            self.draw_player(frame);
-        }
         let view = self.view();
         let mut draw = |(path, image): (&str, usize), at: Point, scale: (f32, f32), alpha: f32| {
             let Some(sprite) = self.atlas.frame(path, image) else {
@@ -12163,11 +12150,10 @@ impl Level {
         }
     }
 
-    /// Spinners, crush blocks and the barriers of the core. Without lava,
-    /// tentacles, and the outlines and eyes of spinners.
+    /// Spinners, crush blocks and the barriers of the core.
     fn draw_hazards(&self, frame: &mut Frame) {
         let area = self.area().id;
-        let is_dust = area == 3 || area == 7 && self.map.rooms[self.room].name.starts_with("d-");
+        let is_dust = self.place.hazards.has_dust();
         let crystal = match area {
             5 => "red",
             6 => "purple",
@@ -12176,55 +12162,43 @@ impl Level {
             _ => "blue",
         };
         let middle = (0.5, 0.5);
-        let spinners: Vec<_> = self.place.hazards.spinner_positions().collect();
         let (left, top) = self.view();
         let is_near = |at: Point| {
             let (x, y) = (at.x - left as f32, at.y - top as f32);
             x > -24.0 && y > -24.0 && x < WIDTH as f32 + 24.0 && y < HEIGHT as f32 + 24.0
         };
-        let is_crystal = |kind| kind == HazardKind::Spinner && !is_dust;
-        let near: Vec<_> = spinners.iter().filter(|it| is_near(it.2)).collect();
-        // First what joins crystals that are close together.
-        for (index, (id, kind, at, _)) in near.iter().enumerate() {
-            for (_, other_kind, other, _) in &near[index + 1..] {
-                let apart = vec2(other.x - at.x, other.y - at.y).length();
-                if is_crystal(*kind) && is_crystal(*other_kind) && apart < 24.0 {
-                    let between = Point {
-                        x: (at.x + other.x) / 2.0,
-                        y: (at.y + other.y) / 2.0,
-                    };
-                    let name = format!("danger/crystal/bg_{crystal}");
-                    let count = self.atlas.frames(&name).count().max(1);
-                    let image = *id as usize % count;
-                    self.draw_framed(frame, (&name, image), between, middle, false);
+        let near: Vec<_> = self.place.hazards.spinner_positions()
+            .filter(|it| is_near(it.2))
+            .collect();
+        if is_dust && !near.is_empty() {
+            self.draw_dust(frame, &near);
+        } else {
+            // First what joins crystals that are close together.
+            for (index, (id, kind, at, _)) in near.iter().enumerate() {
+                for (_, other_kind, other, _) in &near[index + 1..] {
+                    let apart = vec2(other.x - at.x, other.y - at.y).length();
+                    if *kind == HazardKind::Spinner && *other_kind == HazardKind::Spinner && apart < 24.0 {
+                        let between = Point {
+                            x: (at.x + other.x) / 2.0,
+                            y: (at.y + other.y) / 2.0,
+                        };
+                        let name = format!("danger/crystal/bg_{crystal}");
+                        let count = self.atlas.frames(&name).count().max(1);
+                        let image = *id as usize % count;
+                        self.draw_framed(frame, (&name, image), between, middle, false);
+                    }
                 }
             }
-        }
-        for (id, kind, at, _) in &near {
-            // Those that come out of Oshiro are not where they will settle.
-            let moved = match &self.place.story {
-                Some(Story::Resort(story)) if *kind == HazardKind::Spinner => {
-                    story.draw_with(|cast| {
-                        let it = cast.creatures.iter().find(|it| it.id == *id)?;
-                        Some((it.position, it.visible, it.scale))
-                    })
-                }
-                _ => None,
-            };
-            let (at, scale) = match moved {
-                Some((_, false, _)) => continue,
-                Some((at, true, scale)) => (at, scale),
-                None => (*at, 1.0),
-            };
-            let (name, image) = match kind {
-                HazardKind::Spinner if !is_dust => (format!("danger/crystal/fg_{crystal}"), *id),
-                _ if is_dust => ("danger/dustcreature/base".to_owned(), *id),
-                _ if area == 10 => ("danger/starfish".to_owned(), 0),
-                _ => ("danger/blade".to_owned(), (self.clock / 5) as i32),
-            };
-            let count = self.atlas.frames(&name).count().max(1);
-            let image = (name.as_str(), image as usize % count);
-            self.draw_scaled(frame, image, at, middle, (scale, scale), 0.0, 1.0);
+            for (id, kind, at, _) in &near {
+                let (name, image) = match kind {
+                    HazardKind::Spinner => (format!("danger/crystal/fg_{crystal}"), *id),
+                    _ if area == 10 => ("danger/starfish".to_owned(), 0),
+                    _ => ("danger/blade".to_owned(), (self.clock / 5) as i32),
+                };
+                let count = self.atlas.frames(&name).count().max(1);
+                let image = (name.as_str(), image as usize % count);
+                self.draw_scaled(frame, image, *at, middle, (1.0, 1.0), 0.0, 1.0);
+            }
         }
         for entity in &self.map.rooms[self.room].entities {
             let look = match entity.name.as_str() {
@@ -12234,12 +12208,15 @@ impl Level {
                 _ => continue,
             };
             let id = self.place.hazards.platform_id(entity.id);
-            let platform = id.and_then(|id| self.place.solids.platform(id));
-            let Some(rect) = platform.filter(|it| it.collidable).map(|it| it.rect) else {
+            let Some(platform) = id.and_then(|id| self.place.solids.platform(id)).filter(|it| it.collidable) else {
                 continue;
             };
+            let rect = platform.rect;
             if entity.name == "crushBlock" {
-                self.draw_crush_block(frame, rect);
+                let [r, g, b, _] = look;
+                let inside = solids::Rect::new(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4);
+                self.fill_world(frame, inside, [r, g, b], 1.0);
+                self.draw_crush_block(frame, platform);
                 continue;
             }
             for y in rect.y..rect.bottom() {
@@ -12251,8 +12228,15 @@ impl Level {
     }
 
     /// Eight pixels of the image's rim at each side, over a plain middle.
-    fn draw_crush_block(&self, frame: &mut Frame, rect: solids::Rect) {
-        let Some(sprite) = self.atlas.sprite("objects/crushblock/block00") else {
+    fn draw_crush_block(&self, frame: &mut Frame, platform: &solids::Platform) {
+        let rect = platform.rect;
+        let Some((rim, face, image)) = self.place.hazards.crush_art(platform.id) else {
+            return;
+        };
+        let center = ((rect.x + rect.width / 2) as f32, (rect.y + rect.height / 2) as f32);
+        let face = format!("objects/crushblock/{face}");
+        self.draw_centered(frame, (&face, image), center, 0.0, [1.0; 4]);
+        let Some(sprite) = self.atlas.frame("objects/crushblock/block", rim) else {
             return;
         };
         let part = |at: i32, length: i32| match at {
@@ -12262,6 +12246,11 @@ impl Level {
         };
         for row in 0..rect.height / TILE_SIZE {
             for column in 0..rect.width / TILE_SIZE {
+                if row > 0 && row + 1 < rect.height / TILE_SIZE
+                    && column > 0 && column + 1 < rect.width / TILE_SIZE
+                {
+                    continue;
+                }
                 let from = (
                     part(column, rect.width) * TILE_SIZE,
                     part(row, rect.height) * TILE_SIZE,
@@ -13884,21 +13873,34 @@ impl Level {
             self.interface.draw_poem(frame.hud(), poem, text);
         }
         if let Some(notice) = self.place.collectibles.notice() {
-            let dark = [0, 0, 0, (255.0 * 0.6 * notice.alpha) as u8];
-            for pixel in frame.hud().rgba.as_chunks_mut::<4>().0 {
-                runtime::blend(pixel, dark);
+            let alpha = runtime::ease::cube_out(notice.alpha);
+            let shift = 64.0 * (1.0 - alpha);
+            let screen = frame.hud();
+            fill(screen, (0.0, 0.0), (1920.0, 1080.0), [0, 0, 0, (204.0 * alpha) as u8]);
+            if let Some(sprite) = self.interface.atlas.sprite("collectables/cassette") {
+                self.interface.draw_picture(screen, sprite, &Brush {
+                    at: (960.0, 636.0 - shift),
+                    origin: (sprite.width as f32 * 0.5, sprite.height as f32),
+                    tint: [alpha; 4],
+                    ..Brush::default()
+                });
             }
-            let (nodes, _) = self
-                .interface
-                .line(&self.side_notice, Color::rgb(255, 255, 255));
-            let middle = (960.0, 540.0);
-            self.interface
-                .draw_nodes(frame.hud(), &nodes, middle, notice.alpha);
+            let (nodes, _) = self.interface.line(&self.side_notice, Color::rgb(255, 255, 255));
+            let style = TextStyle {
+                position: (960.0, 604.0 + shift),
+                justify: (0.5, 0.0),
+                scale: (1.0, 1.0),
+                alpha,
+                time: notice.time,
+                shake_seed: 0,
+            };
+            draw_text(screen, &self.interface.font, self.interface.font_size, &nodes, &style);
             let button = notice.waiting.then_some(Point {
-                x: 1820.0,
-                y: 980.0,
+                x: 1824.0,
+                y: if notice.time % 1.0 < 0.25 { 990.0 } else { 984.0 },
             });
-            self.interface.draw_button(frame.hud(), button);
+            self.interface.draw_button(screen, button);
+            return;
         }
         if !self.is_retrying && !self.is_skipping() {
             for remark in &self.remarks {
@@ -15569,13 +15571,17 @@ impl Game for Level {
             x: view.0 as f32,
             y: view.1 as f32,
         };
+        let snow = match &self.place.story {
+            Some(Story::Prologue(story)) => story.snow().level,
+            _ => 1.0,
+        };
         self.backdrops.draw(
             false,
             frame,
             &self.textures,
             &self.weather,
             backdrop_camera,
-            1.0,
+            snow,
         );
         // The backdrops stay under the transparent gameplay layer. Lighting
         // and distortion act on that layer alone before it goes back on top.
@@ -15736,6 +15742,14 @@ impl Game for Level {
         self.draw_keys(frame, ..GROUND_DEPTH);
         self.draw_slashes(frame);
         self.effects.draw_front(frame, view);
+        if let Some(dark) = self.place.collectibles.backdrop() {
+            // The sky is composited later, so the veil also needs to cover transparent pixels.
+            let veil = [0, 0, 0, (255.0 * 0.85 * dark) as u8];
+            for pixel in &mut frame.pixels {
+                runtime::blend(pixel, veil);
+            }
+            self.draw_player(frame);
+        }
         self.draw_statue_orbs(frame);
         self.draw_lighting(frame, view);
         let seconds = self.clock as f32 * DELTA;
@@ -15766,13 +15780,24 @@ impl Game for Level {
             &self.textures,
             &self.weather,
             backdrop_camera,
-            1.0 - dark.max(sky),
+            snow * (1.0 - dark.max(sky)),
         );
         if sky > 0.0 {
             self.draw_launch_sky(frame, sky, true);
         }
-        if self.climb.glitch.value() > 0.0 && !self.disable_flashes {
-            self.climb.glitch.apply(frame);
+        if !self.disable_flashes {
+            let story = match &self.place.story {
+                Some(Story::Reflection(story)) => story.glitch(),
+                Some(Story::Temple(story)) => story.glitch(),
+                _ => 0.0,
+            };
+            let strength = story.max(self.place.lightning.glitch());
+            if strength > self.climb.glitch.value() {
+                let seed = Random::new(self.clock as i32).next_f32();
+                farewell::glitch::apply(frame, strength, self.now, seed);
+            } else {
+                self.climb.glitch.apply(frame);
+            }
         }
         let mut white = 0.0;
         for story in self.climbs() {
@@ -15861,6 +15886,17 @@ impl Game for Level {
         };
         if let Some(end) = &ending {
             self.draw_ending(frame.hud(), end);
+        }
+        if let Some((snow, _)) = &self.ending_snow
+            && matches!(self.place.story, Some(Story::Prologue(_)))
+        {
+            let mut canvas = crate::menu::Canvas {
+                art: &self.art,
+                image: crate::menu::blank(),
+                time: self.now,
+            };
+            snow.draw(&mut canvas, self.art.snow_art(), 1.0);
+            canvas.put(frame);
         }
         if self.credits.is_none() && ending.is_none() {
             self.live_hud.draw(frame, &self.art, &self.save);

@@ -472,6 +472,7 @@ struct CrushBlock {
     can_activate: bool,
     direction: Vec2,
     phase: CrushPhase,
+    face_time: f32,
     speed: f32,
     slowing: bool,
     return_stack: Vec<ReturnState>,
@@ -786,6 +787,7 @@ impl Hazards {
                         can_activate: true,
                         direction: Vec2::ZERO,
                         phase: CrushPhase::Idle,
+                        face_time: 0.0,
                         speed: 0.0,
                         slowing: false,
                         return_stack: Vec::new(),
@@ -986,6 +988,45 @@ impl Hazards {
                 _ => {}
             }
         }
+    }
+
+    pub(crate) fn crush_art(&self, platform: PlatformId) -> Option<(usize, &'static str, usize)> {
+        let block = self.hazards.iter().find_map(|hazard| match hazard {
+            Hazard::Crush(block) if block.platform == platform => Some(block),
+            _ => None,
+        })?;
+        let rim = match block.axes {
+            CrushAxes::Horizontal => 1,
+            CrushAxes::Vertical => 2,
+            CrushAxes::Both => 3,
+        };
+        let frame = (block.face_time / 0.08) as usize;
+        let attacking = block.direction != Vec2::ZERO;
+        let hurt = !attacking && block.phase != CrushPhase::Idle;
+        let (name, image) = if block.giant {
+            let image = match () {
+                _ if attacking && frame < 6 => frame,
+                _ if attacking => 6 + frame % 2,
+                _ if hurt && frame < 5 => 8 + frame,
+                _ => 0,
+            };
+            ("giant_block", image)
+        } else if attacking && frame < 3 {
+            ("hit", frame)
+        } else if attacking {
+            let name = match block.direction {
+                d if d.x < 0.0 => "hit_left",
+                d if d.x > 0.0 => "hit_right",
+                d if d.y < 0.0 => "hit_up",
+                _ => "hit_down",
+            };
+            (name, (frame - 3) % 2)
+        } else if hurt && frame < 10 {
+            ("hurt", frame + 3)
+        } else {
+            ("idle_face", 0)
+        };
+        Some((rim, name, image))
     }
 
     pub fn platform_id(&self, entity_id: i32) -> Option<PlatformId> {
@@ -1577,6 +1618,7 @@ fn activate_crush(block: &mut CrushBlock, direction: Vec2, position: Point, cent
     block.direction = direction;
     block.can_activate = false;
     block.phase = CrushPhase::StartAttack;
+    block.face_time = 0.0;
     block.speed = 0.0;
     block.slowing = false;
     if block.return_stack.last().is_none_or(|last| last.direction != direction && last.direction != scale(direction, -1.0)) {
@@ -1603,6 +1645,7 @@ fn update_crush(
     if block.direction == Vec2::ZERO {
         world.platform_mut(block.platform).expect("platform above").lift_speed = [0.0; 2];
     }
+    block.face_time += clock.step;
     match block.phase {
         CrushPhase::Idle | CrushPhase::Finished => return,
         CrushPhase::StartAttack => {
@@ -1675,6 +1718,7 @@ fn update_crush(
             let impact_direction = block.direction;
             block.direction = Vec2::ZERO;
             block.phase = CrushPhase::ImpactWait(0.4);
+            block.face_time = 0.0;
             effects.push(Effect::Crushed {
                 entity_id: block.id,
                 area: current.offset(impact_direction.x as i32, impact_direction.y as i32),

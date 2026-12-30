@@ -55,6 +55,7 @@ const ZIP_WAIT_TIME: f32 = 0.5;
 /// happened in the [`World`] and, where applicable, to the [`Player`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    SwitchBurst(Vec2),
     Sound {
         event: &'static str,
         position: Vec2,
@@ -1211,6 +1212,7 @@ impl Platforms {
         // P_FireWhite uses one angle, one size and four particle samples.
         self.particles.draws += 32 * 6;
         let position = switch.position;
+        self.effects.push(Effect::SwitchBurst(position));
         self.effects.push(Effect::Sound {
             event: "event:/game/general/touchswitch_any",
             position,
@@ -2966,6 +2968,7 @@ mod tests {
         assert!(matches!(
             platforms.take_effects().as_slice(),
             [
+                Effect::SwitchBurst(_),
                 Effect::Sound { .. },
                 Effect::Sound {
                     event: "event:/game/general/touchswitch_last_oneshot",

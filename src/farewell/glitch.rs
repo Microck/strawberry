@@ -343,16 +343,17 @@ impl Glitch {
 
     /// `Glitch.Apply` on the 320x180 level target, twice as the original does.
     pub(crate) fn apply(&self, frame: &mut Frame) {
-        if self.value <= 0.0 {
-            return;
-        }
-        let timer = self.timer * 2.0;
-        let mut first = frame.pixels.clone();
-        let mut temp = vec![[0; 4]; WIDTH * HEIGHT];
-        distort_pass(&first, &mut temp, self.value, timer, self.seed);
-        distort_pass(&temp, &mut first, self.value, timer, self.seed);
-        frame.pixels = first;
+        apply(frame, self.value, self.timer, self.seed);
     }
+}
+
+pub(crate) fn apply(frame: &mut Frame, value: f32, timer: f32, seed: f32) {
+    if value <= 0.0 {
+        return;
+    }
+    let mut temp = vec![[0; 4]; WIDTH * HEIGHT];
+    distort_pass(&frame.pixels, &mut temp, value, timer * 2.0, seed);
+    distort_pass(&temp, &mut frame.pixels, value, timer * 2.0, seed);
 }
 
 fn frac(value: f32) -> f32 {
