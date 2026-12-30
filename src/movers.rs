@@ -497,6 +497,10 @@ impl Bumper {
             } else {
                 (Particle::Ambience, 8.0, angle)
             };
+            // What the particle takes: its place, size, flight and spin.
+            for _ in 0..7 {
+                random.next();
+            }
             effects.push(Effect::Particles {
                 kind,
                 count: 1,
@@ -919,6 +923,8 @@ pub struct Setup<'a> {
     pub walks_in: bool,
     /// The session's `do_not_load`.
     pub gone: &'a [EntityId],
+    /// The session's flag `disable_lightning`.
+    pub lightning_off: bool,
 }
 
 /// What decides how a bumper treats the player.
@@ -939,8 +945,6 @@ pub struct Movers {
     /// moves whoever got that depth first. That is the player only if they walked
     /// in, and only until something draws them at another depth for a while.
     player_leads: bool,
-    /// For looks alone.
-    random: Random,
     conveyor_plays: bool,
     /// Whether the player already clung to a wall at the last tick.
     was_climbing: bool,
@@ -960,7 +964,6 @@ impl Default for Movers {
             cars: Vec::new(),
             boosters: Vec::new(),
             player_leads: false,
-            random: Random::new(0),
             conveyor_plays: false,
             was_climbing: false,
             player_at: Vec2::ZERO,
@@ -979,6 +982,11 @@ impl Movers {
         };
         // The game seeds each room's random sequence with its name.
         let mut random = Random::new(room.name.encode_utf16().map(i32::from).sum());
+        let making = Making {
+            area: setup.area,
+            room: &room.name,
+            lightning_off: setup.lightning_off,
+        };
         let fiery = setup.core_mode == CoreMode::Hot;
         let is_there = |entity: &&Entity| {
             let mut gone = setup.gone.iter();
@@ -986,15 +994,17 @@ impl Movers {
         };
         for entity in room.entities.iter().filter(is_there) {
             let position = place(room, entity.position);
+            let mut own = random.clone();
+            pass_over(entity, making, &mut random);
             match entity.name.as_str() {
                 "bigSpinner" => {
                     let node = entity.nodes.first().map(|node| place(room, *node));
-                    let bumper = Bumper::new(entity.id, position, node, fiery, &mut random);
+                    let bumper = Bumper::new(entity.id, position, node, fiery, &mut own);
                     movers.bumpers.push(bumper);
                 }
                 "introCar" => {
                     let road = (setup.area == 0).then_some(room.bounds.x);
-                    movers.cars.push(IntroCar::new(world, position, road, &mut random));
+                    movers.cars.push(IntroCar::new(world, position, road, &mut own));
                 }
                 "sinkingPlatform" => {
                     let platform =
@@ -1033,7 +1043,7 @@ impl Movers {
                     booster.set_iced(setup.core_mode == CoreMode::Cold || flag("notCoreMode"));
                     movers.boosters.push(booster);
                 }
-                _ => pass_over(entity, &mut random),
+                _ => {}
             }
         }
         movers
@@ -1128,19 +1138,20 @@ impl Movers {
 
     /// Runs what comes before the player's update. `player` is `None` while
     /// they are dead. `clock` is how long the level has run, across rooms,
-    /// counting this tick.
+    /// counting this tick, and `random` is the level's stream.
     #[must_use]
     pub fn before_player(
         &mut self,
         world: &mut solids::World,
         mut player: Option<&mut Player>,
         clock: f32,
+        random: &mut Random,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
         for booster in &mut self.boosters {
             booster.follow(player.as_deref(), &mut effects);
             for tile in &mut booster.tiles {
-                tile.update(self.step, &mut self.random);
+                tile.update(self.step, random);
             }
         }
         let mut mover = Mover {
@@ -1150,7 +1161,7 @@ impl Movers {
             delta: self.step,
         };
         for platform in &mut self.platforms {
-            platform.update(&mut mover, clock, &mut self.random);
+            platform.update(&mut mover, clock, random);
         }
         if let Some(player) = &player {
             self.player_at = player.place();
@@ -1159,7 +1170,7 @@ impl Movers {
             self.player_leads(player);
         }
         if !self.player_leads {
-            self.update_bumpers(clock, &mut effects);
+            self.update_bumpers(clock, random, &mut effects);
         }
         effects
     }
@@ -1193,10 +1204,10 @@ impl Movers {
 
     /// Runs what comes after the player's update.
     #[must_use]
-    pub fn update(&mut self, clock: f32) -> Vec<Effect> {
+    pub fn update(&mut self, clock: f32, random: &mut Random) -> Vec<Effect> {
         let mut effects = Vec::new();
         if self.player_leads {
-            self.update_bumpers(clock, &mut effects);
+            self.update_bumpers(clock, random, &mut effects);
         }
         // Those that the player has just turned hot or cold.
         for booster in &mut self.boosters {
@@ -1233,9 +1244,9 @@ impl Movers {
         })
     }
 
-    fn update_bumpers(&mut self, clock: f32, effects: &mut Vec<Effect>) {
+    fn update_bumpers(&mut self, clock: f32, random: &mut Random, effects: &mut Vec<Effect>) {
         for bumper in &mut self.bumpers {
-            bumper.update(clock, self.step, &mut self.random, effects);
+            bumper.update(clock, self.step, random, effects);
         }
     }
 }
@@ -1248,18 +1259,52 @@ fn place(room: &Room, point: maps::Point) -> Vec2 {
     )
 }
 
+/// Farewell's number, the only chapter with lightning, fish and floating blocks.
+pub(crate) const FAREWELL: usize = 10;
+
+/// What a room's entities have in common when they are made.
+#[derive(Clone, Copy)]
+pub(crate) struct Making<'a> {
+    pub area: usize,
+    pub room: &'a str,
+    /// The session's flag `disable_lightning`.
+    pub lightning_off: bool,
+}
+
 /// Uses up the random numbers that the original does when it makes an entity.
 ///
-/// It makes a room's entities in map order on one random sequence, and where a
-/// bumper starts to sway is one of those numbers. This covers every entity that
-/// comes before a bumper in the game's maps. Those not listed use none.
-/// `floating` has its own list, for the rooms with its blocks.
-fn pass_over(entity: &Entity, random: &mut Random) {
+/// It makes a room's entities in map order on one random sequence, which starts
+/// from the room's name. Where a bumper starts to sway and when a spinner looks
+/// for the player are among those numbers, so they depend on every entity before
+/// them. This covers all that come before one of those, or before a fish, a
+/// floating block or lightning, in the game's maps. Those not listed use none.
+/// Whoever wants the numbers of an entity takes them from a copy of `random`.
+pub(crate) fn pass_over(entity: &Entity, making: Making, random: &mut Random) {
+    let Making { area, room, lightning_off } = making;
+    let flag = |key| entity.attributes.bool(key) == Some(true);
     let (columns, rows) = (entity.width / TILE_SIZE, entity.height / TILE_SIZE);
     let inner = (columns - 2).max(0) + (rows - 2).max(0);
+    let is_dusty = area == 3 || area == 7 && room.starts_with("d-");
+    // A dust creature's middle, sway, age, gaze, eyes and seed.
+    const DUST: i32 = 6;
     let draws = match entity.name.as_str() {
-        "fallingBlock" | "finalBossMovingBlock" | "infiniteStar" | "refill" => 1,
-        "dreamBlock" | "spinner" => 2,
+        "lightning" if lightning_off && !flag("perLevel") => 0,
+        "floatySpaceBlock" if flag("disableSpawnOffset") => 0,
+        "bigSpinner" | "cloud" | "eyebomb" | "fallingBlock" | "finalBossFallingBlock"
+        | "finalBossMovingBlock" | "floatySpaceBlock" | "infiniteStar" | "lightbeam"
+        | "lightning" | "refill" => 1,
+        "cliffside_flag" | "dreamBlock" => 2,
+        "floatingDebris" | "moonCreature" => 3,
+        "summitcloud" => 5,
+        // These also look around by themselves.
+        "spinner" if is_dusty => 1 + DUST + 2,
+        "spinner" => 2,
+        "rotateSpinner" | "trackSpinner" if area == 10 => 1,
+        "rotateSpinner" | "trackSpinner" if is_dusty => DUST,
+        // Its wave, and four numbers for each of ten cloths.
+        "cliffflag" | "clothesline" => 41,
+        // Its wave, and the end of each thread but the one it hangs by.
+        "cobweb" => entity.nodes.len() as i32,
         // A look for each tile of the four sides.
         "crushBlock" => 2 * inner,
         // A column for each tile that is not at the left or right, a row for
@@ -1267,18 +1312,27 @@ fn pass_over(entity: &Entity, random: &mut Random) {
         "bounceBlock" => 2 * ((columns - 2).max(0) * rows + (rows - 2).max(0) * columns),
         // Five numbers for each ray of light under a surface.
         "water" => {
-            let surfaces = 1 + i32::from(entity.attributes.bool("hasBottom") == Some(true));
+            let surfaces = 1 + i32::from(flag("hasBottom"));
             5 * surfaces * (f64::from(entity.width) * wide(0.2)) as i32
         }
+        // A position for each particle.
+        "seekerBarrier" => 2 * ((entity.width * entity.height + 15) / 16),
         "fireBarrier" | "iceBlock" => lava_draws(entity.width, entity.height),
         "risingLava" => lava_draws(400, 200),
         "sandwichLava" => 2 * lava_draws(400, 200),
         // Two for each place it retreats to. The strands come below.
         "tentacles" => 2 * (1 + entity.nodes.len() as i32),
+        // How far away it is. The lines in a wide one come below.
+        "bigWaterfall" => 1,
         _ => 0,
     };
     for _ in 0..draws {
         random.next();
+    }
+    if entity.name == "bigWaterfall" && entity.width > 16 {
+        for _ in 0..random.below(entity.width as usize / 16) {
+            random.next();
+        }
     }
     if entity.name == "tentacles" {
         // Seven for each strand, the third of which is its width. Strands go on
@@ -1381,7 +1435,7 @@ mod tests {
         let mut ticks = 0;
         while !movers.bumpers()[0].lit {
             assert_eq!(touch(&mut movers, &mut player, false), []);
-            let _ = movers.before_player(&mut world, None, CLOCK);
+            let _ = movers.before_player(&mut world, None, CLOCK, &mut Random::new(0));
             ticks += 1;
         }
         assert_eq!(ticks, 36);
@@ -1411,9 +1465,9 @@ mod tests {
             let mut movers = room_with(Some(bumper(false)), None);
             movers.player_leads = walks_in;
             let start = movers.bumpers()[0].position;
-            let _ = movers.before_player(&mut world, None, CLOCK);
+            let _ = movers.before_player(&mut world, None, CLOCK, &mut Random::new(0));
             assert_eq!(movers.bumpers()[0].position == start, walks_in);
-            let _ = movers.update(CLOCK);
+            let _ = movers.update(CLOCK, &mut Random::new(0));
             assert_ne!(movers.bumpers()[0].position, start);
         }
     }
@@ -1460,7 +1514,7 @@ mod tests {
             let mut input = PlayerInput::default();
             let mut heard = Vec::new();
             for _ in 0..60 {
-                let effects = movers.before_player(&mut world, Some(&mut player), CLOCK);
+                let effects = movers.before_player(&mut world, Some(&mut player), CLOCK, &mut Random::new(0));
                 heard.extend(sounds(&effects).into_iter().map(str::to_owned));
                 input.update(&Controls {
                     down: f32::from(u8::from(ducks)),
@@ -1474,7 +1528,7 @@ mod tests {
             assert!(movers.safe_ground_blocked(&world, player.hitbox()));
             sunk.push(top - 100);
             for _ in 0..200 {
-                let effects = movers.before_player(&mut world, None, CLOCK);
+                let effects = movers.before_player(&mut world, None, CLOCK, &mut Random::new(0));
                 heard.extend(sounds(&effects).into_iter().map(str::to_owned));
             }
             assert_eq!(world.platform(id).unwrap().rect.y, 100);

@@ -650,6 +650,11 @@ pub struct Controls {
     pub jump: bool,
     pub dash: bool,
     pub crouch_dash: bool,
+    /// Whether any key of the button went down on this tick. A second key counts
+    /// while the first one is still held.
+    pub jump_pressed: bool,
+    pub dash_pressed: bool,
+    pub crouch_dash_pressed: bool,
     pub grab: bool,
 }
 
@@ -664,8 +669,8 @@ struct Button {
 }
 
 impl Button {
-    fn update(&mut self, down: bool, disabled: bool, step: f32) {
-        self.pressed = down && !self.down && !disabled;
+    fn update(&mut self, down: bool, pressed: bool, disabled: bool, step: f32) {
+        self.pressed = ((down && !self.down) || pressed) && !disabled;
         self.down = down;
         self.held = down && !disabled;
         self.buffer -= step;
@@ -779,10 +784,16 @@ impl PlayerInput {
 
     pub fn update(&mut self, controls: &Controls) {
         let disabled = self.disabled.is_some();
-        self.jump.update(controls.jump, disabled, self.step);
-        self.dash.update(controls.dash, disabled, self.step);
-        self.crouch_dash
-            .update(controls.crouch_dash, disabled, self.step);
+        self.jump
+            .update(controls.jump, controls.jump_pressed, disabled, self.step);
+        self.dash
+            .update(controls.dash, controls.dash_pressed, disabled, self.step);
+        self.crouch_dash.update(
+            controls.crouch_dash,
+            controls.crouch_dash_pressed,
+            disabled,
+            self.step,
+        );
         self.grab = self.disabled.unwrap_or(controls.grab);
         if disabled {
             return;
@@ -1371,6 +1382,8 @@ enum OnHit {
 pub(crate) enum MotionParticle {
     Slide,
     Dash,
+    /// Off in a red bubble.
+    RedDash,
     SummitLand,
     SummitLaunch,
 }
@@ -3511,6 +3524,7 @@ impl Player {
 
     fn begin_red_dash<W: World>(&mut self, world: &W) {
         self.routine = Some(Routine::RedDashStarted);
+        self.motion_particle = Some(MotionParticle::RedDash);
         self.dash_announced = false;
         self.dash_started_on_ground = false;
         self.events.push(Event::Freeze(DASH_FREEZE));
@@ -5908,6 +5922,9 @@ mod tests {
         jump: false,
         dash: false,
         crouch_dash: false,
+        jump_pressed: false,
+        dash_pressed: false,
+        crouch_dash_pressed: false,
         grab: false,
     };
     const RIGHT: Controls = Controls { right: 1.0, ..NONE };
@@ -6026,6 +6043,44 @@ mod tests {
                 .unwrap()
         };
         assert_eq!((peak(1), peak(60)), (153, 133));
+    }
+
+    #[test]
+    fn a_second_key_presses_a_button_that_is_still_held() {
+        // Long enough for the first press to leave the buffer, and to land.
+        let mut game = Game::new(&[FLOOR], (100, 160));
+        game.tick(NONE);
+        game.hold(90, JUMP);
+        assert!(game.player.on_ground());
+        game.events.clear();
+        game.tick(JUMP);
+        assert!(!game.jumped(Jump::Normal), "holding on is no press");
+        game.tick(Controls { jump_pressed: true, ..JUMP });
+        assert!(game.jumped(Jump::Normal));
+
+        for (held, again) in [
+            (DASH, Controls { dash_pressed: true, ..DASH }),
+            (
+                Controls { crouch_dash: true, ..NONE },
+                Controls { crouch_dash: true, crouch_dash_pressed: true, ..NONE },
+            ),
+        ] {
+            let mut game = Game::new(&[FLOOR], (100, 160));
+            game.tick(NONE);
+            game.hold(90, held);
+            assert_eq!(game.player.state(), State::Normal);
+            game.tick(held);
+            assert_eq!(game.player.state(), State::Normal, "holding on is no press");
+            game.tick(again);
+            assert_eq!(game.player.state(), State::Dash);
+        }
+
+        // A scene that has the controls takes the second press, too.
+        let mut input = PlayerInput::default();
+        input.update(&JUMP);
+        input.disable(false);
+        input.update(&Controls { jump_pressed: true, ..JUMP });
+        assert!(!input.jump_pressed());
     }
 
     #[test]

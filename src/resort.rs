@@ -2279,6 +2279,12 @@ impl Boss {
 }
 
 impl Stage {
+    /// Starts a scene on the next tick, after the player moves.
+    fn queue_scene(&mut self, scene: Cutscene, script: Script) {
+        self.coming = Some(scene);
+        self.late.push(script);
+    }
+
     /// What happens when the player's own move brings them to him.
     fn touch_boss(&mut self) {
         let (Some(boss), Some(body)) = (&mut self.boss, &mut self.body) else {
@@ -2544,6 +2550,14 @@ enum Cue {
     GivePhone,
 }
 
+/// How the suite's ceiling goes.
+enum Opening {
+    /// Badeline breaks through it.
+    Smashed,
+    /// The scene was skipped, so it is just gone.
+    Skipped,
+}
+
 /// Everything the scripts share.
 struct Stage {
     texts: Rc<Texts>,
@@ -2631,10 +2645,12 @@ struct Stage {
     night: f32,
     cleared: [bool; 3],
     doors_open: bool,
-    /// Badeline is through the ceiling.
-    breaks_ceiling: bool,
+    /// Set for the tick in which the ceiling goes.
+    opening: Option<Opening>,
 
     cutscene: Option<Cutscene>,
+    /// The scene whose script starts with the next tick.
+    coming: Option<Cutscene>,
     textbox: Option<Textbox>,
     cues: &'static [Cue],
     /// The textbox opened this tick, so it starts on the next.
@@ -3987,7 +4003,7 @@ fn end_suite(stage: &Shared, skipped: bool) {
                 mirror.smashed = true;
                 mirror.shards = true;
             }
-            stage.breaks_ceiling = true;
+            stage.opening = Some(Opening::Skipped);
             if let Some(oshiro) = &mut stage.oshiro {
                 oshiro.animation.play(&OSHIRO_ON_GROUND);
             }
@@ -4148,7 +4164,7 @@ async fn ram_ceiling(stage: &Shared, from: Point) {
         stage.badeline(|her| her.position = lerp_point(from, to, cube_out(progress)));
     };
     stage.over(1.0 / 6.0, step).await;
-    stage.get().breaks_ceiling = true;
+    stage.get().opening = Some(Opening::Smashed);
     stage.badeline(|her| her.moves.play("idle"));
     let step = |progress| {
         stage.badeline(|her| her.position = lerp_point(to, from, cube_out(progress)));
@@ -5464,7 +5480,8 @@ impl Resort {
             time_rate: 1.0,
             lighting: BASE_LIGHTING,
             lighting_add: session.lighting_alpha_add,
-            usual_lighting: BASE_LIGHTING,
+            // What the lobby goes back to if its scene is skipped before it starts.
+            usual_lighting: 0.0,
             layers: [None; 2],
             body: None,
             backwards: false,
@@ -5514,8 +5531,9 @@ impl Resort {
             night: 0.0,
             cleared: CLEARED_FLAGS.map(|flag| session.flag(flag)),
             doors_open: session.flag(DOOR_OPEN_FLAG),
-            breaks_ceiling: false,
+            opening: None,
             cutscene: None,
+            coming: None,
             textbox: None,
             cues: &[],
             fresh_textbox: false,
@@ -5584,13 +5602,19 @@ impl Resort {
     /// Returns false for events that are not this chapter's.
     pub fn begin(&mut self, event: Event) -> bool {
         let stage = self.stage.clone();
-        let scene: Script = match event {
-            Event::Guestbook => Box::pin(read(stage, Cutscene::Guestbook, Line::Guestbook)),
-            Event::Diary => Box::pin(read(stage, Cutscene::Diary, Line::Diary)),
-            Event::Memo => Box::pin(read_memo(stage)),
+        let (scene, script): (Cutscene, Script) = match event {
+            Event::Guestbook => {
+                let scene = Cutscene::Guestbook;
+                (scene, Box::pin(read(stage, scene, Line::Guestbook)))
+            }
+            Event::Diary => {
+                let scene = Cutscene::Diary;
+                (scene, Box::pin(read(stage, scene, Line::Diary)))
+            }
+            Event::Memo => (Cutscene::Memo, Box::pin(read_memo(stage))),
             _ => return false,
         };
-        self.stage.get().late.push(scene);
+        self.stage.get().queue_scene(scene, script);
         true
     }
 
@@ -5647,8 +5671,8 @@ impl Resort {
                     angle: None,
                 },
             ]);
-            let tidies = Box::pin(tidy_up(self.stage.clone(), color));
-            stage.late.push(tidies);
+            // The switch has its turn after the player, still in this tick.
+            self.late.push(Box::pin(tidy_up(self.stage.clone(), color)));
         }
         Some(DashCollision::Normal)
     }
@@ -5673,6 +5697,7 @@ impl Resort {
             let stage = &mut *self.stage.get();
             self.early.append(&mut stage.early);
             self.late.append(&mut stage.late);
+            stage.coming = None;
             stage.look(player, world);
             stage.update_doors(world);
             stage.update_people();
@@ -5797,6 +5822,7 @@ impl Resort {
         stage.early.clear();
         stage.sways.clear();
         stage.late.clear();
+        stage.coming = None;
         stage.textbox = None;
     }
 
@@ -5820,21 +5846,23 @@ impl Resort {
         let listener = stage.update_talker();
         match scene {
             Some(scene @ (Cutscene::Hallway | Cutscene::Hallway2)) => {
-                stage
-                    .late
-                    .push(Box::pin(meet_in_hallway(shared.clone(), scene)));
+                stage.queue_scene(scene, Box::pin(meet_in_hallway(shared.clone(), scene)));
             }
             Some(Cutscene::Clutter) => {
-                stage.late.push(Box::pin(discuss_clutter(shared.clone())));
+                stage.queue_scene(Cutscene::Clutter, Box::pin(discuss_clutter(shared.clone())));
             }
-            Some(Cutscene::Breakdown) => stage.late.push(Box::pin(break_down(shared.clone()))),
-            Some(Cutscene::TheoEscape) => stage.late.push(Box::pin(meet_theo(shared.clone()))),
+            Some(Cutscene::Breakdown) => {
+                stage.queue_scene(Cutscene::Breakdown, Box::pin(break_down(shared.clone())));
+            }
+            Some(Cutscene::TheoEscape) => {
+                stage.queue_scene(Cutscene::TheoEscape, Box::pin(meet_theo(shared.clone())));
+            }
             _ => {}
         }
         match listener {
             Some(Listener::Lobby) => {
                 stage.talker = None;
-                stage.late.push(Box::pin(meet_in_lobby(shared)));
+                stage.queue_scene(Cutscene::Lobby, Box::pin(meet_in_lobby(shared)));
             }
             Some(Listener::Clutter) => {
                 stage.expects_talk = false;
@@ -5846,7 +5874,7 @@ impl Resort {
                     stage.talker = None;
                     stage.early.push(Box::pin(chat_about_clutter(shared)));
                 } else {
-                    stage.late.push(Box::pin(discuss_clutter(shared)));
+                    stage.queue_scene(Cutscene::Clutter, Box::pin(discuss_clutter(shared)));
                 }
             }
             Some(Listener::Suite) => {
@@ -5922,7 +5950,7 @@ impl Resort {
     /// What closes each tick, even while a scene is being skipped.
     fn finish(&self, world: &mut World, traversal: &mut Traversal) -> Vec<Action> {
         let stage = &mut *self.stage.get();
-        if std::mem::take(&mut stage.breaks_ceiling) {
+        if let Some(opening) = stage.opening.take() {
             // The suite has just the one. It may be broken already.
             let ceiling = traversal.objects().find_map(|object| match object {
                 Object::DashBlock(block) => Some(block.platform),
@@ -5930,7 +5958,12 @@ impl Resort {
             });
             let whole = |id: &PlatformId| world.platform(*id).is_some_and(|it| it.collidable);
             if let Some(ceiling) = ceiling.filter(whole) {
-                traversal.dashed_into(world, ceiling);
+                match opening {
+                    Opening::Smashed => {
+                        traversal.dashed_into(world, ceiling);
+                    }
+                    Opening::Skipped => traversal.drop_dash_block(world, ceiling),
+                }
             }
         }
         stage.sync_solids(world);
@@ -5984,6 +6017,20 @@ impl Resort {
 
     pub fn bring_theo(&mut self, theo: Theo) {
         self.stage.get().theo.get_or_insert(theo);
+    }
+
+    /// Lets a scene that the last tick asked for begin before the level looks at
+    /// the pause button, so that the pause menu offers to skip it. Its script
+    /// still starts with the tick. Some begin with the room, and can be skipped
+    /// before their first tick has seen the player.
+    pub fn open_scene(&mut self, player: &Player, world: &World) {
+        let stage = &mut *self.stage.get();
+        if stage.body.is_none() {
+            stage.look(player, world);
+        }
+        if let Some(scene) = stage.coming.take() {
+            stage.cutscene = Some(scene);
+        }
     }
 
     /// Starts to skip the running scene, as the pause menu offers. Returns

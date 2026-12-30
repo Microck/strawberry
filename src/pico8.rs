@@ -84,10 +84,10 @@ impl Pad {
             if input.held.has(button) {
                 1.0
             } else {
-                (axis / i16::MAX as f32).clamp(0.0, 1.0)
+                axis.max(0.0)
             }
         };
-        let (x, y) = (input.stick.0 as f32, input.stick.1 as f32);
+        let (x, y) = input.stick_position();
         let mut controls = Controls {
             left: direction(Button::Left, -x),
             right: direction(Button::Right, x),

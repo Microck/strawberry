@@ -128,6 +128,9 @@ pub struct Visitor {
     /// Whether that ground is safe to collect berries on. Falling blocks are
     /// accounted for here, so the caller need not know about them.
     pub on_safe_ground: bool,
+    /// Flying up into a room, which the player does in front of everything and
+    /// so after everything: the berries only know the ground of a tick ago.
+    pub flies_in: bool,
     /// Started a dash this tick, which scares winged berries away.
     pub dashed: bool,
     pub dashes: i32,
@@ -602,6 +605,8 @@ enum Fall {
 #[derive(Clone, Debug)]
 pub struct FallingBlock {
     pub id: PlatformId,
+    /// Its number in the map.
+    entity: i32,
     /// Tileset, as in the room's terrain.
     pub tile: char,
     /// Drawn behind everything else.
@@ -1611,6 +1616,8 @@ pub struct Entities {
     trail: Vec<Point>,
     combo: u32,
     combo_timer: f32,
+    /// Whether the player stood where berries can be collected.
+    was_safe: bool,
     /// Seconds since the room was loaded.
     time: f32,
     /// Areas that stop berries from being collected.
@@ -1647,6 +1654,7 @@ impl Entities {
             trail: train.trail,
             combo: train.combo,
             combo_timer: train.combo_timer,
+            was_safe: false,
             time: 0.0,
             berry_blockers: areas(room, &room.entities, "blockField"),
             golden_goals: areas(room, &room.triggers, "goldenBerryCollectTrigger"),
@@ -1777,6 +1785,7 @@ impl Entities {
                 );
                 self.blocks.push(FallingBlock {
                     id,
+                    entity: entity.id,
                     tile,
                     behind: flag("behind", false),
                     shaking: false,
@@ -1995,6 +2004,33 @@ impl Entities {
         });
         let spring = springs.nth(index).expect("no such spring");
         spring.recoil(&mut self.blocks)
+    }
+
+    /// Sets off the first falling block that is in `area`, which a Kevin has run
+    /// into. Call it after [`Entities::update`]. `is_later` tells of an entity of
+    /// the map whether its turn is still to come after the Kevin's: such a block
+    /// begins in this tick, others in the next.
+    #[must_use]
+    pub fn crush(
+        &mut self,
+        area: Rect,
+        world: &World,
+        is_later: impl FnOnce(i32) -> bool,
+    ) -> Vec<Effect> {
+        let mut effects = Effects(Vec::new());
+        for block in &mut self.blocks {
+            let platform = world.platform(block.id);
+            let Some(platform) = platform.filter(|it| it.collidable && it.rect.overlaps(area))
+            else {
+                continue;
+            };
+            block.triggered = true;
+            if block.fall == Fall::Waiting && is_later(block.entity) {
+                block.start_shaking(platform.rect, &mut effects);
+            }
+            break;
+        }
+        effects.0
     }
 
     /// All spikes that are shown, for the player's own movement rules. Spikes
@@ -2301,7 +2337,9 @@ impl Entities {
         if self.combo_timer <= 0.0 {
             self.combo = 0;
         }
-        let safe = visitor.is_some_and(|visitor| self.is_safe(world, visitor));
+        let is_safe = visitor.is_some_and(|visitor| self.is_safe(world, visitor));
+        let was_safe = std::mem::replace(&mut self.was_safe, is_safe);
+        let safe = is_safe && (was_safe || !visitor.is_some_and(|visitor| visitor.flies_in));
         for index in 0..self.berries.len() {
             if !self.berries[index].gone {
                 self.update_berry(index, visitor, safe, &mut effects);
@@ -2782,6 +2820,7 @@ mod tests {
             grip: Grip::Feet,
             on_ground: false,
             on_safe_ground: false,
+            flies_in: false,
             dashed: false,
             dashes: 1,
             max_dashes: 1,
@@ -3344,7 +3383,7 @@ mod tests {
         let mut sky = crate::summit::Sky::default();
         sky.begin_tick(0.1, DELTA / 2.0, false);
         let mut expected = sky.random.clone();
-        sky.refill_glow(entities.objects());
+        sky.consume(sky.refill_glow(entities.objects()));
         for _ in 0..6 {
             expected.next();
         }
@@ -3354,13 +3393,13 @@ mod tests {
         };
         crystal.respawn_timer = DELTA;
         entities.before_player();
-        sky.refill_glow(entities.objects());
+        sky.consume(sky.refill_glow(entities.objects()));
         assert_eq!(sky.random.next(), expected.next());
         entities.update(&mut world, None);
         let mut player = visitor(50, 105);
         player.dashes = 0;
         entities.touch(&world, &player);
-        sky.refill_glow(entities.objects());
+        sky.consume(sky.refill_glow(entities.objects()));
         assert_eq!(sky.random.next(), expected.next());
     }
 
@@ -3802,5 +3841,40 @@ mod tests {
         next.update(&mut solids, None);
         assert!(next.global_train().berries.is_empty());
         assert_eq!(next.into_train().berries.len(), 2);
+    }
+
+    #[test]
+    fn berries_learn_of_the_ground_a_tick_late_from_who_flies_in() {
+        let ticks = [false, true].map(|flies_in| {
+            let mut world = world(Some(160));
+            let mut entities = load(&[placed("strawberry", 50, 100)], &mut world);
+            for _ in 0..60 {
+                tick(&mut entities, &mut world, &visitor(50, 105));
+            }
+            let landed = Visitor {
+                flies_in,
+                ..grounded(50, 160)
+            };
+            wait_for(&mut entities, &mut world, &landed, is_collected).0
+        });
+        assert_eq!(ticks[1], ticks[0] + 1);
+    }
+
+    #[test]
+    fn a_kevin_sets_off_the_falling_block_in_its_way() {
+        for is_later in [false, true] {
+            let mut world = world(Some(160));
+            let list = [placed("fallingBlock", 40, 40).size(24, 16)];
+            let mut entities = load(&list, &mut world);
+            let beside = Rect::new(ROOM.x + 80, 40, 8, 8);
+            assert_eq!(entities.crush(beside, &world, |_| is_later), []);
+            assert!(!entities.blocks()[0].triggered);
+            let area = Rect::new(ROOM.x + 60, 40, 8, 8);
+            let _ = entities.crush(area, &world, |_| is_later);
+            assert_eq!(entities.blocks()[0].shaking, is_later);
+            let (_, effect) =
+                wait_for(&mut entities, &mut world, &visitor(200, 40), is_block_moved);
+            assert!(is_block_moved(&effect));
+        }
     }
 }

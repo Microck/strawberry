@@ -92,7 +92,7 @@ const VOID_PADDING: f32 = 32.0;
 /// How dark a dark room still is once Theo has been seen.
 const SOFT_DARK: f32 = 0.3;
 
-const WALK_SPEED: f32 = 64.0;
+pub(crate) const WALK_SPEED: f32 = 64.0;
 
 const VIEW: (f32, f32) = (320.0, 180.0);
 
@@ -188,7 +188,7 @@ pub struct Input {
 /// How the player comes into the room.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Arrival {
-    /// Lies asleep at the spawn point and gets up.
+    /// Lies asleep at the spawn point and gets up: `Player::waking_up`.
     pub wakes_up: bool,
     pub cover: Cover,
 }
@@ -243,6 +243,15 @@ pub enum Action {
     StartDummy,
     StopDummy,
     PlacePlayer((i32, i32)),
+    /// `Player::walk_dummy`, for the coming tick.
+    WalkPlayer(Facing),
+    /// Lets friction stop them.
+    EndWalk,
+    /// Stops them at once, at this x if they went past it.
+    EndExactWalk(Option<i32>),
+    /// Puts the player on the ground here, at rest. The part of a pixel that
+    /// they have yet to move sideways stays.
+    SettlePlayer((i32, i32)),
     FacePlayer(Facing),
     PlayerAnimation(&'static str),
     /// Move the player by whole pixels, already checked against solids.
@@ -782,17 +791,6 @@ impl Puppet {
             animates: true,
             falls: true,
             mode: Mode::Dummy,
-        }
-    }
-
-    /// Lies still.
-    fn asleep(body: &Body) -> Puppet {
-        Puppet {
-            speed: Vec2::ZERO,
-            animation: "asleep",
-            animates: false,
-            falls: false,
-            ..Puppet::new(body)
         }
     }
 
@@ -1527,8 +1525,6 @@ struct Stage {
     puppet: Option<Puppet>,
     /// A forced pose while the actual player still takes each movement turn.
     player_animation: Option<&'static str>,
-    /// The player lies asleep as the room loads.
-    sleeps: bool,
     release: Option<Release>,
     settles: Option<Settle>,
     /// Put the camera where it belongs for the player, after that.
@@ -1577,6 +1573,8 @@ struct Stage {
     mirrors: Vec<Mirror>,
 
     cutscene: Option<Cutscene>,
+    /// The scene whose script starts with the next tick.
+    coming: Option<Cutscene>,
     textbox: Option<Textbox>,
     cues: &'static [Cue],
     /// The textbox opened this tick, so it starts on the next.
@@ -1747,6 +1745,42 @@ impl Shared {
     }
 
     // The player
+
+    /// Walks the player themselves, whom [`Action::StartDummy`] has stopped, to
+    /// within four pixels of `x`, or to a wall.
+    async fn walk_player_to(&self, x: f32) {
+        let offset = || x - self.body().x;
+        if offset().abs() <= 4.0 {
+            return;
+        }
+        let side = sign(offset());
+        let facing = facing(side);
+        while offset().abs() > 4.0 && !self.body().wall(side) {
+            self.act(Action::WalkPlayer(facing));
+            frame().await;
+        }
+        self.act(Action::EndWalk);
+    }
+
+    /// The same, but to `x` itself.
+    async fn walk_player_to_exactly(&self, x: i32) {
+        let offset = || x as f32 - self.body().x;
+        let side = sign(offset());
+        if side == 0 {
+            return;
+        }
+        let facing = facing(side);
+        let mut snap = None;
+        while offset() != 0.0 && !self.body().wall(side) {
+            if sign(offset()) != side {
+                snap = Some(x);
+                break;
+            }
+            self.act(Action::WalkPlayer(facing));
+            frame().await;
+        }
+        self.act(Action::EndExactWalk(snap));
+    }
 
     /// Walks to within four pixels of `x`, or to a wall.
     async fn walk_to(&self, x: f32) {
@@ -1981,9 +2015,10 @@ impl Shared {
 }
 
 async fn see_theo_in_mirror(stage: Shared) {
-    stage.begin(Cutscene::TheoInMirror);
+    stage.get().cutscene = Some(Cutscene::TheoInMirror);
+    stage.act(Action::StartDummy);
     let theo = stage.theo(|theo| theo.position);
-    nested(stage.walk_to(theo.x - 16.0)).await;
+    nested(stage.walk_player_to(theo.x - 16.0)).await;
     stage.wait(0.5).await;
     stage.theo(|theo| theo.scale_x = -1.0);
     stage.wait(0.25).await;
@@ -1992,15 +2027,12 @@ async fn see_theo_in_mirror(stage: Shared) {
     stage.spawn(async move { leaves.move_theo(theo.x + 64.0).await });
     stage.wait(0.4).await;
     let x = stage.get().mark.x as i32;
-    nested(stage.walk_to_exactly(x, false)).await;
+    nested(stage.walk_player_to_exactly(x)).await;
     end_theo_in_mirror(&stage);
 }
 
 fn end_theo_in_mirror(stage: &Shared) {
-    let y = stage.puppet(|puppet| {
-        puppet.speed = Vec2::ZERO;
-        puppet.position().1
-    });
+    let y = stage.body().y as i32;
     {
         let stage = &mut *stage.get();
         stage.settles = Some(Settle {
@@ -2374,27 +2406,6 @@ async fn leave_void(stage: Shared) {
     stage.anxiety = 0.0;
 }
 
-// ---------------------------------------------------------------------------
-// Awake again, with Badeline ahead
-// ---------------------------------------------------------------------------
-
-async fn wake_up(stage: Shared) {
-    stage.wait(0.5).await;
-    stage.play("wakeUp");
-    let mut animation = Animation::new(&PLAYER_WAKES);
-    frame().await;
-    loop {
-        animation.update(stage.delta());
-        if animation.done {
-            break;
-        }
-        frame().await;
-    }
-    frame().await;
-    stage.wait(0.2).await;
-    stage.get().release = Some(Release::Free);
-}
-
 /// The fall into the temple's depths, and Badeline's first flight.
 async fn lead_down(stage: Shared) {
     let lair = stage.get().lair;
@@ -2447,7 +2458,8 @@ async fn lead_on(stage: Shared, first: usize) {
             frame().await;
         }
         stage.get().talking = true;
-        stage.spawn(talk_with_badeline(stage.clone(), index));
+        let talk = Box::pin(talk_with_badeline(stage.clone(), index));
+        stage.get().queue_scene(Cutscene::Badeline(index), talk);
         frame().await;
         while stage.get().talking {
             frame().await;
@@ -2935,6 +2947,12 @@ impl Host for Talk<'_> {
 // ---------------------------------------------------------------------------
 
 impl Stage {
+    /// Starts a scene on the next tick, after the player moves.
+    fn queue_scene(&mut self, scene: Cutscene, script: Script) {
+        self.coming = Some(scene);
+        self.late.push(script);
+    }
+
     fn take_input(&mut self, input: Input) {
         self.input = input;
         self.camera = input.camera;
@@ -3719,7 +3737,6 @@ impl Temple {
             body: None,
             puppet: None,
             player_animation: None,
-            sleeps: arrival.wakes_up,
             release: None,
             settles: None,
             snaps_camera: false,
@@ -3755,6 +3772,7 @@ impl Temple {
             eyes: Vec::new(),
             mirrors: Vec::new(),
             cutscene: None,
+            coming: None,
             textbox: None,
             cues: &[],
             fresh_textbox: false,
@@ -3803,9 +3821,6 @@ impl Temple {
         stage.start(session.flag(ENTRANCE_FLAG), |index| {
             session.flag(BADELINE_FLAGS[index])
         });
-        if arrival.wakes_up {
-            stage.spawn(wake_up(stage.clone()));
-        }
         let skip = (arrival.cover == Cover::Skip).then(|| -> Script {
             stage.start_fade(0.25, false);
             let mut now = stage.get();
@@ -3844,15 +3859,23 @@ impl Temple {
         let has_crystal = stage.get().crystal.is_some();
         let has_phone = stage.get().phone.is_some();
         let has_mirror = !stage.get().mirrors.is_empty();
-        let scene: Script = match event {
-            Event::TheoPhone if has_phone => Box::pin(find_phone(stage)),
-            Event::SeeTheo if has_crystal => Box::pin(see_theo(stage, Cutscene::SeeTheo)),
-            Event::SeeTheoAgain if has_crystal => Box::pin(see_theo(stage, Cutscene::SeeTheoAgain)),
-            Event::FindTheo if has_crystal => Box::pin(find_theo(stage)),
-            Event::TempleReflection if has_mirror => Box::pin(face_reflection(stage)),
+        let (scene, script): (Cutscene, Script) = match event {
+            Event::TheoPhone if has_phone => (Cutscene::Phone, Box::pin(find_phone(stage))),
+            Event::SeeTheo if has_crystal => {
+                let scene = Cutscene::SeeTheo;
+                (scene, Box::pin(see_theo(stage, scene)))
+            }
+            Event::SeeTheoAgain if has_crystal => {
+                let scene = Cutscene::SeeTheoAgain;
+                (scene, Box::pin(see_theo(stage, scene)))
+            }
+            Event::FindTheo if has_crystal => (Cutscene::FoundTheo, Box::pin(find_theo(stage))),
+            Event::TempleReflection if has_mirror => {
+                (Cutscene::Reflection, Box::pin(face_reflection(stage)))
+            }
             _ => return false,
         };
-        self.stage.get().late.push(scene);
+        self.stage.get().queue_scene(scene, script);
         true
     }
 
@@ -3933,9 +3956,6 @@ impl Temple {
                 }
                 stage.find_switches(platforms);
                 stage.look(player, world);
-                if stage.sleeps {
-                    stage.puppet = stage.body.as_ref().map(Puppet::asleep);
-                }
             }
         }
         if self.skip.is_some() {
@@ -3957,6 +3977,7 @@ impl Temple {
             let stage = &mut *self.stage.get();
             self.early.append(&mut stage.early);
             self.late.append(&mut stage.late);
+            stage.coming = None;
             let wave = stage.coming_wave.take();
             stage.waves.extend(wave);
             stage.update_figures();
@@ -4052,8 +4073,8 @@ impl Temple {
         {
             theo.met = true;
             stage.mark = shifted(theo.position, 24.0, 0.0);
-            let scene = see_theo_in_mirror(self.stage.clone());
-            stage.late.push(Box::pin(scene));
+            let script = Box::pin(see_theo_in_mirror(self.stage.clone()));
+            stage.queue_scene(Cutscene::TheoInMirror, script);
         }
     }
 
@@ -4074,8 +4095,7 @@ impl Temple {
             .overlaps(body.hurtbox)
         {
             portal.open = false;
-            let scene = enter_mirror(self.stage.clone());
-            stage.late.push(Box::pin(scene));
+            stage.queue_scene(Cutscene::Portal, Box::pin(enter_mirror(self.stage.clone())));
         }
         if let Some(seeker) = &stage.seeker
             && seeker.actor.rect.overlaps(body.hurtbox)
@@ -4123,12 +4143,15 @@ impl Temple {
             holdables.arm_pedestal(world);
         }
         if std::mem::take(&mut stage.shatters) {
-            holdables.shatter_theo();
+            holdables.shatter_theo(stage.delta);
         }
-        if let (Some(to), Some(puppet)) = (stage.settles.take(), &mut stage.puppet) {
+        if let Some(to) = stage.settles.take() {
             let mut rect = standing(to.x, to.y);
             world.slide(&mut rect, Axis::Y, to.drop, true);
-            puppet.actor.rect = rect;
+            match &mut stage.puppet {
+                Some(puppet) => puppet.actor.rect = rect,
+                None => stage.actions.push(Action::SettlePlayer((to.x, rect.bottom()))),
+            }
         }
         if std::mem::take(&mut stage.ends_rescue) {
             holdables.finish_rescue(world);
@@ -4173,6 +4196,16 @@ impl Temple {
     pub fn update_transition(&mut self, progress: f32) {
         if let Some(her) = &mut self.stage.get().badeline {
             her.alpha = 1.0 - (progress * 2.0).min(1.0);
+        }
+    }
+
+    /// Lets a scene that the last tick asked for begin before the level looks at
+    /// the pause button, so that the pause menu offers to skip it. Its script
+    /// still starts with the tick.
+    pub fn open_scene(&mut self) {
+        let stage = &mut *self.stage.get();
+        if let Some(scene) = stage.coming.take() {
+            stage.cutscene = Some(scene);
         }
     }
 

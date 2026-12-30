@@ -16,12 +16,30 @@
 
 use crate::geometry::Hitbox;
 use crate::maps::{Point, Room};
+use crate::movers::{Making, pass_over};
 use crate::player::{Facing, Player, State, Vec2, vec2};
 use crate::runtime::{Random, calc};
 use crate::save::CoreMode;
 use crate::solids::{Axis, PlatformId, PlatformKind, Rect, World};
 
-pub const DELTA: f32 = 0.016_666_7;
+/// The level's time as a tick begins its work.
+#[derive(Clone, Copy, Debug)]
+pub struct Clock {
+    /// How long the level has run, across rooms, counting this tick.
+    pub now: f32,
+    /// How long this tick is, which is shorter in slow motion.
+    pub step: f32,
+}
+
+impl Clock {
+    fn beats(self, period: f32) -> bool {
+        calc::scene_interval(self.now, self.step, period)
+    }
+
+    fn beats_from(self, period: f32, offset: f32) -> bool {
+        calc::scene_interval_from(self.now, self.step, period, offset)
+    }
+}
 
 const SPINNER_RADIUS: f32 = 6.0;
 const ROTATION_TIME: f32 = 1.8;
@@ -146,6 +164,17 @@ pub enum Effect {
     },
     Rumble {
         strong: bool,
+    },
+    /// A Kevin has gone through this dash block, which nobody can touch any more.
+    /// It flies apart from `center`.
+    DashBlockBroken {
+        id: PlatformId,
+        center: Point,
+    },
+    /// A Kevin has run into what is here. A falling block there begins to fall.
+    Crushed {
+        entity_id: i32,
+        area: Rect,
     },
     Particles {
         kind: ParticleKind,
@@ -274,20 +303,25 @@ struct Attachment {
     offset: Point,
 }
 
+const BOTH: &[PlatformKind] = &[PlatformKind::Solid, PlatformKind::OneWay];
+
 impl Attachment {
     /// Finds a real platform, never terrain (`SolidTiles.AllowStaticMovers` is
     /// false). `offset` is the entity position relative to that platform.
     /// `outside` is for `CollideCheckOutside`: the fixture must not already
     /// overlap the platform, and `probe` is where its entity position moves.
+    /// `kinds` are those that this entity rides at all.
     fn find(
         world: &World,
+        kinds: &[PlatformKind],
         position: Point,
         collider_at: impl Fn(Point, Rect) -> bool,
         probe: Point,
         one_way_outside: bool,
         outside: bool,
     ) -> Option<Self> {
-        world.platforms().iter().find_map(|platform| {
+        let platforms = world.platforms().iter();
+        platforms.filter(|platform| kinds.contains(&platform.kind)).find_map(|platform| {
             let collides = |at| collider_at(at, platform.rect);
             let riding = match platform.kind {
                 PlatformKind::Solid => collides(probe) && (!outside || !collides(position)),
@@ -314,6 +348,52 @@ impl Attachment {
     }
 }
 
+/// A dust creature's looks, as far as they matter to others: its blinks take
+/// numbers from the level's random stream.
+#[derive(Clone, Debug, Default)]
+struct Dust {
+    /// It grows its nodes and eyes when it first comes into view.
+    shown: bool,
+    has_eyes: bool,
+    blink: Blink,
+    /// Until the next step of the blink.
+    wait: f32,
+}
+
+/// What the eyes do next.
+#[derive(Clone, Copy, Debug, Default)]
+enum Blink {
+    #[default]
+    Wait,
+    ShutLeft,
+    ShutRight,
+}
+
+impl Dust {
+    fn new(has_eyes: bool) -> Dust {
+        Dust {
+            has_eyes,
+            ..Dust::default()
+        }
+    }
+
+    fn update(&mut self, in_view: bool, step: f32, random: &mut Random) {
+        if !self.shown {
+            self.shown = in_view;
+        } else if self.has_eyes {
+            if self.wait > 0.0 {
+                self.wait -= step;
+                return;
+            }
+            (self.wait, self.blink) = match self.blink {
+                Blink::Wait => (2.0 + random.unit() * 1.5, Blink::ShutLeft),
+                Blink::ShutLeft => (0.02 + random.unit() * 0.05, Blink::ShutRight),
+                Blink::ShutRight => (0.25, Blink::Wait),
+            };
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct StaticSpinner {
     id: i32,
@@ -323,10 +403,9 @@ struct StaticSpinner {
     attachment: Option<Attachment>,
     mover_enabled: bool,
     visible: bool,
-    established: bool,
+    dust: Dust,
     collidable: bool,
     interval_offset: f32,
-    random_seed: i32,
     removed: bool,
 }
 
@@ -339,6 +418,7 @@ struct RotateSpinner {
     length: f32,
     rotation: f32,
     clockwise: bool,
+    dust: Dust,
     moving: bool,
     falling: bool,
     attachment: Option<Attachment>,
@@ -357,6 +437,7 @@ struct TrackSpinner {
     percent: f32,
     up: bool,
     pause: f32,
+    dust: Dust,
     moving: bool,
     has_started: bool,
     trail: bool,
@@ -377,7 +458,6 @@ enum CrushPhase {
     Attacking,
     ImpactWait(f32),
     Returning,
-    ReturnYield,
     WaypointWait(f32),
     Finished,
 }
@@ -535,11 +615,13 @@ impl View {
             && at.y < self.bottom() + 16.0
     }
 
+    /// Dust goes by the edges of the picture, which are whole pixels.
     fn contains_dust(self, at: Point) -> bool {
-        at.x + 16.0 >= self.position.x
-            && at.y + 16.0 >= self.position.y
-            && at.x - 16.0 <= self.right()
-            && at.y - 16.0 <= self.bottom()
+        let (left, top) = (self.position.x.floor(), self.position.y.floor());
+        at.x + 16.0 >= left
+            && at.y + 16.0 >= top
+            && at.x - 16.0 <= left + self.size.0
+            && at.y - 16.0 <= top + self.size.1
     }
 }
 
@@ -549,7 +631,6 @@ pub struct Hazards {
     area_id: usize,
     room_name: String,
     core_mode: CoreMode,
-    time: f32,
     hazards: Vec<Hazard>,
 }
 
@@ -576,21 +657,24 @@ impl Hazards {
         world: &mut World,
         player: Option<&PlayerView>,
         non_respawn_intro: bool,
-        random_seed: i32,
+        lightning_off: bool,
     ) -> Result<Self, LoadError> {
         let bounds = room.bounds;
         let room_rect = rect(bounds.x, bounds.y, bounds.width, bounds.height);
         let place = |at: Point| pt(bounds.x as f32 + at.x, bounds.y as f32 + at.y);
-        let mut random = Random::new(random_seed);
+        // The game seeds each room's random sequence with its name.
+        let mut sequence = Random::new(room.name.encode_utf16().map(i32::from).sum());
+        let making = Making { area: area_id, room: &room.name, lightning_off };
         let mut result = Self {
             room: room_rect,
             area_id,
             room_name: room.name.clone(),
             core_mode,
-            time: 0.0,
             hazards: Vec::new(),
         };
         for entity in &room.entities {
+            let mut random = sequence.clone();
+            pass_over(entity, making, &mut sequence);
             let id = entity.id;
             let position = place(entity.position);
             let flag = |key| entity.attributes.bool(key).unwrap_or(false);
@@ -602,14 +686,8 @@ impl Hazards {
             let hazard = match entity.name.as_str() {
                 "spinner" => {
                     let style = if result.dust_style() { SpinnerStyle::Dust } else { SpinnerStyle::Crystal };
-                    let (interval_offset, random_seed) = match style {
-                        SpinnerStyle::Dust => {
-                            let offset = random.unit();
-                            let (_, seed) = dust_graphic_draws(&mut random, true);
-                            (offset, seed)
-                        }
-                        _ => (random.unit(), random.next()),
-                    };
+                    let interval_offset = random.unit();
+                    let has_eyes = style == SpinnerStyle::Dust && draws_eyes(&mut random);
                     let mut color = match area_id {
                         5 => CrystalColor::Red,
                         6 => CrystalColor::Purple,
@@ -620,7 +698,7 @@ impl Hazards {
                         color = if core_mode == CoreMode::Cold { CrystalColor::Blue } else { CrystalColor::Red };
                     }
                     let attachment = if flag("attachToSolid") {
-                        Attachment::find(world, position, |at, platform| spinner_collider(at).overlaps_float(FRect::from_rect(platform)), position, false, false)
+                        Attachment::find(world, &[PlatformKind::Solid], position, |at, platform| spinner_collider(at).overlaps_float(FRect::from_rect(platform)), position, false, false)
                     } else {
                         None
                     };
@@ -632,19 +710,13 @@ impl Hazards {
                         attachment,
                         mover_enabled: true,
                         visible: false,
-                        established: false,
+                        dust: Dust::new(has_eyes),
                         collidable: true,
                         interval_offset,
-                        random_seed,
                         removed: false,
                     })
                 }
                 "rotateSpinner" => {
-                    if result.spinner_style() == SpinnerStyle::Dust {
-                        dust_graphic_draws(&mut random, false);
-                    } else if result.spinner_style() == SpinnerStyle::Star {
-                        random.below(3);
-                    }
                     let Some(node) = entity.nodes.first() else {
                         return Err(error("rotateSpinner needs a center node"));
                     };
@@ -653,7 +725,7 @@ impl Hazards {
                     let rotation = percent(angle, -std::f32::consts::FRAC_PI_2, 4.712_389);
                     let length = distance(position, center);
                     let position = add(center, angle_vector(spinner_angle(rotation), length));
-                    let attachment = Attachment::find(world, center, |at, platform| point_in_rect(at, platform), center, false, false);
+                    let attachment = Attachment::find(world, BOTH, center, |at, platform| point_in_rect(at, platform), center, false, false);
                     Hazard::Rotate(RotateSpinner {
                         id,
                         style: result.spinner_style(),
@@ -662,6 +734,7 @@ impl Hazards {
                         length,
                         rotation,
                         clockwise: flag("clockwise"),
+                        dust: Dust::new(true),
                         moving: true,
                         falling: false,
                         attachment,
@@ -670,9 +743,6 @@ impl Hazards {
                     })
                 }
                 "trackSpinner" => {
-                    if result.spinner_style() == SpinnerStyle::Dust {
-                        dust_graphic_draws(&mut random, false);
-                    }
                     let color = if result.spinner_style() == SpinnerStyle::Star {
                         random.below(3)
                     } else {
@@ -693,6 +763,7 @@ impl Hazards {
                         percent,
                         up: true,
                         pause: 0.0,
+                        dust: Dust::new(true),
                         moving: true,
                         has_started: false,
                         trail: false,
@@ -783,6 +854,7 @@ impl Hazards {
                     }
                     let attachment = Attachment::find(
                         world,
+                        BOTH,
                         position,
                         |at, platform| trigger_area_float(at, direction, size).overlaps(FRect::from_rect(platform)),
                         direction.attachment_probe(position),
@@ -843,6 +915,16 @@ impl Hazards {
 
     pub fn len(&self) -> usize {
         self.hazards.len()
+    }
+
+    /// Whether any dust creature is there, in view or not.
+    pub fn has_dust(&self) -> bool {
+        self.hazards.iter().any(|hazard| match hazard {
+            Hazard::Static(it) => it.style == SpinnerStyle::Dust,
+            Hazard::Rotate(it) => it.style == SpinnerStyle::Dust,
+            Hazard::Track(it) => it.style == SpinnerStyle::Dust,
+            _ => false,
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -992,27 +1074,32 @@ impl Hazards {
         }
     }
 
+    /// The clock goes on for a moment after a pause, when nothing here moves. So who
+    /// pauses again and again can pass a crystal between two of its looks.
+    /// `dash_blocks` are those that still stand, and `random` is the level's stream.
     pub fn update(
         &mut self,
         world: &mut World,
         tracked: Option<&PlayerView>,
         view: View,
+        clock: Clock,
+        dash_blocks: &[PlatformId],
+        random: &mut Random,
         effects: &mut Vec<Effect>,
     ) {
         // RisingLava looks up the player even during respawn. Keep the
         // other hazards' active-player checks separate from that lookup.
         let player = tracked.filter(|player| player.living());
-        self.time += DELTA;
         for index in 0..self.hazards.len() {
             match &mut self.hazards[index] {
-                Hazard::Static(spinner) if spinner.mover_enabled => update_static(spinner, self.time, player, view, world),
-                Hazard::Rotate(spinner) if spinner.mover_enabled => update_rotate(spinner, self.time, self.room, world, effects),
-                Hazard::Track(spinner) => update_track(spinner, self.time, effects),
-                Hazard::Crush(block) => update_crush(block, world, self.room, self.time, effects),
-                Hazard::Rising(lava) => update_rising_lava(lava, tracked, view, self.time, effects),
-                Hazard::Sandwich(lava) => update_sandwich_lava(lava, player, view, self.time, effects),
+                Hazard::Static(spinner) if spinner.mover_enabled => update_static(spinner, clock, player, view, world, random),
+                Hazard::Rotate(spinner) if spinner.mover_enabled => update_rotate(spinner, clock, self.room, view, world, random, effects),
+                Hazard::Track(spinner) => update_track(spinner, clock, view, random, effects),
+                Hazard::Crush(block) => update_crush(block, world, self.room, clock, dash_blocks, effects),
+                Hazard::Rising(lava) => update_rising_lava(lava, tracked, view, clock, effects),
+                Hazard::Sandwich(lava) => update_sandwich_lava(lava, player, view, clock, effects),
                 Hazard::Barrier(_) => {}
-                Hazard::Trigger(spikes) if spikes.mover_enabled => update_trigger_spikes(spikes, player, world, effects),
+                Hazard::Trigger(spikes) if spikes.mover_enabled => update_trigger_spikes(spikes, player, world, clock, effects),
                 _ => {}
             }
         }
@@ -1022,25 +1109,37 @@ impl Hazards {
     /// A tick of a room change, for the crystals of the room that comes in. They carry
     /// `Tags.TransitionUpdate`; dust and blades do not, and stand still. Call it before the
     /// view and the player move.
-    ///
-    /// `clock` is the level's, which runs through the change. The hazards' own clock stays
-    /// where it is, so that no beat after the change moves.
     pub fn update_transition(
         &mut self,
         world: &World,
         player: Option<&PlayerView>,
         view: View,
-        clock: f32,
+        clock: Clock,
+        random: &mut Random,
     ) {
         for hazard in &mut self.hazards {
             if let Hazard::Static(spinner) = hazard
                 && spinner.style == SpinnerStyle::Crystal
                 && spinner.mover_enabled
             {
-                update_static(spinner, clock, player, view, world);
+                update_static(spinner, clock, player, view, world, random);
             }
         }
         self.hazards.retain(|hazard| !hazard.removed());
+    }
+
+    /// Dust that a room change brings into view is awake before the room's first tick.
+    /// Call it once the view has moved.
+    pub fn show_dust(&mut self, view: View) {
+        for hazard in &mut self.hazards {
+            let (dust, position) = match hazard {
+                Hazard::Static(it) => (&mut it.dust, it.position),
+                Hazard::Rotate(it) => (&mut it.dust, it.position),
+                Hazard::Track(it) => (&mut it.dust, it.position),
+                _ => continue,
+            };
+            dust.shown |= view.contains_dust(position);
+        }
     }
 
     /// Breaks crystals for a scene: the first that touches `within`, or all of
@@ -1279,10 +1378,11 @@ fn touch_trigger_spikes(spikes: &mut TriggerSpikes, player: &PlayerView, effects
 
 fn update_static(
     spinner: &mut StaticSpinner,
-    time: f32,
+    clock: Clock,
     player: Option<&PlayerView>,
     view: View,
     world: &World,
+    random: &mut Random,
 ) {
     if let Some(attachment) = spinner.attachment {
         let Some(position) = attachment.position(world) else {
@@ -1300,21 +1400,8 @@ fn update_static(
     if spinner.style == SpinnerStyle::Dust {
         // DustGraphic establishes only in view. Until then its entity remains
         // fully collidable; afterwards the same 128px gate as crystal applies.
-        if in_view && !spinner.established {
-            // PushRandom(randomSeed) isolates sprite-generation draws. Four
-            // nodes consume two texture choices and one rotation each; eye
-            // setup then consumes a coroutine and a texture choice.
-            let mut random = Random::new(spinner.random_seed);
-            for _ in 0..4 {
-                random.below(8);
-                random.below(8);
-                random.unit();
-            }
-            random.unit();
-            random.below(8);
-            spinner.established = true;
-        }
-        if spinner.established && calc::scene_interval_from(time, DELTA, 0.05, spinner.interval_offset) {
+        spinner.dust.update(in_view, clock.step, random);
+        if spinner.dust.shown && clock.beats_from(0.05, spinner.interval_offset) {
             spinner.collidable = player.is_some_and(|player| {
                 (player.position.x - spinner.position.x).abs() < 128.0
                     && (player.position.y - spinner.position.y).abs() < 128.0
@@ -1329,10 +1416,10 @@ fn update_static(
         }
         return;
     }
-    if calc::scene_interval_from(time, DELTA, 0.25, spinner.interval_offset) && !in_view {
+    if clock.beats_from(0.25, spinner.interval_offset) && !in_view {
         spinner.visible = false;
     }
-    if calc::scene_interval_from(time, DELTA, 0.05, spinner.interval_offset) {
+    if clock.beats_from(0.05, spinner.interval_offset) {
         spinner.collidable = player.is_some_and(|player| {
             (player.position.x - spinner.position.x).abs() < 128.0
                 && (player.position.y - spinner.position.y).abs() < 128.0
@@ -1342,9 +1429,11 @@ fn update_static(
 
 fn update_rotate(
     spinner: &mut RotateSpinner,
-    time: f32,
+    clock: Clock,
     room: Rect,
+    view: View,
     world: &World,
+    random: &mut Random,
     effects: &mut Vec<Effect>,
 ) {
     if let Some(attachment) = spinner.attachment {
@@ -1360,18 +1449,21 @@ fn update_rotate(
             }
         }
     }
+    if spinner.style == SpinnerStyle::Dust {
+        spinner.dust.update(view.contains_dust(spinner.position), clock.step, random);
+    }
     if spinner.moving {
         if spinner.clockwise {
-            spinner.rotation = (spinner.rotation - DELTA / ROTATION_TIME + 1.0) % 1.0;
+            spinner.rotation = (spinner.rotation - clock.step / ROTATION_TIME + 1.0) % 1.0;
         } else {
-            spinner.rotation = (spinner.rotation + DELTA / ROTATION_TIME) % 1.0;
+            spinner.rotation = (spinner.rotation + clock.step / ROTATION_TIME) % 1.0;
         }
         spinner.position = add(spinner.center, angle_vector(spinner_angle(spinner.rotation), spinner.length));
     }
     if spinner.falling {
         // OnDestroy moves only the center. A stopped spinner therefore keeps
         // its world position; a moving one was already recomputed above.
-        spinner.center.y += 160.0 * DELTA;
+        spinner.center.y += 160.0 * clock.step;
         if spinner.position.y > room.bottom() as f32 + 32.0 {
             spinner.removed = true;
         }
@@ -1383,28 +1475,26 @@ fn update_rotate(
         _ => Some((0.04, ParticleKind::BladeTrail, 2, 3.0)),
     };
     if let Some((interval, kind, count, range)) = trail
-        && calc::scene_interval(time, DELTA, interval)
+        && clock.beats(interval)
     {
-        effects.push(Effect::Particles {
-            kind,
-            position: spinner.position,
-            direction: (range, range),
-            count,
-        });
+        leave_trail(kind, spinner.position, range, count, random, effects);
     }
 }
 
-fn update_track(spinner: &mut TrackSpinner, time: f32, effects: &mut Vec<Effect>) {
+fn update_track(spinner: &mut TrackSpinner, clock: Clock, view: View, random: &mut Random, effects: &mut Vec<Effect>) {
+    if spinner.style == SpinnerStyle::Dust {
+        spinner.dust.update(view.contains_dust(spinner.position), clock.step, random);
+    }
     // The base TrackSpinner returns early when stopped or paused, but each
     // derived Update still runs its own particle emission afterwards.
     if spinner.moving {
         if spinner.pause > 0.0 {
-            spinner.pause -= DELTA;
+            spinner.pause -= clock.step;
             if spinner.pause <= 0.0 {
                 track_start(spinner, effects);
             }
         } else {
-            spinner.percent = approach(spinner.percent, if spinner.up { 1.0 } else { 0.0 }, DELTA / TRACK_MOVES[spinner.speed as usize]);
+            spinner.percent = approach(spinner.percent, if spinner.up { 1.0 } else { 0.0 }, clock.step / TRACK_MOVES[spinner.speed as usize]);
             spinner.position = lerp_point(spinner.start, spinner.end, sine_in_out(spinner.percent));
             if (spinner.up && spinner.percent == 1.0) || (!spinner.up && spinner.percent == 0.0) {
                 spinner.up = !spinner.up;
@@ -1424,13 +1514,9 @@ fn update_track(spinner: &mut TrackSpinner, time: f32, effects: &mut Vec<Effect>
         SpinnerStyle::Dust => spinner.moving && spinner.pause < 0.0,
         _ => spinner.trail,
     };
-    if emitting && calc::scene_interval(time, DELTA, trail.0) {
-        effects.push(Effect::Particles {
-            kind: trail.1,
-            position: spinner.position,
-            direction: (trail.3, trail.3),
-            count: trail.2,
-        });
+    if emitting && clock.beats(trail.0) {
+        let (_, kind, count, range) = trail;
+        leave_trail(kind, spinner.position, range, count, random, effects);
     }
 }
 
@@ -1498,7 +1584,14 @@ fn activate_crush(block: &mut CrushBlock, direction: Vec2, position: Point, cent
     }
 }
 
-fn update_crush(block: &mut CrushBlock, world: &mut World, room: Rect, time: f32, effects: &mut Vec<Effect>) {
+fn update_crush(
+    block: &mut CrushBlock,
+    world: &mut World,
+    room: Rect,
+    clock: Clock,
+    dash_blocks: &[PlatformId],
+    effects: &mut Vec<Effect>,
+) {
     if block.removed {
         return;
     }
@@ -1520,7 +1613,7 @@ fn update_crush(block: &mut CrushBlock, world: &mut World, room: Rect, time: f32
         }
         CrushPhase::Wait(left) => {
             if left > 0.0 {
-                block.phase = CrushPhase::Wait(left - DELTA);
+                block.phase = CrushPhase::Wait(left - clock.step);
                 return;
             }
             if !block.chill_out {
@@ -1530,25 +1623,24 @@ fn update_crush(block: &mut CrushBlock, world: &mut World, room: Rect, time: f32
         }
         CrushPhase::ImpactWait(left) => {
             if left > 0.0 {
-                block.phase = CrushPhase::ImpactWait(left - DELTA);
+                block.phase = CrushPhase::ImpactWait(left - clock.step);
                 return;
             }
             if block.chill_out {
                 block.phase = CrushPhase::Finished;
                 return;
             }
-            block.phase = CrushPhase::ReturnYield;
+            // The way back begins with a tick in which nothing moves, as it does
+            // after each stop.
+            block.phase = CrushPhase::Returning;
             block.speed = 0.0;
+            return;
         }
         CrushPhase::WaypointWait(left) => {
             if left > 0.0 {
-                block.phase = CrushPhase::WaypointWait(left - DELTA);
+                block.phase = CrushPhase::WaypointWait(left - clock.step);
                 return;
             }
-            block.phase = CrushPhase::Returning;
-        }
-        CrushPhase::ReturnYield => {
-            // The return loop starts with `yield return null`.
             block.phase = CrushPhase::Returning;
             return;
         }
@@ -1568,10 +1660,11 @@ fn update_crush(block: &mut CrushBlock, world: &mut World, room: Rect, time: f32
         }
         let target = if slow { 24.0 } else { CRUSH_SPEED };
         let acceleration = if slow { CRUSH_ACCEL * 0.25 } else { CRUSH_ACCEL };
-        block.speed = approach(block.speed, target, acceleration * DELTA);
+        block.speed = approach(block.speed, target, acceleration * clock.step);
         let axis = if block.direction.x == 0.0 { Axis::Y } else { Axis::X };
         let sign = if axis == Axis::X { block.direction.x } else { block.direction.y };
-        let hit = move_crush(world, block, from, axis, block.speed * sign * DELTA, block.speed * sign, room, effects);
+        smash_ahead(world, block, axis, block.speed * sign * clock.step, dash_blocks, effects);
+        let hit = move_crush(world, block, from, axis, room, clock, effects);
         let current = world.platform(block.platform).map_or(from, |platform| platform.rect);
         if current.y >= room.bottom() + 32 {
             world.remove(block.platform);
@@ -1582,6 +1675,10 @@ fn update_crush(block: &mut CrushBlock, world: &mut World, room: Rect, time: f32
             let impact_direction = block.direction;
             block.direction = Vec2::ZERO;
             block.phase = CrushPhase::ImpactWait(0.4);
+            effects.push(Effect::Crushed {
+                entity_id: block.id,
+                area: current.offset(impact_direction.x as i32, impact_direction.y as i32),
+            });
             effects.push(Effect::Sound {
                 event: "event:/game/06_reflection/crushblock_impact",
                 position: center_of(current),
@@ -1606,7 +1703,7 @@ fn update_crush(block: &mut CrushBlock, world: &mut World, room: Rect, time: f32
                     parameters: Vec::new(),
                 });
             }
-        } else if calc::scene_interval(time, DELTA, 0.02) {
+        } else if clock.beats(0.02) {
             effects.push(Effect::Particles {
                 kind: ParticleKind::CrushCrushing,
                 position: center_of(current),
@@ -1622,8 +1719,8 @@ fn update_crush(block: &mut CrushBlock, world: &mut World, room: Rect, time: f32
             block.phase = CrushPhase::Finished;
             return;
         };
-        block.speed = approach(block.speed, RETURN_SPEED, RETURN_ACCEL * DELTA);
-        block.waypoint_sound_delay -= DELTA;
+        block.speed = approach(block.speed, RETURN_SPEED, RETURN_ACCEL * clock.step);
+        block.waypoint_sound_delay -= clock.step;
         let platform = world.platform(block.platform).expect("platform above");
         let exact = pt(
             platform.rect.x as f32 + platform.remainder[0],
@@ -1631,12 +1728,12 @@ fn update_crush(block: &mut CrushBlock, world: &mut World, room: Rect, time: f32
         );
         let mut target = exact;
         if waypoint.direction.x != 0.0 {
-            target.x = approach(exact.x, waypoint.from.x, block.speed * DELTA);
+            target.x = approach(exact.x, waypoint.from.x, block.speed * clock.step);
         }
         if waypoint.direction.y != 0.0 {
-            target.y = approach(exact.y, waypoint.from.y, block.speed * DELTA);
+            target.y = approach(exact.y, waypoint.from.y, block.speed * clock.step);
         }
-        move_crush_to(world, block.platform, from, target, effects);
+        move_crush_to(world, block.platform, from, target, clock, effects);
         let now = world.platform(block.platform).expect("platform above");
         let now_exact = pt(now.rect.x as f32 + now.remainder[0], now.rect.y as f32 + now.remainder[1]);
         let arrived = (waypoint.direction.x == 0.0 || now_exact.x == waypoint.from.x)
@@ -1686,20 +1783,68 @@ fn solid_ahead(world: &World, area: Rect, direction: Vec2, distance: i32) -> boo
     world.terrain().overlaps(probe)
 }
 
+/// Breaks the dash blocks that a move by `amount` leads through, up to the first
+/// solid that stops it.
+fn smash_ahead(
+    world: &mut World,
+    block: &CrushBlock,
+    axis: Axis,
+    amount: f32,
+    dash_blocks: &[PlatformId],
+    effects: &mut Vec<Effect>,
+) {
+    let platform = world.platform(block.platform).expect("platform exists");
+    let center = center_of(platform.rect);
+    let pixels = (platform.remainder[axis as usize] + amount).round_ties_even() as i32;
+    let (x, y) = match axis {
+        Axis::X => (pixels.signum(), 0),
+        Axis::Y => (0, pixels.signum()),
+    };
+    let mut path = platform.rect;
+    for _ in 0..pixels.abs() {
+        path = path.offset(x, y);
+        for &id in dash_blocks {
+            let Some(other) = world.platform_mut(id) else {
+                continue;
+            };
+            if other.collidable && other.rect.overlaps(path) {
+                other.collidable = false;
+                effects.push(Effect::DashBlockBroken { id, center });
+            }
+        }
+        if blocks_crush(world, block, path) {
+            break;
+        }
+    }
+}
+
+/// Whether anything solid but the block itself is in `area`.
+fn blocks_crush(world: &World, block: &CrushBlock, area: Rect) -> bool {
+    world.terrain().overlaps(area)
+        || world.platforms().iter().any(|platform| {
+            platform.id != block.platform
+                && platform.collidable
+                && platform.kind == PlatformKind::Solid
+                && platform.rect.overlaps(area)
+        })
+}
+
 fn move_crush(
     world: &mut World,
     block: &CrushBlock,
     from: Rect,
     axis: Axis,
-    amount: f32,
-    lift: f32,
     room: Rect,
+    clock: Clock,
     effects: &mut Vec<Effect>,
 ) -> bool {
     let sign = match axis {
         Axis::X => block.direction.x.signum() as i32,
         Axis::Y => block.direction.y.signum() as i32,
     };
+    let amount = block.speed * sign as f32 * clock.step;
+    // Not quite the block's speed: the original works it out from the move.
+    let lift = amount / clock.step;
     // Platform adds the fractional amount to its movement counter and rounds
     // before clamping that whole-pixel move to room bounds. Save the counter
     // adjustment so the blocked-movement primitive does not apply it twice.
@@ -1744,20 +1889,18 @@ fn move_crush(
                     Axis::Y => (n * side, sign),
                 };
                 let probe = current.offset(offset.0, offset.1);
-                let other_hit = world.terrain().overlaps(probe)
-                    || world.platforms().iter().any(|platform| {
-                        platform.id != block.platform
-                            && platform.collidable
-                            && platform.kind == PlatformKind::Solid
-                            && platform.rect.overlaps(probe)
-                    });
-                if !other_hit {
+                if !blocks_crush(world, block, probe) {
                     let perpendicular = if axis == Axis::X { Axis::Y } else { Axis::X };
                     let amount = if axis == Axis::X { offset.1 } else { offset.0 };
-                    let _ = world.move_platform_exact(block.platform, perpendicular, amount, &mut []);
-                    let _ = world.move_platform_exact(block.platform, axis, sign, &mut []);
-                    current = world.platform(block.platform).expect("platform exists").rect;
+                    // Each step carries and pushes on its own. All at once they
+                    // would push a player aside whom only the last one meets.
                     push_block_moved(effects, block.platform, from, current, axis, lift);
+                    for (axis_of_step, pixels) in [(perpendicular, amount), (axis, sign)] {
+                        let _ = world.move_platform_exact(block.platform, axis_of_step, pixels, &mut []);
+                        let to = world.platform(block.platform).expect("platform exists").rect;
+                        push_block_moved(effects, block.platform, current, to, axis, lift);
+                        current = to;
+                    }
                     return false;
                 }
             }
@@ -1768,15 +1911,15 @@ fn move_crush(
     blocked
 }
 
-fn move_crush_to(world: &mut World, id: PlatformId, from: Rect, target: Point, effects: &mut Vec<Effect>) {
+fn move_crush_to(world: &mut World, id: PlatformId, from: Rect, target: Point, clock: Clock, effects: &mut Vec<Effect>) {
     let platform = world.platform(id).expect("platform exists");
     let gap = [
         target.x - platform.rect.x as f32 - platform.remainder[0],
         target.y - platform.rect.y as f32 - platform.remainder[1],
     ];
-    world.platform_mut(id).expect("platform above").lift_speed = [gap[0] / DELTA, gap[1] / DELTA];
+    world.platform_mut(id).expect("platform above").lift_speed = [gap[0] / clock.step, gap[1] / clock.step];
     for (axis, amount) in [Axis::X, Axis::Y].into_iter().zip(gap) {
-        let _ = world.move_platform(id, axis, amount, amount / DELTA, &mut []);
+        let _ = world.move_platform(id, axis, amount, amount / clock.step, &mut []);
     }
     let to = world.platform(id).expect("platform exists").rect;
     if from != to {
@@ -1784,7 +1927,7 @@ fn move_crush_to(world: &mut World, id: PlatformId, from: Rect, target: Point, e
             id,
             from,
             to,
-            lift_speed: (gap[0] / DELTA, gap[1] / DELTA),
+            lift_speed: (gap[0] / clock.step, gap[1] / clock.step),
         });
     }
 }
@@ -1803,11 +1946,11 @@ fn push_block_moved(effects: &mut Vec<Effect>, id: PlatformId, from: Rect, to: R
     }
 }
 
-fn update_rising_lava(lava: &mut RisingLava, player: Option<&PlayerView>, view: View, time: f32, effects: &mut Vec<Effect>) {
-    lava.delay -= DELTA;
+fn update_rising_lava(lava: &mut RisingLava, player: Option<&PlayerView>, view: View, clock: Clock, effects: &mut Vec<Effect>) {
+    lava.delay -= clock.step;
     lava.x = view.position.x;
     if let Some((from, elapsed, duration)) = &mut lava.assist_from_y {
-        *elapsed += DELTA;
+        *elapsed += clock.step;
         let amount = cube_out((*elapsed / *duration).min(1.0));
         lava.y = *from + 48.0 * amount;
         if *elapsed >= *duration {
@@ -1819,7 +1962,7 @@ fn update_rising_lava(lava: &mut RisingLava, player: Option<&PlayerView>, view: 
     let center = view.position.y.floor() + view.size.1 - 12.0;
     if lava.waiting {
         if !lava.intro && player.is_some_and(|player| player.just_respawned) {
-            lava.y = approach(lava.y, player.expect("checked above").position.y + 32.0, 32.0 * DELTA);
+            lava.y = approach(lava.y, player.expect("checked above").position.y + 32.0, 32.0 * clock.step);
         }
         if (!lava.cold || !lava.intro) && !player.is_some_and(|player| player.just_respawned) {
             lava.waiting = false;
@@ -1834,11 +1977,11 @@ fn update_rising_lava(lava: &mut RisingLava, player: Option<&PlayerView>, view: 
             clamped_map(lava.y - center, 0.0, 96.0, 1.0, 2.0)
         };
         if lava.delay <= 0.0 {
-            lava.y += -30.0 * multiplier * DELTA;
+            lava.y += -30.0 * multiplier * clock.step;
         }
     }
-    lava.color_lerp = approach(lava.color_lerp, if lava.cold { 1.0 } else { 0.0 }, DELTA * 4.0);
-    if refresh_lava_sound(time) {
+    lava.color_lerp = approach(lava.color_lerp, if lava.cold { 1.0 } else { 0.0 }, clock.step * 4.0);
+    if refresh_lava_sound(clock) {
         effects.push(Effect::SoundLoop {
             entity_id: lava.id,
             event: Some("event:/game/09_core/rising_threat"),
@@ -1851,43 +1994,43 @@ fn update_rising_lava(lava: &mut RisingLava, player: Option<&PlayerView>, view: 
     }
 }
 
-fn update_sandwich_lava(lava: &mut SandwichLava, player: Option<&PlayerView>, view: View, time: f32, effects: &mut Vec<Effect>) {
-    lava.delay -= DELTA;
+fn update_sandwich_lava(lava: &mut SandwichLava, player: Option<&PlayerView>, view: View, clock: Clock, effects: &mut Vec<Effect>) {
+    lava.delay -= clock.step;
     lava.x = view.position.x;
     if let Some((from, elapsed, duration, delta)) = &mut lava.assist {
-        *elapsed += DELTA;
+        *elapsed += clock.step;
         lava.y = *from + *delta * cube_out((*elapsed / *duration).min(1.0));
         if *elapsed >= *duration {
             lava.assist = None;
         }
     }
     if lava.leaving {
-        lava.leave_timer -= DELTA;
+        lava.leave_timer -= clock.step;
         if lava.leave_timer <= 0.0 {
             lava.removed = true;
         }
     }
     let center_y = lava.room_bottom - 10.0;
     if lava.waiting {
-        lava.y = approach(lava.y, center_y, 128.0 * DELTA);
+        lava.y = approach(lava.y, center_y, 128.0 * clock.step);
         if player.is_some_and(|player| player.position.x >= lava.start_x && !player.just_respawned && !player.dummy) {
             lava.waiting = false;
         }
     } else if !lava.leaving && lava.delay <= 0.0 {
-        lava.y += (if lava.cold { 20.0 } else { -20.0 }) * DELTA;
+        lava.y += (if lava.cold { 20.0 } else { -20.0 }) * clock.step;
     }
     lava.top_offset = approach(
         lava.top_offset,
         -360.0 + if lava.leaving { -512.0 } else { 0.0 },
-        (if lava.leaving { 256.0 } else { 64.0 }) * DELTA,
+        (if lava.leaving { 256.0 } else { 64.0 }) * clock.step,
     );
     lava.bottom_offset = approach(
         lava.bottom_offset,
         if lava.leaving { 512.0 } else { 0.0 },
-        (if lava.leaving { 256.0 } else { 64.0 }) * DELTA,
+        (if lava.leaving { 256.0 } else { 64.0 }) * clock.step,
     );
-    lava.color_lerp = approach(lava.color_lerp, if lava.cold { 1.0 } else { 0.0 }, DELTA * 4.0);
-    if refresh_lava_sound(time) {
+    lava.color_lerp = approach(lava.color_lerp, if lava.cold { 1.0 } else { 0.0 }, clock.step * 4.0);
+    if refresh_lava_sound(clock) {
         effects.push(Effect::SoundLoop {
             entity_id: lava.id,
             event: Some("event:/game/09_core/rising_threat"),
@@ -1900,7 +2043,7 @@ fn update_sandwich_lava(lava: &mut SandwichLava, player: Option<&PlayerView>, vi
     }
 }
 
-fn update_trigger_spikes(spikes: &mut TriggerSpikes, player: Option<&PlayerView>, world: &World, effects: &mut Vec<Effect>) {
+fn update_trigger_spikes(spikes: &mut TriggerSpikes, player: Option<&PlayerView>, world: &World, clock: Clock, effects: &mut Vec<Effect>) {
     if let Some(attachment) = spikes.attachment {
         let Some(position) = attachment.position(world) else {
             spikes.removed = true;
@@ -1914,7 +2057,7 @@ fn update_trigger_spikes(spikes: &mut TriggerSpikes, player: Option<&PlayerView>
         let spike = &mut spikes.spikes[index];
         if spike.triggered {
             if spike.delay > 0.0 {
-                spike.delay -= DELTA;
+                spike.delay -= clock.step;
                 if spike.delay <= 0.0 {
                     if occupied {
                         spike.delay = TRIGGER_RECHECK_DELAY;
@@ -1927,12 +2070,12 @@ fn update_trigger_spikes(spikes: &mut TriggerSpikes, player: Option<&PlayerView>
                     }
                 }
             } else {
-                spike.extension = approach(spike.extension, 1.0, 8.0 * DELTA);
+                spike.extension = approach(spike.extension, 1.0, 8.0 * clock.step);
             }
-            spike.rotation += DELTA * 1.2;
+            spike.rotation += clock.step * 1.2;
         } else {
-            spike.extension = approach(spike.extension, 0.0, 4.0 * DELTA);
-            spike.tentacle_frame += DELTA * 12.0;
+            spike.extension = approach(spike.extension, 0.0, 4.0 * clock.step);
+            spike.tentacle_frame += clock.step * 12.0;
         }
     }
 }
@@ -2171,8 +2314,8 @@ fn cube_out(percent: f32) -> f32 {
 }
 
 // The port refreshes looping audio locally, independently of Scene.OnInterval.
-fn refresh_lava_sound(time: f32) -> bool {
-    ((time - DELTA) / 0.5).floor() < (time / 0.5).floor()
+fn refresh_lava_sound(clock: Clock) -> bool {
+    ((clock.now - clock.step) / 0.5).floor() < (clock.now / 0.5).floor()
 }
 
 impl Random {
@@ -2182,19 +2325,40 @@ impl Random {
 }
 
 
-fn dust_graphic_draws(random: &mut Random, auto_control_eyes: bool) -> (f32, i32) {
-    // Center choice, graphic offset, timer, eye angle and texture index.
-    random.below(4);
-    random.unit();
-    random.unit();
-    random.unit();
-    random.below(128);
-    if auto_control_eyes {
-        random.unit();
-        random.unit();
+/// Whether a dust creature that stands still gets eyes. It draws this after
+/// its center, its two offsets, where it looks and which eyes it would have.
+fn draws_eyes(random: &mut Random) -> bool {
+    for _ in 0..5 {
+        random.next();
     }
-    let seed = random.next();
-    (0.0, seed)
+    random.unit() < 0.5
+}
+
+/// Leaves particles behind, for which the level's stream has to give numbers.
+fn leave_trail(
+    kind: ParticleKind,
+    position: Point,
+    range: f32,
+    count: u32,
+    random: &mut Random,
+    effects: &mut Vec<Effect>,
+) {
+    // Two for the place and four for the flight, then the texture, size, color,
+    // turn and spin of those that vary in them.
+    let draws = match kind {
+        ParticleKind::DustMove => 10,
+        ParticleKind::StarTrail => 8,
+        _ => 7,
+    };
+    for _ in 0..count * draws {
+        random.next();
+    }
+    effects.push(Effect::Particles {
+        kind,
+        position,
+        direction: (range, range),
+        count,
+    });
 }
 
 #[cfg(test)]
@@ -2202,9 +2366,18 @@ mod tests {
     use super::*;
 
     use crate::maps::{self, Value};
-    use crate::player::Inventory;
+    use crate::player::{DELTA, Inventory};
     use crate::solids::TileMap;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// The level's clock on the next tick.
+    fn tick(clock: &mut f32) -> Clock {
+        *clock += DELTA;
+        Clock {
+            now: *clock,
+            step: DELTA,
+        }
+    }
 
     #[test]
     fn covert_loop_only_for_a_matching_save_prefix() {
@@ -2336,6 +2509,7 @@ mod tests {
 
     #[test]
     fn static_spinner_kills_real_player_after_becoming_visible() {
+        let mut clock = 0.0;
         let mut world = world();
         let mut hazards = Hazards::load(
             &room(vec![entity("spinner", 1, 32.0, 32.0, 0, 0)]),
@@ -2344,7 +2518,7 @@ mod tests {
             &mut world,
             None,
             false,
-            0,
+            false,
         )
         .unwrap();
         let distant = player_at(300, 170);
@@ -2352,13 +2526,13 @@ mod tests {
         let mut effects = Vec::new();
         hazards.touch(&distant, &mut effects);
         assert!(!effects.iter().any(|effect| matches!(effect, Effect::Kill { .. })));
-        hazards.update(&mut world, Some(&distant), camera(), &mut effects);
+        hazards.update(&mut world, Some(&distant), camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         assert!(!hazards.spinner_positions().next().unwrap().3);
 
         let player = player_at(32, 37);
         let view = PlayerView::from(&player);
         for _ in 0..4 {
-            hazards.update(&mut world, Some(&view), camera(), &mut effects);
+            hazards.update(&mut world, Some(&view), camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         }
         hazards.touch(&view, &mut effects);
         assert!(
@@ -2378,12 +2552,15 @@ mod tests {
             let mut world = world();
             let crystal = room(vec![entity("spinner", 1, 32.0, 32.0, 0, 0)]);
             let mut hazards =
-                Hazards::load(&crystal, 1, CoreMode::Hot, &mut world, None, false, 0).unwrap();
+                Hazards::load(&crystal, 1, CoreMode::Hot, &mut world, None, false, false).unwrap();
             let player = player_at(32, 37);
             let view = PlayerView::from(&player);
             for tick in 1..=ticks {
-                let clock = tick as f32 * DELTA;
-                hazards.update_transition(&world, Some(&view), camera(), clock);
+                let clock = Clock {
+                    now: tick as f32 * DELTA,
+                    step: DELTA,
+                };
+                hazards.update_transition(&world, Some(&view), camera(), clock, &mut Random::new(0));
             }
             let mut effects = Vec::new();
             hazards.touch(&view, &mut effects);
@@ -2401,41 +2578,40 @@ mod tests {
         // In the resort a spinner is dust.
         let dust = room(vec![entity("spinner", 1, 32.0, 32.0, 0, 0)]);
         let mut hazards =
-            Hazards::load(&dust, 3, CoreMode::Hot, &mut world, None, false, 0).unwrap();
+            Hazards::load(&dust, 3, CoreMode::Hot, &mut world, None, false, false).unwrap();
         let can_kill = |hazards: &Hazards| hazards.spinner_positions().all(|it| it.3);
         assert!(can_kill(&hazards));
-        let time = hazards.time;
         for tick in 1..=39 {
-            hazards.update_transition(&world, None, camera(), tick as f32 * DELTA);
+            hazards.update_transition(&world, None, camera(), Clock { now: tick as f32 * DELTA, step: DELTA }, &mut Random::new(0));
         }
         assert!(can_kill(&hazards), "the dust has gone on");
-        assert_eq!(hazards.time, time, "their own clock has gone on");
     }
 
     #[test]
     fn track_spinner_reaches_end_pauses_and_returns() {
+        let mut clock = 0.0;
         let mut track = entity("trackSpinner", 2, 0.0, 0.0, 0, 0);
         track.nodes.push((96, 0));
         let mut world = world();
-        let mut hazards = Hazards::load(&room(vec![track]), 5, CoreMode::Hot, &mut world, None, false, 0).unwrap();
+        let mut hazards = Hazards::load(&room(vec![track]), 5, CoreMode::Hot, &mut world, None, false, false).unwrap();
         let player = player_at(-1000, -1000);
         let view = PlayerView::from(&player);
         let mut effects = Vec::new();
         for _ in 0..12 {
-            hazards.update(&mut world, Some(&view), camera(), &mut effects);
+            hazards.update(&mut world, Some(&view), camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         }
         let middle = hazards.spinner_positions().next().unwrap().2;
         assert!(middle.x > 0.0 && middle.x < 96.0, "middle: {middle:?}");
         for _ in 0..12 {
-            hazards.update(&mut world, Some(&view), camera(), &mut effects);
+            hazards.update(&mut world, Some(&view), camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         }
         assert!((hazards.spinner_positions().next().unwrap().2.x - 96.0).abs() < 0.001);
         for _ in 0..12 {
-            hazards.update(&mut world, Some(&view), camera(), &mut effects);
+            hazards.update(&mut world, Some(&view), camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         }
         assert_eq!(hazards.spinner_positions().next().unwrap().2.x, 96.0);
         for _ in 0..24 {
-            hazards.update(&mut world, Some(&view), camera(), &mut effects);
+            hazards.update(&mut world, Some(&view), camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         }
         assert!(hazards.spinner_positions().next().unwrap().2.x < 96.0);
     }
@@ -2453,7 +2629,7 @@ mod tests {
             &mut world(),
             None,
             false,
-            0,
+            false,
         )
         .unwrap();
         for hazard in &mut hazards.hazards {
@@ -2477,6 +2653,7 @@ mod tests {
 
     #[test]
     fn trigger_spikes_wait_for_player_to_leave() {
+        let mut clock = 0.0;
         let mut world = world();
         let mut hazards = Hazards::load(
             &room(vec![entity("triggerSpikesUp", 3, 32.0, 64.0, 16, 0)]),
@@ -2485,7 +2662,7 @@ mod tests {
             &mut world,
             None,
             false,
-            0,
+            false,
         )
         .unwrap();
         let player = player_at(36, 63);
@@ -2493,14 +2670,14 @@ mod tests {
         let mut effects = Vec::new();
         hazards.touch(&view, &mut effects);
         for _ in 0..60 {
-            hazards.update(&mut world, Some(&view), camera(), &mut effects);
+            hazards.update(&mut world, Some(&view), camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         }
         assert!(hazards.trigger_extensions(3).unwrap().iter().all(|spike| spike.extension == 0.0));
         assert!(hazards.trigger_extensions(3).unwrap().iter().any(|spike| spike.triggered));
         let away = player_at(300, 60);
         let away = PlayerView::from(&away);
         for _ in 0..32 {
-            hazards.update(&mut world, Some(&away), camera(), &mut effects);
+            hazards.update(&mut world, Some(&away), camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         }
         assert!(
             hazards.trigger_extensions(3).unwrap().iter().any(|spike| spike.extension > 0.0),
@@ -2517,7 +2694,7 @@ mod tests {
             entity("iceBlock", 4, 0.0, 0.0, 16, 16),
             entity("fireBarrier", 5, 32.0, 0.0, 16, 16),
         ];
-        let mut hazards = Hazards::load(&room(entities), 9, CoreMode::Cold, &mut world, None, false, 0).unwrap();
+        let mut hazards = Hazards::load(&room(entities), 9, CoreMode::Cold, &mut world, None, false, false).unwrap();
         assert!(world.platform(hazards.platform_id(4).unwrap()).unwrap().collidable);
         assert!(!world.platform(hazards.platform_id(5).unwrap()).unwrap().collidable);
         let mut effects = Vec::new();
@@ -2534,7 +2711,7 @@ mod tests {
         let head = player.hurtbox.y as f32;
         let load = |name| {
             let mut world = world();
-            Hazards::load(&room(vec![entity(name, 7, 0.0, 0.0, 0, 0)]), 9, CoreMode::Hot, &mut world, None, false, 0).unwrap()
+            Hazards::load(&room(vec![entity(name, 7, 0.0, 0.0, 0, 0)]), 9, CoreMode::Hot, &mut world, None, false, false).unwrap()
         };
         let kills = |hazards: &mut Hazards, at: f32| {
             for hazard in &mut hazards.hazards {
@@ -2563,12 +2740,13 @@ mod tests {
     /// once. So it moves a tick later. One that was leaving stays behind.
     #[test]
     fn lava_that_comes_along_waits_again() {
+        let mut clock = 0.0;
         let player = player_at(100, 90);
         let view = PlayerView::from(&player);
         let load = |names: &[&'static str]| {
             let placed = names.iter().map(|name| entity(name, 7, 0.0, 0.0, 0, 0));
             let room = room(placed.collect());
-            Hazards::load(&room, 9, CoreMode::Hot, &mut world(), Some(&view), false, 0).unwrap()
+            Hazards::load(&room, 9, CoreMode::Hot, &mut world(), Some(&view), false, false).unwrap()
         };
         let cases = [
             (&["sandwichLava"][..], false, 2),
@@ -2586,7 +2764,7 @@ mod tests {
             let (mut world, mut effects) = (world(), Vec::new());
             let start = hazards.lava_y(7);
             let moved = (1..=3).find(|_| {
-                hazards.update(&mut world, Some(&view), camera(), &mut effects);
+                hazards.update(&mut world, Some(&view), camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
                 hazards.lava_y(7) != start
             });
             assert_eq!(moved, Some(first), "{names:?}, leaving: {leaves}");
@@ -2595,50 +2773,53 @@ mod tests {
 
     #[test]
     fn rising_lava_keeps_to_the_floored_camera() {
+        let mut clock = 0.0;
         let mut world = world();
         let mut hazards =
-            Hazards::load(&room(vec![entity("risingLava", 8, 0.0, 0.0, 0, 0)]), 9, CoreMode::Hot, &mut world, None, false, 0)
+            Hazards::load(&room(vec![entity("risingLava", 8, 0.0, 0.0, 0, 0)]), 9, CoreMode::Hot, &mut world, None, false, false)
                 .unwrap();
         let camera = View { position: pt(0.0, -200.25), size: (320.0, 180.0) };
-        hazards.update(&mut world, None, camera, &mut Vec::new());
+        hazards.update(&mut world, None, camera, tick(&mut clock), &[], &mut Random::new(0), &mut Vec::new());
         // It is held 96 pixels below the centre line, then rises at double speed.
         assert_eq!(hazards.lava_y(8), Some(-201.0 + 180.0 - 12.0 + 96.0 - 60.0 * DELTA));
     }
 
     #[test]
     fn rising_crush_block_yields_before_counting_down() {
+        let mut clock = 0.0;
         let block = entity("crushBlock", 1, 96.0, 96.0, 32, 32);
         let mut world = world();
-        let mut hazards = Hazards::load(&room(vec![block]), 6, CoreMode::Hot, &mut world, None, false, 0).unwrap();
+        let mut hazards = Hazards::load(&room(vec![block]), 6, CoreMode::Hot, &mut world, None, false, false).unwrap();
         let id = hazards.platform_id(1).unwrap();
         let mut effects = Vec::new();
         assert!(hazards.dashed_into(id, (0, 1), &mut world, &mut effects));
 
         // The activation turn yields, then 24 updates consume the wait.
         for _ in 0..25 {
-            hazards.update(&mut world, None, camera(), &mut effects);
+            hazards.update(&mut world, None, camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         }
         assert!(!hazards.dashed_into(id, (1, 0), &mut world, &mut effects));
         for _ in 0..8 {
-            hazards.update(&mut world, None, camera(), &mut effects);
+            hazards.update(&mut world, None, camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         }
         let feet = Rect::new(89, 79, 8, 11);
         assert!(world.ground_below(feet, 1, true).is_none());
-        hazards.update(&mut world, None, camera(), &mut effects);
+        hazards.update(&mut world, None, camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         assert!(world.ground_below(feet, 1, true).is_some());
     }
 
     #[test]
     fn horizontal_crush_block_carries_at_the_current_attack_speed() {
+        let mut clock = 0.0;
         let block = entity("crushBlock", 1, 96.0, 96.0, 32, 32);
         let mut world = world();
-        let mut hazards = Hazards::load(&room(vec![block]), 6, CoreMode::Hot, &mut world, None, false, 0).unwrap();
+        let mut hazards = Hazards::load(&room(vec![block]), 6, CoreMode::Hot, &mut world, None, false, false).unwrap();
         let id = hazards.platform_id(1).unwrap();
         let mut effects = Vec::new();
         assert!(hazards.dashed_into(id, (1, 0), &mut world, &mut effects));
         for _ in 0..25 + 19 {
             effects.clear();
-            hazards.update(&mut world, None, camera(), &mut effects);
+            hazards.update(&mut world, None, camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
         }
         assert!(effects.iter().any(|effect| matches!(
             effect,
@@ -2652,11 +2833,125 @@ mod tests {
         let mut block = entity("crushBlock", 6, 32.0, 32.0, 32, 32);
         block.attributes.push(("axes", Value::Text("Horizontal".into())));
         let mut world = world();
-        let mut hazards = Hazards::load(&room(vec![block]), 6, CoreMode::Hot, &mut world, None, false, 0).unwrap();
+        let mut hazards = Hazards::load(&room(vec![block]), 6, CoreMode::Hot, &mut world, None, false, false).unwrap();
         let platform = hazards.platform_id(6).unwrap();
         let mut effects = Vec::new();
         assert!(!hazards.dashed_into(platform, (0, 1), &mut world, &mut effects));
         assert!(hazards.dashed_into(platform, (1, 0), &mut world, &mut effects));
         assert!(effects.iter().any(|effect| matches!(effect, Effect::DashRebound { .. })));
+    }
+
+    #[test]
+    fn a_track_spinner_goes_by_the_length_of_the_tick() {
+        let mut track = entity("trackSpinner", 2, 0.0, 0.0, 0, 0);
+        track.nodes.push((96, 0));
+        let mut x = [0.0; 2];
+        for (x, (ticks, step)) in x.iter_mut().zip([(12, DELTA), (24, DELTA / 2.0)]) {
+            let mut world = world();
+            let mut hazards = Hazards::load(&room(vec![track.clone()]), 5, CoreMode::Hot, &mut world, None, false, false).unwrap();
+            for n in 1..=ticks {
+                let clock = Clock { now: n as f32 * step, step };
+                hazards.update(&mut world, None, camera(), clock, &[], &mut Random::new(0), &mut Vec::new());
+            }
+            *x = hazards.spinner_positions().next().unwrap().2.x;
+        }
+        assert!(x[0] > 0.0 && (x[0] - x[1]).abs() < 0.001, "{x:?}");
+    }
+
+    #[test]
+    fn a_kevin_at_full_speed_lifts_by_the_rounded_way_it_goes() {
+        let mut clock = 0.0;
+        let mut world = world();
+        let block = entity("crushBlock", 1, 280.0, 96.0, 32, 32);
+        let mut hazards = Hazards::load(&room(vec![block]), 6, CoreMode::Hot, &mut world, None, false, false).unwrap();
+        let id = hazards.platform_id(1).unwrap();
+        let mut effects = Vec::new();
+        assert!(hazards.dashed_into(id, (1, 0), &mut world, &mut effects));
+        for _ in 0..25 + 40 {
+            effects.clear();
+            hazards.update(&mut world, None, camera(), tick(&mut clock), &[], &mut Random::new(0), &mut effects);
+        }
+        let lift = effects.iter().find_map(|effect| match effect {
+            Effect::BlockMoved { lift_speed, .. } => Some(lift_speed.0),
+            _ => None,
+        });
+        // Its speed is 240. The way that takes it in a tick has no exact float.
+        assert_eq!(lift, Some(-239.999_98));
+    }
+
+    #[test]
+    fn a_kevin_goes_through_dash_blocks_and_stops_at_other_solids() {
+        for is_dash_block in [true, false] {
+            let mut clock = 0.0;
+            let mut world = world();
+            let wall = world.add_solid(Rect::new(40, 96, 16, 32));
+            let block = entity("crushBlock", 1, 96.0, 96.0, 32, 32);
+            let mut hazards = Hazards::load(&room(vec![block]), 6, CoreMode::Hot, &mut world, None, false, false).unwrap();
+            let id = hazards.platform_id(1).unwrap();
+            let mut effects = Vec::new();
+            assert!(hazards.dashed_into(id, (1, 0), &mut world, &mut effects));
+            let dash_blocks = if is_dash_block { vec![wall] } else { Vec::new() };
+            for _ in 0..25 + 40 {
+                hazards.update(&mut world, None, camera(), tick(&mut clock), &dash_blocks, &mut Random::new(0), &mut effects);
+                if effects.iter().any(|it| matches!(it, Effect::DashBlockBroken { id, .. } if *id == wall)) {
+                    world.platform_mut(wall).unwrap().collidable = false;
+                }
+            }
+            let x = world.platform(id).unwrap().rect.x;
+            assert_eq!(x < 40, is_dash_block, "{x}");
+            assert!(is_dash_block || x == 56, "{x}");
+        }
+    }
+
+    #[test]
+    fn dust_blinks_when_the_levels_stream_says() {
+        let (mut random, mut expected) = (Random::new(1), Random::new(1));
+        let mut dust = Dust::new(true);
+        dust.update(false, DELTA, &mut random);
+        dust.update(true, DELTA, &mut random);
+        assert_eq!(random.clone().next(), expected.clone().next(), "eyes come a tick late");
+        dust.update(true, DELTA, &mut random);
+        let wait = 2.0 + expected.unit() * 1.5;
+        assert_eq!((dust.wait, random.clone().next()), (wait, expected.clone().next()));
+        let mut ticks = 0;
+        while matches!(dust.blink, Blink::ShutLeft) {
+            dust.update(true, DELTA, &mut random);
+            ticks += 1;
+        }
+        assert_eq!(ticks, (wait / DELTA).ceil() as i32 + 1);
+        assert_eq!(dust.wait, 0.02 + expected.unit() * 0.05);
+
+        let mut blind = Dust::new(false);
+        for _ in 0..3 {
+            blind.update(true, DELTA, &mut random);
+        }
+        assert_eq!(random.next(), expected.next());
+    }
+
+    #[test]
+    fn dust_comes_into_view_by_whole_pixels() {
+        let view = View { position: pt(10.9, 0.0), size: (320.0, 180.0) };
+        assert!(view.contains_dust(pt(346.0, 90.0)));
+        assert!(!view.contains_dust(pt(346.5, 90.0)));
+        assert!(view.contains_dust(pt(-6.0, 90.0)));
+    }
+
+    #[test]
+    fn a_spinner_rides_solids_but_no_jump_through() {
+        for is_solid in [true, false] {
+            let mut world = world();
+            let platform = if is_solid {
+                world.add_solid(Rect::new(24, 32, 16, 8))
+            } else {
+                world.add_one_way(24, 32, 16)
+            };
+            let mut spinner = entity("spinner", 1, 32.0, 32.0, 0, 0);
+            spinner.attributes.push(("attachToSolid", Value::Bool(true)));
+            let mut hazards = Hazards::load(&room(vec![spinner]), 5, CoreMode::Hot, &mut world, None, false, false).unwrap();
+            let _ = world.move_platform_exact(platform, Axis::X, 20, &mut []);
+            hazards.update(&mut world, None, camera(), tick(&mut 0.0), &[], &mut Random::new(0), &mut Vec::new());
+            let x = hazards.spinner_positions().next().unwrap().2.x;
+            assert_eq!(x, if is_solid { 52.0 } else { 32.0 });
+        }
     }
 }

@@ -1,4 +1,5 @@
-//! Map scenery. Every random choice here belongs to the room, including later bumps.
+//! Map scenery. Every random choice here belongs to the room, except for the
+//! lamps that a player bumps into.
 use super::*;
 use crate::runtime::calc;
 use crate::solids::{Rect, World};
@@ -90,6 +91,16 @@ enum Fixture {
         wiggle: f32,
         direction: f32,
     },
+}
+
+/// What the player touches things with: their hitbox and hurtbox, both empty
+/// once they are dead.
+fn reach(player: &Player) -> (Rect, Rect) {
+    if player.state() == State::Dead {
+        (Rect::new(0, 0, 0, 0), Rect::new(0, 0, 0, 0))
+    } else {
+        (to_solids(player.hitbox()), to_solids(player.hurtbox()))
+    }
 }
 
 struct Lamp {
@@ -587,19 +598,14 @@ impl Props {
         }
     }
 
-    pub(crate) fn update(
+    /// Lets the player set lamps swinging. This is part of the player's own turn,
+    /// and `r` the level's stream.
+    pub(crate) fn swing_lamps(
         &mut self,
         player: &Player,
-        session: &Session,
         r: &mut Random,
     ) -> Vec<(&'static str, Point)> {
-        self.time += DELTA;
-        let center = player.center();
-        let (hit, hurt) = if player.state() == State::Dead {
-            (Rect::new(0, 0, 0, 0), Rect::new(0, 0, 0, 0))
-        } else {
-            (to_solids(player.hitbox()), to_solids(player.hurtbox()))
-        };
+        let (hit, hurt) = reach(player);
         let mut cues = Vec::new();
         for lamp in &mut self.lamps {
             if let Some(event) = lamp.update(hit, hurt, player.place(), player.speed, r) {
@@ -613,6 +619,18 @@ impl Props {
                 ));
             }
         }
+        cues
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        player: &Player,
+        session: &Session,
+        r: &mut Random,
+    ) {
+        self.time += DELTA;
+        let center = player.center();
+        let (_, hurt) = reach(player);
         for beam in &mut self.beams {
             if beam.flag.is_empty() || session.flag(&beam.flag) {
                 let dir = calc::angle_to_vector(beam.angle + FRAC_PI_2, 1.);
@@ -651,7 +669,6 @@ impl Props {
                 }
             }
         }
-        cues
     }
 
     pub(crate) fn lights(&self) -> impl Iterator<Item = (lighting::Light, f32)> + '_ {

@@ -45,6 +45,7 @@ const MOVE_CRASH_TIME: f32 = 0.15;
 const MOVE_CRASH_RESET_TIME: f32 = 0.1;
 const SWAP_RETURN_TIME: f32 = 0.8;
 const ZIP_SHAKE_TIME: f32 = 0.1;
+const GATE_SHAKE_TIME: f32 = 0.2;
 const ZIP_FORWARD_TIME: f32 = 0.5;
 const ZIP_BACK_TIME: f32 = 2.0;
 
@@ -212,6 +213,8 @@ pub struct SwapBlock {
     max_forward_speed: f32,
     max_backward_speed: f32,
     return_timer: f32,
+    /// Part of a particle that its trail still owes.
+    trail: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -297,6 +300,40 @@ pub struct MoveBlock {
     crash_reset_timer: f32,
     /// Set by a spring attached to this block, as `OnStaticMoverTrigger` does.
     triggered: bool,
+    /// Part of a particle that its trail still owes.
+    trail: f32,
+}
+
+impl MoveBlock {
+    /// The tiles it breaks into, which lie about until it comes back.
+    fn pieces(&self) -> u32 {
+        (self.home.width / 8 * (self.home.height / 8)) as u32
+    }
+
+    fn is_in_pieces(&self) -> bool {
+        matches!(
+            self.step,
+            MoveStep::Gone(_) | MoveStep::Reforming(_) | MoveStep::Returning(_)
+        )
+    }
+
+    /// `MoveBlock.ActivateParticles`: a row of plain particles off each side that
+    /// it has no button on, unless the player is in the way.
+    fn start_draws(&self, rect: Rect, player: Option<&Player>) -> u32 {
+        let free = |x, y| {
+            player.is_none_or(|player| !to_player(rect.offset(x, y)).overlaps(player.hitbox()))
+        };
+        let vertical = !self.direction.horizontal();
+        let (across, along) = ((rect.height / 2) as u32, (rect.width / 2) as u32);
+        let mut count = along;
+        if !self.can_steer || !vertical {
+            count += across * (u32::from(free(-1, 0)) + u32::from(free(1, 0)));
+        }
+        if !self.can_steer || vertical {
+            count += along * u32::from(free(0, -1));
+        }
+        count * 6
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -388,6 +425,8 @@ pub struct TempleGate {
     pub draw_height: f32,
     draw_speed: f32,
     holding_wait: f32,
+    /// How much longer it shakes. The original starts over each time.
+    shake: f32,
     /// Whether the draw-height animation is moving. The close-behind coroutines
     /// wait for this to become false, as the original's `lockState` does.
     lock_state: bool,
@@ -398,6 +437,7 @@ pub struct TempleGate {
 #[derive(Clone, Debug, Default)]
 struct PlatformParticles {
     draws: u32,
+    trail_interval: bool,
     spark_interval: bool,
     scrape_interval: bool,
     shake_interval: bool,
@@ -569,6 +609,7 @@ impl Platforms {
                         max_forward_speed,
                         max_backward_speed: max_forward_speed * 0.4,
                         return_timer: 0.0,
+                        trail: 0.0,
                     })
                 }),
                 "crumbleBlock" => Some(Object::CrumblePlatform(CrumblePlatform {
@@ -594,6 +635,7 @@ impl Platforms {
                         crash_timer: MOVE_CRASH_TIME,
                         crash_reset_timer: MOVE_CRASH_RESET_TIME,
                         triggered: false,
+                        trail: 0.0,
                     }))
                 }
                 "touchSwitch" => {
@@ -676,6 +718,7 @@ impl Platforms {
                         draw_height: (entity.height.max(4)) as f32,
                         draw_speed: 200.0,
                         holding_wait: 0.2,
+                        shake: 0.0,
                         lock_state: false,
                     };
                     let initially_open = match gate_type {
@@ -790,18 +833,17 @@ impl Platforms {
             .collect();
     }
 
-    /// Marks the move block that owns `platform` as spring-triggered, matching
-    /// Celeste's `MoveBlock.OnStaticMoverTrigger`. Returns false for every other
-    /// platform, including floating blocks, which have their own module.
+    /// What a spring that threw something does to the platform it is fixed to, as
+    /// Celeste's `OnStaticMoverTrigger`: a move block sets off, and a moving
+    /// platform sinks. Returns false for every other platform, including floating
+    /// blocks, which have their own module.
     pub fn spring_bounced(&mut self, platform: PlatformId) -> bool {
-        let Some(Object::MoveBlock(block)) = self
-            .objects
-            .iter_mut()
-            .find(|object| object.platform() == Some(platform))
-        else {
-            return false;
-        };
-        block.triggered = true;
+        let mut objects = self.objects.iter_mut();
+        match objects.find(|object| object.platform() == Some(platform)) {
+            Some(Object::MoveBlock(block)) => block.triggered = true,
+            Some(Object::MovingPlatform(moving)) => moving.sink_timer = 0.4,
+            _ => return false,
+        }
         true
     }
 
@@ -817,6 +859,7 @@ impl Platforms {
         let delta = self.tick;
         let interval = |period| crate::runtime::calc::scene_interval(clock, delta, period);
         let particles = &mut self.particles;
+        particles.trail_interval = interval(0.02);
         particles.spark_interval = interval(0.1);
         particles.scrape_interval = interval(0.03);
         particles.shake_interval = interval(0.04);
@@ -836,6 +879,15 @@ impl Platforms {
 
     pub(crate) fn take_draws(&mut self) -> u32 {
         std::mem::take(&mut self.particles.draws)
+    }
+
+    /// How many tiles of broken move blocks lie about.
+    pub(crate) fn loose_pieces(&self) -> u32 {
+        let pieces = self.objects.iter().map(|object| match object {
+            Object::MoveBlock(block) if block.is_in_pieces() => block.pieces(),
+            _ => 0,
+        });
+        pieces.sum()
     }
 
     pub(crate) fn take_zip_arrival(&mut self) -> bool {
@@ -1277,6 +1329,7 @@ impl TempleGate {
     fn open(&mut self, world: &mut World) {
         self.open = true;
         self.step = TempleGateStep::Closed;
+        self.shake = GATE_SHAKE_TIME;
         self.holding_wait = 0.2;
         self.draw_speed = 200.0;
         self.draw_height = self.home.height as f32;
@@ -1286,6 +1339,7 @@ impl TempleGate {
     fn set_closed(&mut self, world: &mut World) {
         self.open = false;
         self.step = TempleGateStep::Closed;
+        self.shake = GATE_SHAKE_TIME;
         self.holding_wait = 0.2;
         set_gate_height(world, self.platform, self.home.height);
         self.draw_height = self.home.height.max(4) as f32;
@@ -1447,9 +1501,11 @@ impl Mover<'_> {
     /// MoveBlock.MoveCheck: try the primary move, then up to three one-pixel
     /// sidesteps in +secondary, -secondary order. A successful sidestep moves
     /// both axes by one pixel and reports no crash.
-    fn move_check(&mut self, id: PlatformId, primary: Axis, amount: f32, lift: f32) -> bool {
+    fn move_check(&mut self, id: PlatformId, primary: Axis, amount: f32) -> bool {
         let secondary = other_axis(primary);
-        if self.move_blocked(id, primary, amount, lift, false) {
+        if self.move_blocked(id, primary, amount, amount / self.tick, false) {
+            // Steps around a corner leave the lift as it is.
+            let lift = self.platform(id).lift_speed;
             let direction = match primary {
                 Axis::X => (amount.signum() as i32, 0),
                 Axis::Y => (0, amount.signum() as i32),
@@ -1462,12 +1518,12 @@ impl Mover<'_> {
                     };
                     let rect = self.platform(id).rect.offset(offset.0, offset.1);
                     if self.world.solid_at(rect).is_none() {
-                        let _ = self.move_blocked(id, secondary, (distance * side) as f32, 0.0, false);
+                        let _ = self.move_blocked(id, secondary, (distance * side) as f32, lift[secondary as usize], false);
                         let primary_step = match primary {
                             Axis::X => direction.0,
                             Axis::Y => direction.1,
                         };
-                        let _ = self.move_blocked(id, primary, primary_step as f32, 0.0, false);
+                        let _ = self.move_blocked(id, primary, primary_step as f32, lift[primary as usize], false);
                         return false;
                     }
                 }
@@ -1705,17 +1761,22 @@ fn update_swap_block(mover: &mut Mover, _index: usize, block: &mut SwapBlock) {
             });
         }
     }
+    // The step is rounded once, like the original's.
+    let tick = f64::from(mover.tick);
+    let gather_speed = |most: f32, seconds: f32| {
+        (f64::from(most) / f64::from(seconds) * tick) as f32
+    };
     block.speed = if block.target == 1.0 {
         approach(
             block.speed,
             block.max_forward_speed,
-            block.max_forward_speed / 0.2 * mover.tick,
+            gather_speed(block.max_forward_speed, 0.2),
         )
     } else {
         approach(
             block.speed,
             block.max_backward_speed,
-            block.max_backward_speed / 1.5 * mover.tick,
+            gather_speed(block.max_backward_speed, 1.5),
         )
     };
     let old = block.lerp;
@@ -1727,6 +1788,13 @@ fn update_swap_block(mover: &mut Mover, _index: usize, block: &mut SwapBlock) {
         }
         if block.lerp < old {
             lift = lift * -1.0;
+        }
+        if block.target == 1.0 && mover.particles.trail_interval {
+            let rect = mover.platform(block.platform).rect;
+            let width = if block.direction.0 != 0 { rect.height } else { rect.width };
+            block.trail += (width as f32 / 14.0).max(2.0);
+            mover.particles.draws += block.trail as u32 * 6;
+            block.trail = block.trail.fract();
         }
         let to = lerp_point(block.start, block.end, block.lerp);
         mover.move_to(block.platform, to, Some(lift));
@@ -1956,6 +2024,8 @@ fn update_move_block(mover: &mut Mover, index: usize, block: &mut MoveBlock, con
                     event: "event:/game/04_cliffside/arrowblock_activate",
                     position: center(rect),
                 });
+                mover.particles.start_shaking(0.2);
+                mover.particles.draws += block.start_draws(rect, player);
                 block.step = MoveStep::Starting(0.2);
             }
         }
@@ -1983,6 +2053,12 @@ fn update_move_block(mover: &mut Mover, index: usize, block: &mut MoveBlock, con
                     block.no_steer_timer = MOVE_NO_STEER_TIME;
                 }
             }
+            if mover.particles.trail_interval {
+                let width = if block.direction.horizontal() { rect.height } else { rect.width };
+                block.trail += width as f32 / 32.0;
+                mover.particles.draws += block.trail as u32 * 6;
+                block.trail = block.trail.fract();
+            }
             block.speed = approach(block.speed, block.target_speed, MOVE_ACCEL * mover.tick);
             block.angle = approach(block.angle, block.target_angle, MOVE_STEER_SPEED * mover.tick);
             let move_speed = vec2(block.angle.cos(), block.angle.sin()) * block.speed;
@@ -1991,13 +2067,17 @@ fn update_move_block(mover: &mut Mover, index: usize, block: &mut MoveBlock, con
             let secondary = if block.direction.horizontal() { Axis::Y } else { Axis::X };
             let primary_amount = if primary == Axis::X { amount.x } else { amount.y };
             let secondary_amount = if secondary == Axis::X { amount.x } else { amount.y };
-            let primary_lift = if primary == Axis::X { move_speed.x } else { move_speed.y };
-            let secondary_lift = if secondary == Axis::X { move_speed.x } else { move_speed.y };
-            let mut hit = mover.move_check(block.platform, primary, primary_amount, primary_lift);
+            let mut hit = mover.move_check(block.platform, primary, primary_amount);
             // The original checks the primary direction first, then moves the
             // steering axis through solids with MoveBlock's noSquish exception.
-            hit |= mover.move_blocked(block.platform, secondary, secondary_amount, secondary_lift, true);
+            let lift = secondary_amount / mover.tick;
+            hit |= mover.move_blocked(block.platform, secondary, secondary_amount, lift, true);
             mover.platform(block.platform).lift_speed = [move_speed.x, move_speed.y];
+            if mover.particles.scrape_interval && secondary_amount != 0.0 {
+                let rect = mover.platform(block.platform).rect;
+                let forward = secondary_amount > 0.0;
+                mover.particles.draws += edge_scrape_draws(mover.world, rect, secondary, forward);
+            }
             if block.direction == Direction::Down
                 && mover.platform(block.platform).rect.y > mover.room.bottom() + 32
             {
@@ -2009,6 +2089,7 @@ fn update_move_block(mover: &mut Mover, index: usize, block: &mut MoveBlock, con
                     block.crash_timer -= mover.tick;
                 } else {
                     block.step = MoveStep::Breaking(0.2);
+                    mover.particles.start_shaking(0.2);
                     block.speed = 0.0;
                     block.target_speed = 0.0;
                     block.angle = block.direction.angle();
@@ -2048,6 +2129,7 @@ fn update_move_block(mover: &mut Mover, index: usize, block: &mut MoveBlock, con
                 || at.right() > mover.room.right()
             {
                 block.step = MoveStep::Breaking(0.2);
+                mover.particles.start_shaking(0.2);
                 block.speed = 0.0;
                 block.target_speed = 0.0;
                 block.angle = block.direction.angle();
@@ -2063,6 +2145,8 @@ fn update_move_block(mover: &mut Mover, index: usize, block: &mut MoveBlock, con
                 block.step = MoveStep::Breaking(left - mover.tick);
             } else {
                 let from = mover.platform(block.platform).rect;
+                // A plain particle for every four pixels each way.
+                mover.particles.draws += (from.width / 4 * (from.height / 4)) as u32 * 6;
                 mover.effects.push(Effect::MoveBlockBroke {
                     object: index,
                     from,
@@ -2103,9 +2187,14 @@ fn update_move_block(mover: &mut Mover, index: usize, block: &mut MoveBlock, con
             block.step = MoveStep::Reforming(0.2);
         }
         MoveStep::Reforming(left) => {
+            // Its pieces shake, and then each picks its own way home.
+            if mover.particles.crumble_interval {
+                mover.particles.draws += 2 * block.pieces();
+            }
             block.step = if left > 0.0 {
                 MoveStep::Reforming(left - mover.tick)
             } else {
+                mover.particles.draws += 2 * block.pieces();
                 MoveStep::Returning(0.6)
             };
         }
@@ -2113,6 +2202,25 @@ fn update_move_block(mover: &mut Mover, index: usize, block: &mut MoveBlock, con
             block.step = MoveStep::Returning(left - mover.tick);
         }
     }
+}
+
+/// `MoveBlock.ScrapeParticles`: dust along the edge it slides towards, wherever
+/// that touches something solid. The places are fixed, which saves two draws.
+fn edge_scrape_draws(world: &World, rect: Rect, axis: Axis, forward: bool) -> u32 {
+    let (edge, length) = match axis {
+        Axis::X if forward => (rect.right(), rect.height),
+        Axis::X => (rect.x - 1, rect.height),
+        Axis::Y if forward => (rect.bottom(), rect.width),
+        Axis::Y => (rect.y - 1, rect.width),
+    };
+    let touches = |along: &i32| {
+        let point = match axis {
+            Axis::X => Rect::new(edge, rect.y + 4 + along, 1, 1),
+            Axis::Y => Rect::new(rect.x + 4 + along, edge, 1, 1),
+        };
+        world.solid_at(point).is_some()
+    };
+    (0..length).step_by(8).filter(touches).count() as u32 * 7
 }
 
 /// SwitchGate.Sequence runs before the tween it adds. The icon can still
@@ -2296,6 +2404,12 @@ fn update_temple_gate(
         mover.theo.is_some_and(|theo| theo.x - 4.0 > rect.right() as f32 + margin)
     };
 
+    if gate.shake > 0.0 {
+        gate.shake -= mover.tick;
+        if gate.shake > 0.0 && mover.particles.crumble_interval {
+            mover.particles.draws += 2;
+        }
+    }
     // The last wait leads on in the same tick to the look at `lock_state`.
     if matches!(gate.step, TempleGateStep::TouchDelay { left, more: 0 } if left <= 0.0) {
         gate.step = TempleGateStep::TouchLocked;
@@ -2306,6 +2420,7 @@ fn update_temple_gate(
             if left > 0.0 {
                 gate.step = TempleGateStep::SwitchDelay { left, more };
             } else if more > 0 {
+                gate.shake = GATE_SHAKE_TIME;
                 gate.step = TempleGateStep::SwitchDelay { left: 0.2, more: more - 1 };
             } else {
                 gate.open(mover.world);
@@ -2319,6 +2434,7 @@ fn update_temple_gate(
             gate.step = if left > 0.0 {
                 TempleGateStep::TouchDelay { left: left - mover.tick, more }
             } else {
+                gate.shake = GATE_SHAKE_TIME;
                 TempleGateStep::TouchDelay { left: 0.2, more: more - 1 }
             };
         }
@@ -2976,6 +3092,7 @@ mod tests {
                 crash_timer: MOVE_CRASH_TIME,
                 crash_reset_timer: MOVE_CRASH_RESET_TIME,
                 triggered: false,
+                trail: 0.0,
             })]
         });
         bench.platforms.room = Rect::new(-1000, -1000, 1076, 3000);
@@ -2995,6 +3112,7 @@ mod tests {
             draw_height: 48.0,
             draw_speed: 200.0,
             holding_wait: 0.2,
+            shake: 0.0,
             lock_state: false,
         })
     }
@@ -3178,6 +3296,7 @@ mod tests {
                     max_forward_speed: 3.6,
                     max_backward_speed: 3.6 * 0.4,
                     return_timer: 0.0,
+                    trail: 0.0,
                 })]
             });
             bench.platforms.dash_started(vec2(1.0, 0.0));
@@ -3377,5 +3496,76 @@ mod tests {
             other_pixels += usize::from(one.0 != two.0);
         }
         assert_eq!(other_pixels, 51);
+    }
+
+    #[test]
+    fn a_move_block_takes_the_levels_numbers_for_its_particles() {
+        let mut bench = move_block();
+        let mut rider = bench.rider();
+        bench.update(DELTA, Some(&mut rider));
+        // A particle for every other pixel of each side but the top, where the
+        // rider is in the way.
+        assert_eq!(bench.platforms.take_draws(), (8 + 8 + 8) * 6);
+
+        bench.platforms.particles.trail_interval = true;
+        let mut trail = Vec::new();
+        for _ in 0..60 {
+            bench.update(DELTA, None);
+            trail.push(bench.platforms.take_draws());
+        }
+        // Half a particle each time for a block 16 pixels high.
+        let moving: Vec<_> = trail.into_iter().skip_while(|draws| *draws == 0).collect();
+        assert_eq!(moving[..4], [6, 0, 6, 0]);
+    }
+
+    #[test]
+    fn a_temple_gate_shakes_as_it_opens_and_starts_over_as_it_shuts() {
+        let mut bench = Bench::new(|world| vec![temple_gate(world, TempleGateType::NearestSwitch)]);
+        bench.platforms.particles.crumble_interval = true;
+        let Bench { world, platforms } = &mut bench;
+        let Object::TempleGate(gate) = &mut platforms.objects[0] else {
+            unreachable!()
+        };
+        gate.open(world);
+        let count = |bench: &mut Bench, ticks: usize| -> u32 {
+            (0..ticks)
+                .map(|_| {
+                    bench.update(DELTA, None);
+                    bench.platforms.take_draws()
+                })
+                .sum()
+        };
+        assert_eq!(count(&mut bench, 5), 5 * 2);
+        let Bench { world, platforms } = &mut bench;
+        let Object::TempleGate(gate) = &mut platforms.objects[0] else {
+            unreachable!()
+        };
+        gate.set_closed(world);
+        // 0.2 seconds take 12 ticks, and the last ends the shaking.
+        assert_eq!(count(&mut bench, 30), 11 * 2);
+    }
+
+    #[test]
+    fn a_bounce_off_its_spring_sinks_a_moving_platform() {
+        let mut bench = Bench::new(|world| {
+            vec![Object::MovingPlatform(MovingPlatform {
+                platform: world.add_one_way(0, 0, 32),
+                start: vec2(0.0, 0.0),
+                end: vec2(0.0, 0.0),
+                sink: 0.0,
+                time_left: 1.0,
+                reverse: false,
+                sink_timer: 0.0,
+                last_sound_left: false,
+            })]
+        });
+        bench.update(DELTA, None);
+        assert_eq!(bench.solid().rect.y, 0);
+        let id = bench.platforms.objects[0].platform().unwrap();
+        assert!(bench.platforms.spring_bounced(id));
+        (0..10).for_each(|_| bench.update(DELTA, None));
+        assert!(bench.solid().rect.y > 0);
+        (0..120).for_each(|_| bench.update(DELTA, None));
+        assert_eq!(bench.solid().rect.y, 0);
     }
 }

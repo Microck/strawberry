@@ -115,11 +115,13 @@ pub enum Arrival {
     Transition(Followers),
 }
 
-/// The keys that trail the player from one room to the next.
+/// The keys that trail the player from one room to the next, and the doors that
+/// still fly open behind them.
 #[derive(Clone, Debug, Default)]
 pub struct Followers {
     keys: Vec<Key>,
     trail: Vec<Vec2>,
+    doors: Vec<Lock>,
 }
 
 // Images
@@ -638,6 +640,15 @@ impl Lock {
             })
     }
 
+    /// Whether its key is through with it. From here on it needs nothing from the
+    /// room, and a room change does not stop it.
+    fn is_opening(&self) -> bool {
+        matches!(
+            self.step,
+            Step::Opening | Step::Burst | Step::Bursting | Step::Remove
+        )
+    }
+
     fn update(&mut self, keys: &mut [Key], world: &mut World, effects: &mut Vec<Effect>) {
         self.sprite.update();
         // The key's own steps start a tick after the door's and come after them.
@@ -809,6 +820,8 @@ pub struct Keys {
     /// took them.
     keys: Vec<Key>,
     locks: Vec<Lock>,
+    /// Doors of the last room that still open. They go when the room change ends.
+    leaving: Vec<Lock>,
     /// Where the player has been, latest first.
     trail: Vec<Vec2>,
     /// Entities of the same depth update in the order in which they came. A
@@ -824,6 +837,7 @@ impl Keys {
             Arrival::Transition(followers) => Keys {
                 keys: followers.keys,
                 locks: Vec::new(),
+                leaving: followers.doors,
                 trail: followers.trail,
                 player_first: true,
             },
@@ -883,6 +897,7 @@ impl Keys {
         let followers = Followers {
             keys,
             trail: self.trail,
+            doors: self.locks.into_iter().filter(Lock::is_opening).collect(),
         };
         (followers, hushed)
     }
@@ -897,6 +912,7 @@ impl Keys {
         visitor: Option<&Visitor>,
         train: &[EntityId],
     ) -> Vec<Effect> {
+        self.leaving.clear();
         let mut effects = Vec::new();
         let mut done = Vec::new();
         if !self.player_first {
@@ -929,6 +945,16 @@ impl Keys {
             }
             stays
         });
+        effects
+    }
+
+    /// A tick of a room change, for doors that already open.
+    pub fn update_transition(&mut self, world: &mut World) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let doors = self.locks.iter_mut().chain(&mut self.leaving);
+        for lock in doors.filter(|lock| lock.is_opening()) {
+            lock.update(&mut [], world, &mut effects);
+        }
         effects
     }
 
@@ -1053,8 +1079,52 @@ impl Keys {
                     ..picture(&key.id, &key.sprite, key.position, depth)
                 })
         };
-        let locks = self.locks.iter();
+        let locks = self.locks.iter().chain(&self.leaving);
+        let locks = locks.filter(|it| it.step != Step::Gone);
         let locks = locks.map(move |it| picture(&it.id, &it.sprite, center(it.rect), LOCK_DEPTH));
         keys(false, 0).chain(locks).chain(keys(true, FRONT))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_door_goes_on_opening_through_a_room_change() {
+        let mut world = World::default();
+        let rect = Rect::new(0, 0, LOCK_SIZE, LOCK_SIZE);
+        let look = &LOOKS[0];
+        let mut lock = |id, step| Lock {
+            id: EntityId::new("a", id),
+            platform: world.add_solid(rect),
+            rect,
+            look,
+            sound: None,
+            steps_music: false,
+            sprite: Sprite::new(&look.open),
+            step,
+            wait: 0.0,
+            key_wait: 0.0,
+            key: None,
+            dust: None,
+        };
+        let keys = Keys {
+            locks: vec![lock(1, Step::Shut), lock(2, Step::Opening)],
+            ..Keys::default()
+        };
+        let (followers, _) = keys.leave();
+        let mut world = World::default();
+        let mut keys = Keys {
+            leaving: followers.doors,
+            ..Keys::default()
+        };
+        assert_eq!(keys.pictures().map(|it| it.id).collect::<Vec<_>>(), [2]);
+        let mut shaken = 0;
+        for _ in 0..90 {
+            let effects = keys.update_transition(&mut world);
+            shaken += effects.iter().filter(|it| **it == Effect::Shake).count();
+        }
+        assert_eq!((shaken, keys.pictures().count()), (1, 0));
     }
 }

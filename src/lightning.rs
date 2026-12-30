@@ -25,6 +25,7 @@ use std::collections::HashSet;
 use std::f32::consts::{PI, TAU};
 
 use crate::maps::{self, Entity, Room, TILE_SIZE};
+use crate::movers::{FAREWELL, Making, pass_over};
 use crate::player::{
     DELTA, DashCollision, Player, PlayerInput, Rect as PlayerRect, Solid, SolidId, State, Vec2,
     World as PlayerWorld, vec2,
@@ -1072,11 +1073,15 @@ impl Lightning {
                 }
             }
         }
-        // As close as this gets to the original, where all of the room's
-        // entities draw on one sequence. It only moves the moment within a
-        // quarter of a second at which lightning goes on or off out of view.
         let mut random = Random::new(room.name.encode_utf16().map(i32::from).sum());
+        let making = Making {
+            area: FAREWELL,
+            room: &room.name,
+            lightning_off: is_disabled,
+        };
         for entity in &room.entities {
+            let mut own = random.clone();
+            pass_over(entity, making, &mut random);
             let flag = |key| entity.attributes.bool(key).unwrap_or(false);
             match entity.name.as_str() {
                 "lightning" if flag("perLevel") || !is_disabled => {
@@ -1092,7 +1097,7 @@ impl Lightning {
                         width: entity.width,
                         height: entity.height,
                         is_on: true,
-                        offset: fraction(&mut random),
+                        offset: fraction(&mut own),
                         patrol,
                         disappears: false,
                         is_gone: false,

@@ -189,7 +189,7 @@ impl Buttons {
 /// Everything the player did in one tick.
 ///
 /// Directional keys and the d-pad arrive as buttons. The left stick is raw
-/// (positive y is down), because its dead zones belong to the game's rules.
+/// (positive y is down). The game reads it through [`Input::stick_position`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Input {
     pub held: Buttons,
@@ -199,6 +199,24 @@ pub struct Input {
 }
 
 impl Input {
+    /// The left stick from -1 to 1 on each axis, as the original's framework
+    /// gives it to the game. Each axis has a dead zone of its own, and what lies
+    /// outside is stretched to the whole range, which turns the angle as well.
+    pub fn stick_position(&self) -> (f32, f32) {
+        const DEAD_ZONE: f32 = 7849.0 / 32768.0;
+        // Rounded to f32 only where the original stores or returns a value.
+        let axis = |raw: i16| {
+            let value = (f64::from(raw) / f64::from(i16::MAX)) as f32;
+            if value.abs() <= DEAD_ZONE {
+                return 0.0;
+            }
+            let dead_zone = f64::from(DEAD_ZONE);
+            let beyond = (f64::from(value) - dead_zone.copysign(f64::from(value))) as f32;
+            ((f64::from(beyond) / (1.0 - dead_zone)) as f32).clamp(-1.0, 1.0)
+        };
+        (axis(self.stick.0), axis(self.stick.1))
+    }
+
     /// What a menu should see, which steers by [`Button::Left`] and so on: the
     /// player can bind other keys to its directions than to the game's.
     pub fn for_menus(&self) -> Input {
@@ -1335,6 +1353,21 @@ mod tests {
             assert_eq!(Content::open(&content).unwrap().root(), content);
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_stick_leaves_out_its_dead_zone_and_stretches_the_rest() {
+        let at = |x, y| Input { stick: (x, y), ..Input::default() }.stick_position();
+        assert_eq!(at(7848, -7848), (0.0, 0.0));
+        assert!(at(7849, 0).0 > 0.0);
+        assert_eq!(at(i16::MAX, i16::MIN), (1.0, -1.0));
+        // Half of the range beyond the dead zone, not half of the whole.
+        let (x, y) = at(20308, -20308);
+        assert!((x - 0.5).abs() < 1e-4 && y == -x, "{x} {y}");
+        // The same place without the dead zone would point 20 degrees up.
+        let (x, y) = at(30000, -10919);
+        let degrees = (-y).atan2(x).to_degrees();
+        assert!((degrees - 7.9).abs() < 0.1, "{degrees}");
     }
 
     /// Moves a dot, so that both the frame and the trace depend on every input.

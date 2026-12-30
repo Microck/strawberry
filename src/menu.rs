@@ -496,16 +496,15 @@ impl Keys {
     const FIRST_REPEAT: f32 = 0.4;
     const NEXT_REPEAT: f32 = 0.1;
     /// How far the stick must lean.
-    const STICK: i32 = i16::MAX as i32 * 2 / 5;
+    const STICK: f32 = 0.4;
 
     fn read(&mut self, input: &Input, console: &Console) -> Press {
         let devices = &mut *console.devices.borrow_mut();
         let (key, button) = (devices.key.take(), devices.button.take());
         let escape = key == Some(Key::Escape);
         let steer = |button| flag(input.held.has(button));
-        let stick = f32::from(input.stick.0) / f32::from(i16::MAX);
-        let lean = steer(Button::Right) - steer(Button::Left) + stick;
-        let (x, y) = (i32::from(input.stick.0), i32::from(input.stick.1));
+        let (x, y) = input.stick_position();
+        let lean = steer(Button::Right) - steer(Button::Left) + x;
         let ways = [
             (Button::Left, -x),
             (Button::Right, x),

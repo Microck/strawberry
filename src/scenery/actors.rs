@@ -142,9 +142,10 @@ impl Level {
             .as_mut()
             .map(|p| p.update(self.now, self.camera))
             .unwrap_or_default();
-        let mut cues = actors
+        actors
             .props
             .update(&self.player, self.save.session(), &mut actors.random);
+        let mut cues = Vec::new();
         if let Some(bird) = &mut actors.bird {
             if self.credits.is_some() {
                 bird.credits_wait(self.player.dummy_animation)

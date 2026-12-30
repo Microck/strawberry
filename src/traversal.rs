@@ -48,6 +48,13 @@ pub const HANDLED: [&str; 7] = [
 /// How long the game pauses when a smashed dash block leaves the room.
 pub const SMASH_FREEZE: f32 = 0.05;
 
+/// How often bubbles and clouds leave particles behind as they carry someone.
+const TRAIL_INTERVAL: f32 = 0.02;
+
+/// What such a particle takes from the level's stream: place, size, flight and
+/// spin.
+const BLOB_DRAWS: u32 = 7;
+
 /// How fast a bubble moves to a player inside it.
 const BOOSTER_FOLLOW_SPEED: f32 = 80.0;
 const BOOSTER_RADIUS: f32 = 10.0;
@@ -268,16 +275,17 @@ impl DreamBlock {
     }
 
     fn update_waking(&mut self, effects: &mut Effects) {
+        let delta = effects.delta;
         let Some(mut waking) = self.waking else {
             return;
         };
         if waking.wait > 0.0 {
-            waking.wait -= DELTA;
+            waking.wait -= delta;
             self.waking = Some(waking);
             return;
         }
         let minus_tick =
-            |value: f32, rate: f64| (f64::from(value) - f64::from(DELTA) * rate) as f32;
+            |value: f32, rate: f64| (f64::from(value) - f64::from(delta) * rate) as f32;
         // Some steps go on to the next within the same tick.
         self.waking = loop {
             match waking.step {
@@ -288,7 +296,7 @@ impl DreamBlock {
                 WakeStep::Whitening(passed) if passed < 1.0 => {
                     self.shaking = true;
                     self.white = f64::from(passed).powi(3) as f32;
-                    waking.step = WakeStep::Whitening(passed + DELTA);
+                    waking.step = WakeStep::Whitening(passed + delta);
                 }
                 WakeStep::Whitening(_) => {
                     self.shaking = false;
@@ -303,11 +311,7 @@ impl DreamBlock {
                 }
                 WakeStep::Falling(left) if left > 0.0 => {
                     self.white_height = left;
-                    if crate::runtime::calc::scene_interval(
-                        effects.clock,
-                        effects.delta,
-                        WAKE_SHAKE_INTERVAL,
-                    ) {
+                    if effects.is_due(WAKE_SHAKE_INTERVAL) {
                         effects.list.push(Effect::Shake);
                     }
                     waking.step = WakeStep::Falling(minus_tick(left, 0.5));
@@ -326,16 +330,17 @@ impl DreamBlock {
     }
 
     fn update(&mut self, mover: &mut Mover) {
+        let delta = mover.effects.delta;
         self.update_waking(mover.effects);
         if self.awake {
             self.wobble += mover.effects.delta * 2.0;
             if self.wobble > 1.0 {
                 self.wobble = 0.0;
-                mover.effects.dream_draws += 1;
+                mover.effects.draws += 1;
             }
         }
         if let Some(drift) = &mut self.drift {
-            drift.left -= DELTA;
+            drift.left -= delta;
             let left = drift.left.max(0.0) / drift.duration;
             let percent = if drift.back { left } else { 1.0 - left };
             let turned = f64::from(std::f32::consts::PI) * f64::from(percent);
@@ -477,22 +482,29 @@ impl Booster {
         self.respawn_timer = BOOSTER_RESPAWN_TIME;
     }
 
-    fn update(&mut self, player: Option<&Player>, effects: &mut Effects) {
+    fn update(&mut self, player: Option<&Player>, caught: bool, effects: &mut Effects) {
+        let delta = effects.delta;
         if self.riding {
             let rides = |player: &&Player| {
                 matches!(player.state(), State::Dash | State::RedDash)
                     && !self.dashed_out_of(player)
             };
-            if let Some(player) = player.filter(rides) {
+            let rider = player.filter(rides);
+            if let Some(player) = rider {
                 self.red_dash |= player.state() == State::RedDash;
                 self.offset = minus(player.center() + BOOSTER_RIDER_OFFSET, self.position);
+            }
+            if rider.is_some() || caught {
+                if effects.is_due(TRAIL_INTERVAL) {
+                    effects.draws += 2 * BLOB_DRAWS;
+                }
             } else {
                 self.release(effects);
             }
         }
-        self.reuse_timer -= DELTA;
+        self.reuse_timer -= delta;
         if self.respawn_timer > 0.0 {
-            self.respawn_timer -= DELTA;
+            self.respawn_timer -= delta;
             if self.respawn_timer <= 0.0 {
                 self.bubble = Bubble::Waiting;
                 self.offset = Vec2::ZERO;
@@ -501,6 +513,8 @@ impl Booster {
                     "event:/game/04_cliffside/greenbooster_reappear",
                 );
                 effects.sound(sound, self.position);
+                // A ring of plain particles.
+                effects.draws += 12 * 6;
             }
         }
         let inside = player.filter(|player| self.overlaps(player.hitbox()));
@@ -508,7 +522,7 @@ impl Booster {
             let target = inside.map_or(Vec2::ZERO, |player| {
                 minus(player.center() + BOOSTER_RIDER_OFFSET, self.position)
             });
-            self.offset = approach_point(self.offset, target, BOOSTER_FOLLOW_SPEED * DELTA);
+            self.offset = approach_point(self.offset, target, BOOSTER_FOLLOW_SPEED * delta);
         }
         if self.bubble == Bubble::Entered && !self.riding && inside.is_none() {
             self.bubble = Bubble::Waiting;
@@ -579,16 +593,17 @@ impl Feather {
     }
 
     fn update(&mut self, effects: &mut Effects) {
+        let delta = effects.delta;
         if self.respawn_timer > 0.0 {
-            self.respawn_timer -= DELTA;
+            self.respawn_timer -= delta;
             if self.respawn_timer <= 0.0 {
                 self.present = true;
                 effects.sound("event:/game/06_reflection/feather_reappear", self.position);
             }
         }
-        self.sway.update(SWAY_FREQUENCY, DELTA);
+        self.sway.update(SWAY_FREQUENCY, delta);
         let shown = f32::from(u8::from(self.present));
-        self.glow = crate::runtime::calc::approach(self.glow, shown, 4.0 * DELTA);
+        self.glow = crate::runtime::calc::approach(self.glow, shown, 4.0 * delta);
     }
 }
 
@@ -624,6 +639,7 @@ impl Cloud {
     }
 
     fn update(&mut self, mover: &mut Mover) {
+        let delta = mover.effects.delta;
         let platform = mover.platform(self.platform);
         platform.lift_speed = [0.0; 2];
         let (rect, collidable) = (to_player(platform.rect), platform.collidable);
@@ -632,7 +648,7 @@ impl Cloud {
 
         match &mut self.state {
             CloudState::Gone { timer } => {
-                *timer -= DELTA;
+                *timer -= delta;
                 if *timer <= 0.0 {
                     self.state = CloudState::Waiting;
                     self.speed = 0.0;
@@ -657,9 +673,9 @@ impl Cloud {
                 }
             }
             CloudState::Returning => {
-                self.speed = approach(self.speed, CLOUD_SINK_SPEED, CLOUD_RETURN_ACCEL * DELTA);
+                self.speed = approach(self.speed, CLOUD_SINK_SPEED, CLOUD_RETURN_ACCEL * delta);
                 let from = mover.exact_position(self.platform).y;
-                let to = approach(from, self.start_y, self.speed * DELTA);
+                let to = approach(from, self.start_y, self.speed * delta);
                 mover.move_axis(self.platform, Axis::Y, to - from, None);
                 if mover.exact_position(self.platform).y == self.start_y {
                     self.state = CloudState::Waiting;
@@ -670,7 +686,10 @@ impl Cloud {
                 if self.fragile && !ridden {
                     mover.platform(self.platform).collidable = false;
                 }
-                let change = f64::from(CLOUD_ACCEL) * f64::from(DELTA);
+                if self.speed < 0.0 && mover.effects.is_due(TRAIL_INTERVAL) {
+                    mover.effects.draws += BLOB_DRAWS;
+                }
+                let change = f64::from(CLOUD_ACCEL) * f64::from(delta);
                 if at.y >= self.start_y {
                     self.speed = (f64::from(self.speed) - change) as f32;
                 } else {
@@ -694,7 +713,7 @@ impl Cloud {
                 } else {
                     self.speed
                 };
-                mover.move_axis(self.platform, Axis::Y, self.speed * DELTA, Some(lift));
+                mover.move_axis(self.platform, Axis::Y, self.speed * delta, Some(lift));
             }
         }
     }
@@ -817,8 +836,9 @@ impl BounceBlock {
 
     /// Returns whether the block has just come back.
     fn update(&mut self, mover: &mut Mover, cold: bool, others: &[solids::Rect]) -> bool {
+        let delta = mover.effects.delta;
         if self.reform_timer > 0.0 {
-            self.reform_timer -= DELTA;
+            self.reform_timer -= delta;
             if self.reform_timer <= 0.0 {
                 mover.show_fixtures(self.platform, true);
             }
@@ -827,8 +847,8 @@ impl BounceBlock {
         match self.state {
             BounceState::Waiting => {
                 self.ice = cold;
-                self.speed = approach(self.speed, 100.0, 400.0 * DELTA);
-                self.head_for(mover, self.start, self.speed * DELTA, self.speed);
+                self.speed = approach(self.speed, 100.0, 400.0 * delta);
+                self.head_for(mover, self.start, self.speed * delta, self.speed);
                 if let Some(direction) = self.push(mover) {
                     self.speed = 80.0;
                     self.direction = direction;
@@ -850,7 +870,7 @@ impl BounceBlock {
                 } else {
                     (40.0, 1.0, BOUNCE_WIND_UP)
                 };
-                self.speed = approach(self.speed, max, 600.0 * DELTA);
+                self.speed = approach(self.speed, max, 600.0 * delta);
                 let target = minus(self.start, self.direction * distance);
                 let step = per_tick(self.speed, mult.into());
                 self.head_for(mover, target, step, self.speed * mult);
@@ -865,10 +885,10 @@ impl BounceBlock {
                 }
             }
             BounceState::Bouncing => {
-                self.speed = approach(self.speed, 140.0, 800.0 * DELTA);
+                self.speed = approach(self.speed, 140.0, 800.0 * delta);
                 let target = self.start + self.direction * BOUNCE_DISTANCE;
                 let lift = (self.speed * 3.0).min(200.0);
-                let lift = self.head_for(mover, target, self.speed * DELTA, lift);
+                let lift = self.head_for(mover, target, self.speed * delta, lift);
                 if mover.exact_position(self.platform) == target || self.push(mover).is_none() {
                     self.state = BounceState::Ending {
                         timer: BOUNCE_END_TIME,
@@ -886,7 +906,7 @@ impl BounceBlock {
                 }
             }
             BounceState::Ending { timer } => {
-                let timer = timer - DELTA;
+                let timer = timer - delta;
                 self.state = BounceState::Ending { timer };
                 if timer <= 0.0 {
                     mover.sound_at(self.platform, "event:/game/09_core/bounceblock_break");
@@ -895,7 +915,7 @@ impl BounceBlock {
             }
             BounceState::Broken { timer } if timer > 0.0 => {
                 self.state = BounceState::Broken {
-                    timer: timer - DELTA,
+                    timer: timer - delta,
                 };
             }
             BounceState::Broken { .. } => return self.come_back(mover, cold, others),
@@ -1005,12 +1025,17 @@ struct Effects {
     loops: Vec<&'static str>,
     /// Whether the flight loop has its slow sound.
     slow_flight: bool,
-    dream_draws: u32,
+    /// Numbers that particles and dream blocks take from the level's stream.
+    draws: u32,
     clock: f32,
     delta: f32,
 }
 
 impl Effects {
+    fn is_due(&self, interval: f32) -> bool {
+        crate::runtime::calc::scene_interval(self.clock, self.delta, interval)
+    }
+
     fn sound(&mut self, event: &'static str, position: Vec2) {
         self.list.push(Effect::Sound { event, position });
     }
@@ -1184,8 +1209,9 @@ impl Mover<'_> {
     }
 
     fn move_axis(&mut self, id: PlatformId, axis: Axis, amount: f32, lift: Option<f32>) {
+        let delta = self.effects.delta;
         let from = to_player(self.platform(id).rect);
-        let lift = lift.unwrap_or(amount / DELTA);
+        let lift = lift.unwrap_or(amount / delta);
         // The player is not one of the world's actors, so nobody is crushed.
         let crushed = self.world.move_platform(id, axis, amount, lift, &mut []);
         debug_assert!(crushed.is_empty());
@@ -1236,6 +1262,10 @@ pub struct Traversal {
     rest: Vec<u32>,
     /// The player was in a red dash when their update began.
     red_dash: bool,
+    /// One of Badeline's orbs has just caught the player in the middle of a dash.
+    /// In the original it does so after the boosters' turn, so that theirs only
+    /// lets go on the next tick. Set this before each [`Traversal::update`].
+    pub caught: bool,
     effects: Effects,
     /// Whether the player can dash through dream blocks. To change it, call
     /// [`Traversal::learn_dream_dash`].
@@ -1438,8 +1468,8 @@ impl Traversal {
         self.effects.delta = delta;
     }
 
-    pub(crate) fn take_dream_draws(&mut self) -> u32 {
-        std::mem::take(&mut self.effects.dream_draws)
+    pub(crate) fn take_draws(&mut self) -> u32 {
+        std::mem::take(&mut self.effects.draws)
     }
 
     /// For [`World::left_dream_block`] and [`Effect::LeftDreamBlock`].
@@ -1449,7 +1479,7 @@ impl Traversal {
         };
         let one_use = block.one_use;
         // DreamBlock.OnPlayerExit bursts dust even for reusable blocks.
-        self.effects.dream_draws += 16 * 9;
+        self.effects.draws += 16 * 9;
         if one_use {
             self.effects.list.push(Effect::FixturesShown {
                 platform: id,
@@ -1500,6 +1530,46 @@ impl Traversal {
                 block.broken = true;
             }
             break;
+        }
+        self.take_effects()
+    }
+
+    /// Takes a dash block away for good without a sound or debris, for a
+    /// skipped scene that would have broken it.
+    pub fn drop_dash_block(&mut self, world: &mut solids::World, id: PlatformId) {
+        for placed in &mut self.objects {
+            if let Object::DashBlock(block) = &mut placed.object
+                && block.platform == id
+                && let Some(platform) = world.platform_mut(id)
+            {
+                platform.collidable = false;
+                block.broken = true;
+                self.effects.list.push(Effect::Gone(block.id.clone()));
+            }
+        }
+    }
+
+    /// The dash blocks that still stand.
+    pub fn dash_blocks(&self) -> Vec<PlatformId> {
+        let blocks = self.objects().filter_map(|object| match object {
+            Object::DashBlock(block) if !block.broken => Some(block.platform),
+            _ => None,
+        });
+        blocks.collect()
+    }
+
+    /// Breaks one of [`Traversal::dash_blocks`], into which something has run.
+    pub fn break_dash_block(
+        &mut self,
+        world: &mut solids::World,
+        id: PlatformId,
+    ) -> Vec<Effect> {
+        for placed in &mut self.objects {
+            if let Object::DashBlock(block) = &mut placed.object
+                && block.platform == id
+            {
+                block.smash(world, &mut self.effects);
+            }
         }
         self.take_effects()
     }
@@ -1714,7 +1784,7 @@ impl Traversal {
             match object {
                 Object::DreamBlock(block) => block.update(&mut mover),
                 Object::Booster(booster) => {
-                    booster.update(mover.player.as_deref(), mover.effects);
+                    booster.update(mover.player.as_deref(), self.caught, mover.effects);
                 }
                 Object::Feather(feather) => feather.update(mover.effects),
                 Object::Cloud(cloud) => cloud.update(&mut mover),
@@ -1931,17 +2001,20 @@ mod tests {
             }
             let _ = traversal.before_player(&mut world, None, &input);
             let _ = traversal.update(&mut world, None, &input);
-            assert_eq!(traversal.take_dream_draws(), u32::from(turn == 3));
+            assert_eq!(traversal.take_draws(), u32::from(turn == 3));
         }
         traversal.left_dream_block(&mut world, id);
-        assert_eq!(traversal.take_dream_draws(), 16 * 9);
+        assert_eq!(traversal.take_draws(), 16 * 9);
         traversal.left_dream_block(&mut world, id);
-        assert_eq!(traversal.take_dream_draws(), 0);
+        assert_eq!(traversal.take_draws(), 0);
     }
 
     #[test]
     fn a_feathers_light_goes_out_and_comes_back_with_it() {
-        let mut effects = Effects::default();
+        let mut effects = Effects {
+            delta: DELTA,
+            ..Effects::default()
+        };
         let mut feather = Feather {
             position: Vec2::ZERO,
             shielded: false,
@@ -1969,7 +2042,10 @@ mod tests {
 
     #[test]
     fn a_feather_sways_two_pixels_even_while_it_is_gone() {
-        let mut effects = Effects::default();
+        let mut effects = Effects {
+            delta: DELTA,
+            ..Effects::default()
+        };
         let mut feather = Feather {
             position: Vec2::ZERO,
             shielded: false,
@@ -1984,5 +2060,54 @@ mod tests {
             (0..25).for_each(|_| feather.update(&mut effects));
             assert!((feather.sway() - sway).abs() < 0.001, "{}", feather.sway());
         }
+    }
+
+    #[test]
+    fn a_bubble_holds_on_for_the_tick_in_which_an_orb_catches_its_rider() {
+        let mut booster = Booster {
+            position: Vec2::ZERO,
+            red: true,
+            bubble: Bubble::Waiting,
+            offset: Vec2::ZERO,
+            hub: false,
+            leaving_hub: false,
+            riding: false,
+            red_dash: false,
+            reuse_timer: 0.0,
+            respawn_timer: 0.0,
+        };
+        let mut effects = Effects {
+            delta: DELTA,
+            clock: 0.02,
+            ..Effects::default()
+        };
+        booster.launch(vec2(0.0, -1.0), false, &mut effects);
+        booster.update(None, true, &mut effects);
+        assert_eq!((booster.bubble, effects.draws), (Bubble::Riding, 2 * BLOB_DRAWS));
+        booster.update(None, false, &mut effects);
+        assert_eq!((booster.bubble, effects.draws), (Bubble::Popped, 2 * BLOB_DRAWS));
+    }
+
+    #[test]
+    fn a_dropped_dash_block_makes_no_sound_but_still_pauses_the_game() {
+        let mut world = solids::World::default();
+        let mut traversal = Traversal::default();
+        let platform = world.add_solid(solids::Rect::new(0, 0, 16, 16));
+        let id = EntityId::new("a", 1);
+        traversal.add(Object::DashBlock(DashBlock {
+            platform,
+            tile: '1',
+            blend_in: false,
+            permanent: false,
+            can_dash: true,
+            id: id.clone(),
+            broken: false,
+        }));
+        assert!(traversal.has_dash_blocks());
+        traversal.drop_dash_block(&mut world, platform);
+        assert!(!world.platform(platform).unwrap().collidable);
+        let effects = traversal.before_player(&mut world, None, &PlayerInput::default());
+        assert_eq!(effects, [Effect::Gone(id), Effect::Freeze(SMASH_FREEZE)]);
+        assert!(!traversal.has_dash_blocks() && world.platform(platform).is_none());
     }
 }

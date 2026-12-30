@@ -91,6 +91,11 @@ const ERR_EVENT_NOTFOUND: c_int = 74;
 const OUTPUT_NOSOUND_NRT: c_int = 4;
 const STUDIO_INIT_NORMAL: c_uint = 0;
 const STUDIO_INIT_SYNCHRONOUS_UPDATE: c_uint = 4;
+const INIT_NORMAL: c_uint = 0;
+/// Streams decode inside the update rather than on a thread of their own. An
+/// update without a device takes no real time, so that thread falls behind and
+/// the mixer plays the stream's 400 ms buffer over again.
+const INIT_STREAM_FROM_UPDATE: c_uint = 1;
 /// One tick of audio at FMOD's default 48 kHz.
 const SAMPLES_PER_TICK: c_uint = 800;
 
@@ -495,7 +500,7 @@ impl Audio {
         check(code, || "reach its mixer".to_owned())?;
 
         // The output has to be chosen before the system is initialized.
-        let flags = match output {
+        let (studio_flags, core_flags) = match output {
             Output::Speakers => {
                 if let Some(plugin) = SDL_OUTPUT {
                     // If SDL has no audio it logs that and leaves FMOD to look
@@ -509,7 +514,7 @@ impl Audio {
                         mem::transmute::<Handle, unsafe extern "C" fn(Handle)>(register)(core);
                     }
                 }
-                STUDIO_INIT_NORMAL
+                (STUDIO_INIT_NORMAL, INIT_NORMAL)
             }
             Output::Silent => {
                 // SAFETY: `core` is a live system that is not initialized yet.
@@ -521,15 +526,20 @@ impl Audio {
                 };
                 check(output, || "turn its output off".to_owned())?;
                 check(buffer, || "set its buffer size".to_owned())?;
-                STUDIO_INIT_SYNCHRONOUS_UPDATE
+                (STUDIO_INIT_SYNCHRONOUS_UPDATE, INIT_STREAM_FROM_UPDATE)
             }
         };
 
         let listener = Placement::at([0.0, 0.0, LISTENER_Z]);
         // SAFETY: `self.system` is live. FMOD copies the listener's placement.
         unsafe {
-            let code =
-                (self.fmod.system_initialize)(self.system, MAX_CHANNELS, flags, 0, ptr::null_mut());
+            let code = (self.fmod.system_initialize)(
+                self.system,
+                MAX_CHANNELS,
+                studio_flags,
+                core_flags,
+                ptr::null_mut(),
+            );
             check(code, || "open its output".to_owned())?;
             let code = (self.fmod.system_listener)(self.system, 0, &listener);
             check(code, || "place the listener".to_owned())

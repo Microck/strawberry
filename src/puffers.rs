@@ -22,7 +22,8 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::entities::Direction;
 use crate::geometry::solid_between;
-use crate::maps::{Entity, Room};
+use crate::maps::Room;
+use crate::movers::{FAREWELL, Making, pass_over};
 use crate::player::{self, DELTA, Player, PlayerInput, State, Vec2, vec2};
 use crate::solids::{PlatformId, PlatformKind, Rect, World};
 use crate::runtime::Random;
@@ -970,11 +971,15 @@ impl Puffers {
         let floor = (bounds.y + bounds.height + 5) as f32;
         // The game seeds each room's random sequence with its name.
         let mut random = Random::new(room.name.encode_utf16().map(i32::from).sum());
+        let making = Making {
+            area: FAREWELL,
+            room: &room.name,
+            lightning_off: setup.lightning_off,
+        };
         for entity in &room.entities {
+            let mut own = random.clone();
+            pass_over(entity, making, &mut random);
             if entity.name != HANDLED[0] {
-                for _ in 0..random_draws(entity, setup.lightning_off) {
-                    random.next();
-                }
                 continue;
             }
             let place = vec2(
@@ -982,7 +987,7 @@ impl Puffers {
                 bounds.y as f32 + entity.position.y,
             );
             let faces_right = entity.attributes.bool("right").unwrap_or(false);
-            let puffer = Puffer::new(entity.id, place, faces_right, floor, &mut random);
+            let puffer = Puffer::new(entity.id, place, faces_right, floor, &mut own);
             puffers.fish.push(puffer);
         }
         puffers
@@ -1157,25 +1162,6 @@ impl Puffers {
             platform.collidable = true;
         }
         effects
-    }
-}
-
-/// How many random numbers the original uses up when it makes an entity.
-///
-/// It makes a room's entities in map order on one random sequence, and where a
-/// fish starts to bob is one of those numbers. This covers every entity that
-/// comes before a fish in the game's map. Those not listed use none. `floating`
-/// and `movers` have lists of their own, for the rooms with what they own.
-fn random_draws(entity: &Entity, lightning_off: bool) -> i32 {
-    match entity.name.as_str() {
-        "lightning" if lightning_off && entity.attributes.bool("perLevel") != Some(true) => 0,
-        "floatySpaceBlock" if entity.attributes.bool("disableSpawnOffset") == Some(true) => 0,
-        "cloud" | "fallingBlock" | "floatySpaceBlock" | "infiniteStar" | "lightning" | "refill"
-        | "rotateSpinner" => 1,
-        "dreamBlock" | "spinner" => 2,
-        // A position for each particle.
-        "seekerBarrier" => 2 * ((entity.width * entity.height + 15) / 16),
-        _ => 0,
     }
 }
 

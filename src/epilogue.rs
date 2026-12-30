@@ -748,6 +748,8 @@ struct Stage {
     version_alpha: f32,
 
     cutscene: Option<Cutscene>,
+    /// The scene whose script starts with the next tick.
+    coming: Option<Cutscene>,
     pause_locked: bool,
     textbox: Option<Textbox>,
     cues: &'static [Cue],
@@ -1613,6 +1615,7 @@ impl Epilogue {
             shows_version: false,
             version_alpha: 0.0,
             cutscene: None,
+            coming: None,
             pause_locked: false,
             textbox: None,
             cues: &[],
@@ -1640,6 +1643,7 @@ impl Epilogue {
         if event != Event::EpilogueDoor {
             return false;
         }
+        self.stage.get().coming = Some(Cutscene::Door);
         self.stage.spawn(enter_door(self.stage.clone(), left));
         true
     }
@@ -1679,6 +1683,7 @@ impl Epilogue {
             }
         } else {
             self.stage.get().observe_player(player, world);
+            self.stage.get().coming = None;
             self.run_scripts();
             // A textbox moves before those who came while it was open, but after
             // everyone when it is one of the later ones, over the curtain.
@@ -1772,6 +1777,16 @@ impl Epilogue {
             stage.actions.push(Action::LeaveChapter);
         }
         std::mem::take(&mut stage.actions)
+    }
+
+    /// Lets a scene that the last tick asked for begin before the level looks at
+    /// the pause button, so that the pause menu offers to skip it. Its script
+    /// still starts with the tick.
+    pub fn open_scene(&mut self) {
+        let stage = &mut *self.stage.get();
+        if let Some(scene) = stage.coming.take() {
+            stage.cutscene = Some(scene);
+        }
     }
 
     /// Starts to skip the running cutscene, as the pause menu offers. Returns

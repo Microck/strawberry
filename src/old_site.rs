@@ -2075,6 +2075,8 @@ struct Stage {
     page: Option<Page>,
 
     cutscene: Option<Cutscene>,
+    /// The scene whose script starts with the next tick.
+    coming: Option<Cutscene>,
     textbox: Option<Textbox>,
     cues: &'static [Cue],
     /// The textbox opened this tick, so it starts on the next.
@@ -2334,6 +2336,7 @@ async fn watch_mirror(stage: Shared) {
     while near() {
         frame().await;
     }
+    stage.get().coming = Some(Cutscene::Mirror);
     stage.spawn(break_mirror(stage.clone()));
 }
 
@@ -2534,7 +2537,6 @@ fn end_mirror(stage: &Shared, skipped: bool) {
 const INTRO_RISE: (f32, f32) = (8.0, -24.0);
 
 async fn meet_badeline(stage: Shared) {
-    stage.get().cutscene = Some(Cutscene::Badeline);
     stage.get().anxiety.target = 1.0;
     while !stage.body().on_ground {
         frame().await;
@@ -3322,6 +3324,7 @@ impl OldSite {
             selfie: None,
             page: None,
             cutscene: None,
+            coming: None,
             textbox: None,
             cues: &[],
             fresh_textbox: false,
@@ -3389,6 +3392,8 @@ impl OldSite {
                 her.hair = false;
                 her.moves.play("pretendDead");
                 stage.actions.push(Action::SetMusic(None));
+                // The scene comes with the room, before its script has a turn.
+                stage.cutscene = Some(Cutscene::Badeline);
                 stage.late.push(Box::pin(meet_badeline(shared.clone())));
             }
         } else {
@@ -3439,6 +3444,7 @@ impl OldSite {
         }
         {
             let stage = &mut *self.stage.get();
+            stage.coming = None;
             self.early.append(&mut stage.early);
             // Depth-zero scenes precede a respawning player. IntroRespawnEnd
             // puts the player back at depth zero after those scenes, so they
@@ -3607,6 +3613,16 @@ impl OldSite {
             wipe.update();
         }
         std::mem::take(&mut stage.actions)
+    }
+
+    /// Lets a scene that the last tick asked for begin before the level looks at
+    /// the pause button, so that the pause menu offers to skip it. Its script
+    /// still starts with the tick.
+    pub fn open_scene(&mut self) {
+        let stage = &mut *self.stage.get();
+        if let Some(scene) = stage.coming.take() {
+            stage.cutscene = Some(scene);
+        }
     }
 
     /// Starts to skip the running cutscene, as the pause menu offers. Returns

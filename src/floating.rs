@@ -25,6 +25,7 @@ use std::f32::consts::{PI, TAU};
 use crate::entities::Direction;
 use crate::holdables::{Holdable, Holdables, Scene};
 use crate::maps::{self, Entity, Map, Room, TILE_SIZE};
+use crate::movers::{FAREWELL, Making, pass_over};
 use crate::player::{
     DELTA, DashCollision, Player, PlayerInput, Rect as PlayerRect, Solid, SolidId, State, Vec2,
     World as PlayerWorld, vec2,
@@ -107,16 +108,21 @@ impl Floating {
     /// `present` says whether the room has an entity at all. Leave out those in
     /// the session's `do_not_load`, and `lightning` without `perLevel` once the
     /// session has the flag `disable_lightning`. This matters for every entity,
-    /// not just for blocks. See [`random_draws`].
+    /// not just for blocks. See [`pass_over`].
     pub fn load(room: &Room, world: &mut World, present: impl Fn(&Entity) -> bool) -> Floating {
         let seed = room.name.encode_utf16().map(i32::from).sum();
         let mut random = Random::new(seed);
+        // `present` already leaves out the lightning that is off.
+        let making = Making {
+            area: FAREWELL,
+            room: &room.name,
+            lightning_off: false,
+        };
         let mut blocks = Vec::new();
         for entity in room.entities.iter().filter(|entity| present(entity)) {
+            let mut own = random.clone();
+            pass_over(entity, making, &mut random);
             if !HANDLED.contains(&entity.name.as_str()) {
-                for _ in 0..random_draws(entity) {
-                    random.next();
-                }
                 continue;
             }
             let home = Rect::new(
@@ -138,7 +144,7 @@ impl Floating {
                 bob: if still {
                     0.0
                 } else {
-                    random_angle(&mut random)
+                    random_angle(&mut own)
                 },
             });
         }
@@ -564,31 +570,6 @@ fn add_neighbours(
         if !taken[index] && block.tile == tile && touches {
             add_block(index, blocks, world, taken, members);
         }
-    }
-}
-
-/// How many random numbers the original uses up when it makes an entity.
-///
-/// It makes a room's entities in map order, on one random sequence that starts
-/// from the room's name. Where a block starts to bob is one of those numbers, so
-/// it depends on everything before the block. This covers every entity in the
-/// rooms of the game that have floating blocks. Those not listed use none.
-fn random_draws(entity: &Entity) -> i32 {
-    let (width, height) = (entity.width, entity.height);
-    match entity.name.as_str() {
-        "eyebomb" | "fallingBlock" | "infiniteStar" | "lightbeam" | "lightning" | "refill"
-        | "rotateSpinner" | "trackSpinner" => 1,
-        "dreamBlock" | "spinner" => 2,
-        "floatingDebris" | "moonCreature" => 3,
-        // A position for each particle.
-        "seekerBarrier" => 2 * ((width * height + 15) / 16),
-        // A column for each tile that is not at the left or right, a row for
-        // each that is not at the top or bottom, for the hot and the cold look.
-        "bounceBlock" => {
-            let (columns, rows) = (width / TILE_SIZE, height / TILE_SIZE);
-            2 * ((columns - 2).max(0) * rows + (rows - 2).max(0) * columns)
-        }
-        _ => 0,
     }
 }
 

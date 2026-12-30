@@ -32,10 +32,10 @@ fn ending_controls(input: &Input) -> Controls {
         if input.held.has(button) {
             1.0
         } else {
-            (stick / f32::from(i16::MAX)).clamp(0.0, 1.0)
+            stick.max(0.0)
         }
     };
-    let (x, y) = (f32::from(input.stick.0), f32::from(input.stick.1));
+    let (x, y) = input.stick_position();
     Controls {
         left: direction(Button::Left, -x),
         right: direction(Button::Right, x),
@@ -2226,10 +2226,11 @@ mod ending_tests {
         );
         assert_eq!(aim(&press(&[], (0, 0)), &mut state), (0.0, 0.0));
 
-        // The original joystick clears the whole vector below length 0.25.
-        let below = i16::MAX / 5;
+        // The controller's own dead zone stretches what is left, and the original
+        // joystick then clears the whole vector below length 0.25.
+        let below = i16::MAX / 7 * 3 - 600;
         assert_eq!(aim(&press(&[], (below, 0)), &mut state), (0.0, 0.0));
-        let above = i16::MAX / 4 + 1;
+        let above = i16::MAX / 7 * 3 + 600;
         let aim = aim(&press(&[], (above, 0)), &mut state);
         assert!(aim.0 > 0.25 && aim.1 == 0.0);
     }

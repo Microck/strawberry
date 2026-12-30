@@ -2001,6 +2001,8 @@ struct Stage {
     selfie: Option<Selfie>,
 
     cutscene: Option<Cutscene>,
+    /// The scene whose script starts with the next tick.
+    coming: Option<Cutscene>,
     textbox: Option<Textbox>,
     cues: &'static [Cue],
     /// The textbox opened this tick, so it starts on the next.
@@ -2320,6 +2322,14 @@ impl Shared {
             closing,
             fresh: true,
         });
+    }
+
+    fn open_after_skip(&self) {
+        self.start_fade(0.25, false);
+        // The original adds this one to the screen by hand, so it moves at once.
+        if let Some(wipe) = &mut self.get().wipe {
+            wipe.fresh = false;
+        }
     }
 
     async fn wipe_done(&self) {
@@ -3126,7 +3136,7 @@ fn line_crosses(rect: Rect, from: Point, to: Point) -> bool {
 
 impl Stage {
     /// What the player runs into while they move. Badeline's shots are where
-    /// the last tick left them.
+    /// the last tick left them. Returns whether they have run into her.
     fn touch_attacks(&mut self) -> bool {
         let Some(body) = self.living() else {
             return false;
@@ -3135,6 +3145,10 @@ impl Stage {
             .boss
             .as_ref()
             .is_some_and(|boss| boss.touches(body.hurtbox));
+        // She was in the room before her shots, and takes them all with her.
+        if hit {
+            return true;
+        }
         for index in 0..self.shots.len() {
             let shot = &mut self.shots[index];
             let Point { x, y } = shot.position;
@@ -3152,7 +3166,7 @@ impl Stage {
                 self.kill(away);
             }
         }
-        hit
+        false
     }
 
     fn kill(&mut self, away: Point) {
@@ -6093,12 +6107,14 @@ fn update_figures(shared: &Shared, respawning: bool) {
         && let Some(talk) = stage.update_granny(player)
     {
         let scene = talk_to_granny(shared.clone(), talk);
+        stage.coming = Some(Cutscene::Granny);
         stage.late.push(Box::pin(scene));
     }
     if let Some(her) = stage.crying.as_mut().filter(|her| !her.gone) {
         her.animation.update(delta);
         if !her.started && player.is_some_and(|body| body.x > her.position.x - 32.0) {
             her.started = true;
+            stage.coming = Some(Cutscene::Hug);
             stage.late.push(Box::pin(embrace(shared.clone())));
         }
     }
@@ -6309,12 +6325,15 @@ async fn skip(stage: Shared, cutscene: Cutscene, intro_x: i32) {
         Cutscene::Ending => return leave_chapter(&mut stage.get(), true),
     }
     stage.get().zoom = Zoom::default();
-    stage.start_fade(0.25, false);
-    // The original adds this one to the screen by hand, so it moves at once.
-    if let Some(wipe) = &mut stage.get().wipe {
-        wipe.fresh = false;
-    }
-    nested(stage.wipe_done()).await;
+    stage.open_after_skip();
+    frame().await;
+    end_skip(stage).await;
+}
+
+/// Waits for the black to go. The tick after that still belongs to the skip.
+async fn end_skip(stage: Shared) {
+    stage.wipe_done().await;
+    frame().await;
     let mut stage = stage.get();
     stage.wipe = None;
     stage.cutscene = None;
@@ -6638,12 +6657,19 @@ impl Reflection {
     pub fn begin(&mut self, event: Event) -> bool {
         let stage = self.stage.clone();
         let has_boss = stage.get().boss.is_some();
-        let scene: Script = match event {
-            Event::Reflection => Box::pin(look_into_lake(stage, (self.lake_x - 5.0) as i32)),
-            Event::BossIntro if has_boss => Box::pin(wake_boss(stage, self.intro_x)),
+        let (scene, script): (Cutscene, Script) = match event {
+            Event::Reflection => {
+                let x = (self.lake_x - 5.0) as i32;
+                (Cutscene::Lake, Box::pin(look_into_lake(stage, x)))
+            }
+            Event::BossIntro if has_boss => {
+                (Cutscene::BossIntro, Box::pin(wake_boss(stage, self.intro_x)))
+            }
             _ => return false,
         };
-        self.stage.get().late.push(scene);
+        let mut stage = self.stage.get();
+        stage.coming = Some(scene);
+        stage.late.push(script);
         true
     }
 
@@ -6667,6 +6693,7 @@ impl Reflection {
             let stage = &mut *self.stage.get();
             self.early.append(&mut stage.early);
             self.late.append(&mut stage.late);
+            stage.coming = None;
             stage.look(player);
             stage.admit_attacks();
         }
@@ -6881,6 +6908,29 @@ impl Reflection {
             stage.follows_camera = false;
         }
         std::mem::take(&mut stage.actions)
+    }
+
+    /// Goes on with the skip of a scene that led into this room: until the black
+    /// is gone, nothing moves. Call it as the room loads, in that skip's tick.
+    pub fn finish_skip(&mut self) {
+        self.stage.open_after_skip();
+        {
+            let mut stage = self.stage.get();
+            stage.cutscene = Some(Cutscene::StarJump);
+            // This tick's share, which the last room's story can no longer give.
+            stage.wipe.iter_mut().for_each(Wipe::update);
+        }
+        self.skip = Some(Box::pin(end_skip(self.stage.clone())));
+    }
+
+    /// Lets a scene that the last tick asked for begin before the level looks at
+    /// the pause button, so that the pause menu offers to skip it. Its script
+    /// still starts with the tick.
+    pub fn open_scene(&mut self) {
+        let stage = &mut *self.stage.get();
+        if let Some(scene) = stage.coming.take() {
+            stage.cutscene = Some(scene);
+        }
     }
 
     /// Starts to skip the running cutscene, as the pause menu offers. Returns
@@ -7183,6 +7233,7 @@ impl Stage {
             chat: None,
             selfie: None,
             cutscene: None,
+            coming: None,
             textbox: None,
             cues: &[],
             fresh_textbox: false,
@@ -7627,6 +7678,57 @@ mod render_scale_tests {
             attack: None,
             scripts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn who_runs_into_her_and_a_shot_at_once_only_hits_her() {
+        for touchable in [true, false] {
+            let mut stage = synthetic_stage();
+            let hurtbox = Rect::new(36, 50, 8, 9);
+            stage.boss = Some(Boss {
+                touchable,
+                ..fighting_boss()
+            });
+            let at = center_of(hurtbox);
+            stage.shots.push(Shot {
+                position: at,
+                animation: Animation::new(&SHOT_CHARGE),
+                anchor: at,
+                velocity: Point::default(),
+                appear: 0.0,
+                harmless: 0.0,
+                wave: Sine::default(),
+                spread: 0.0,
+                was_seen: true,
+                dead: false,
+            });
+            stage.body = Some(Body {
+                x: 40.0,
+                y: 60.0,
+                center: at,
+                hitbox: hurtbox,
+                hurtbox,
+                facing: Facing::Left,
+                speed: Vec2::ZERO,
+                remainder: Vec2::ZERO,
+                on_ground: false,
+                wall_left: false,
+                wall_right: false,
+                in_control: true,
+                flies: false,
+                at_attract_target: false,
+                dead: false,
+            });
+            assert_eq!(stage.touch_attacks(), touchable);
+            assert_eq!(stage.body.unwrap().dead, !touchable);
+        }
+    }
+
+    fn center_of(rect: Rect) -> Point {
+        point(
+            rect.x as f32 + rect.width as f32 / 2.0,
+            rect.y as f32 + rect.height as f32 / 2.0,
+        )
     }
 
     fn scale_bits(scale: Point) -> (u32, u32) {

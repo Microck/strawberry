@@ -103,9 +103,6 @@ use effects::{Caster, Snapshot};
 
 /// How long the screen shakes at a death or a smash, in seconds.
 const SHAKE_TIME: f32 = 0.3;
-/// How long nothing moves once a skip has led to Reflection's lake, in seconds.
-/// Half a tick short of 19, so that rounding cannot make it 20.
-const LAKE_WAIT: f32 = 18.5 * DELTA;
 /// How many ticks the picture takes to close in on the end of Reflection.
 const CLOSING_TICKS: u32 = 110;
 /// Length of the camera pan between rooms, in seconds.
@@ -2792,6 +2789,7 @@ impl Level {
         if can_pause && self.pause_press.is_live() {
             self.pause_press = Press::default();
             self.with_music(|_, audio, _| audio.enter_pause());
+            self.open_scenes();
             self.open_pause();
             stands_still = true;
         }
@@ -2858,6 +2856,11 @@ impl Level {
             // Not in the moment after a pause, in which the original stands still.
             if was_paused || self.pause.is_some() {
                 self.update_behind_pause(input);
+                // The menu does not stop a shake.
+                self.shake.update();
+                self.finish_shake();
+            } else {
+                self.shake.time += DELTA;
             }
         } else if self.player.choosing_dash(&self.input) {
             // The dash assist holds everything still.
@@ -2897,21 +2900,25 @@ impl Level {
     /// Whether the player moves on every tick, by a part of one, as in the
     /// original. A seeker, a Summit gem, a bird, Oshiro or Badeline can shorten a
     /// tick. Skipping it instead would change where the player ends up.
-    /// The view, movers and machines use the same step.
-    /// The rest of a room only knows whole ticks, and so goes on at full speed
-    /// meanwhile.
+    /// The view, movers, machines, hazards and what can be held or flown in use
+    /// the same step. The rest of a room only knows whole ticks, and so goes on
+    /// at full speed meanwhile.
     fn moves_by_parts(&self, story_rate: f32, pace: f32) -> bool {
         // A room change always runs at full speed.
         let has_gem_time = |gems: &SummitGems| gems.time_rate() != 1.0;
         self.transition.is_none()
             && (self.place.birds.time_rate() != 1.0
+                || self.place.collectibles.time_rate() != 1.0
                 || self.place.gems.as_ref().is_some_and(has_gem_time)
                 || self.place.seekers.as_ref().is_some_and(|s| s.time_rate() != 1.0)
                 || story_rate < 1.0
                     && pace == 1.0
                     && matches!(
                         self.place.story,
-                        Some(Story::Prologue(_) | Story::Reflection(_) | Story::Resort(_) | Story::Core(_))
+                        Some(
+                            Story::Prologue(_) | Story::Reflection(_) | Story::Resort(_) | Story::Core(_)
+                                | Story::Summit(_)
+                        )
                     ))
     }
 
@@ -3074,6 +3081,10 @@ impl Level {
         // one. What goes on meanwhile has its turn in `update_transition`.
         let changes_room = !is_skipping && self.transition.is_some();
         if is_skipping {
+            // A skipped scene can take a dash block away, with the usual pause.
+            if self.place.traversal.clear_smashed(&mut self.place.solids) {
+                self.hold(traversal::SMASH_FREEZE);
+            }
             steps = 0;
             self.story_turns = 1;
         } else if self.transition.is_some() {
@@ -3376,7 +3387,8 @@ impl Level {
         let clock = self.next_clock();
         let mut player = (!was_dead).then_some(&mut self.player);
         let place = &mut self.place;
-        let mut effects = place.movers.before_player(&mut place.solids, player.as_deref_mut(), clock);
+        let random = &mut self.climb.sky.random;
+        let mut effects = (place.movers).before_player(&mut place.solids, player.as_deref_mut(), clock, random);
         if !place.movers.cars().is_empty() {
             let mut pieces: Vec<_> = self.debris.iter_mut().map(|piece| &mut piece.body).collect();
             let things = place.holdables.things();
@@ -3648,6 +3660,7 @@ impl Level {
         if player_leads {
             self.blow(false);
         }
+        let was_dashing = matches!(self.player.state(), State::Dash | State::RedDash);
         // A scene of the Ridge or an orb of the Summit takes the player after the wind
         // has moved them.
         if has_story_turn && (in_ridge || in_summit) {
@@ -3663,6 +3676,8 @@ impl Level {
             // What a trigger has started takes no part in this tick.
             self.begin_scenes();
         }
+        self.place.traversal.caught =
+            was_dashing && has_orbs && self.player.state() == State::Dummy;
         // Before the lightning's boxes, as in the original. So the bird hears that
         // one has broken only after its own move, and leaves on the next tick.
         self.with_birds(|birds, place, player, around| birds.update(place, Some(player), around));
@@ -3713,7 +3728,7 @@ impl Level {
             .traversal
             .update(&mut self.place.solids, active, &self.input);
         self.apply_traversal(effects);
-        let effects = self.place.movers.update(clock);
+        let effects = self.place.movers.update(clock, &mut self.climb.sky.random);
         self.apply_movers(effects);
         self.update_machines(Platforms::update, was_dead);
         // They carry a player who is still coming back, but nobody who is dead.
@@ -3743,34 +3758,49 @@ impl Level {
         if let Some(visitor) = &mut visitor {
             visitor.on_safe_ground &= !machine_blocks_berries;
         }
+        let refill_glow = match &self.place.story {
+            Some(Story::Summit(_)) => self.climb.sky.refill_glow(self.place.entities.objects()),
+            _ => 0,
+        };
         let effects = self
             .place
             .entities
             .update(&mut self.place.solids, visitor.as_ref());
-        // These entity turns pause during transitions and engine freezes.
-        // Consume them on the level stream before the booster's chooser.
+        if let Some(Story::Summit(_)) = &self.place.story {
+            self.climb.sky.refill_effects(&effects);
+        }
+        self.apply(effects, false);
+        self.update_keys(was_at);
+        let lamps = &mut self.place.actors.props;
+        for (event, at) in lamps.swing_lamps(&self.player, &mut self.climb.sky.random) {
+            self.play_sound(event, at, &[]);
+        }
+        let mut effects = Vec::new();
+        let view = (self.player.state() != State::Dead).then(|| self.player_view());
+        let (camera, clock) = (self.hazard_view(), self.hazard_clock());
+        let place = &mut self.place;
+        let dash_blocks = place.traversal.dash_blocks();
+        let hazards = &mut place.hazards;
+        let player = view.as_ref();
+        let random = &mut self.climb.sky.random;
+        hazards.update(&mut place.solids, player, camera, clock, &dash_blocks, random, &mut effects);
+        self.apply_hazards(effects);
+
+        // These entity turns pause during transitions and engine freezes. On the
+        // level's stream they come after the dust, whose blinks go by the numbers
+        // they get, and before the booster's chooser.
         let interval = |period| runtime::calc::scene_interval(self.now, self.tick, period);
         let sky = &mut self.climb.sky;
-        sky.consume(self.place.traversal.take_dream_draws());
+        sky.consume(refill_glow);
+        sky.consume(self.place.traversal.take_draws());
         sky.consume(self.place.machines.take_draws());
         sky.consume(self.place.entities.particle_draws(interval(0.08), interval(0.04)));
         if self.place.machines.take_zip_arrival() {
             sky.zip_arrived();
         }
         if let Some(Story::Summit(story)) = &self.place.story {
-            sky.refill_effects(&effects);
             sky.finish_boosters(story);
         }
-        self.apply(effects, false);
-        self.update_keys(was_at);
-        let mut effects = Vec::new();
-        let view = (self.player.state() != State::Dead).then(|| self.player_view());
-        let camera = self.hazard_view();
-        let place = &mut self.place;
-        place
-            .hazards
-            .update(&mut place.solids, view.as_ref(), camera, &mut effects);
-        self.apply_hazards(effects);
 
         // Many things kill the player, some of them inside `player`.
         if !was_dead && self.player.state() == State::Dead {
@@ -3872,6 +3902,37 @@ impl Level {
                 music.touch(audio, session, body)?;
                 music.update(audio, session, body)
             });
+        }
+    }
+
+    /// Whatever scene the last tick asked for has already begun when the level
+    /// looks at the pause button: entities enter it before its own turn. So a
+    /// pause on that very tick offers to skip the scene, not to retry.
+    fn open_scenes(&mut self) {
+        match &mut self.place.story {
+            Some(Story::City(_) | Story::Site(_)) => {
+                self.begin_scenes();
+                if let Some(Story::Site(story)) = &mut self.place.story {
+                    story.open_scene();
+                }
+            }
+            Some(Story::Ridge(story)) => {
+                for action in story.begin_tick() {
+                    self.follow_ridge(action);
+                }
+            }
+            Some(Story::Prologue(story)) => story.open_scene(),
+            Some(Story::Resort(story)) => story.open_scene(&self.player, &self.place.solids),
+            Some(Story::Temple(story)) => story.open_scene(),
+            Some(Story::Reflection(story)) => story.open_scene(),
+            Some(Story::Summit(story)) => {
+                for action in story.open_scene() {
+                    self.follow_summit(action);
+                }
+            }
+            Some(Story::Epilogue(story)) => story.open_scene(),
+            // These begin their scenes on the tick that asks for them.
+            Some(Story::Core(_) | Story::Farewell(_)) | None => {}
         }
     }
 
@@ -4210,11 +4271,13 @@ impl Level {
         }
         if self.crouch_dash_mode == CrouchDashMode::Hold {
             // Then that button only turns a dash into a crouch dash.
-            if input.pressed.has(Button::Dash) {
+            if controls.dash_pressed {
                 self.is_crouch_dash = controls.crouch_dash;
             }
             controls.crouch_dash = controls.dash && self.is_crouch_dash;
+            controls.crouch_dash_pressed = controls.dash_pressed && self.is_crouch_dash;
             controls.dash &= !self.is_crouch_dash;
+            controls.dash_pressed &= !self.is_crouch_dash;
         }
         controls
     }
@@ -4447,9 +4510,6 @@ impl Level {
                 for action in actions {
                     self.follow_summit(action);
                 }
-                // AscendManager places and shakes the player before the
-                // refill turn. The booster sprite rolls later in finish_boosters.
-                self.climb.sky.refill_glow(self.place.entities.objects());
             }
             Story::Farewell(story) => {
                 let world = &mut self.place.solids;
@@ -4746,6 +4806,8 @@ impl Level {
             for action in story.before_player(story_input, &self.player, &self.place.solids) {
                 self.follow_resort(action);
             }
+            // Whoever the player could talk to has looked again by now.
+            self.input.talking = self.talking();
             return;
         }
         if matches!(self.place.story, Some(Story::Farewell(_))) {
@@ -5287,7 +5349,7 @@ impl Level {
             x: self.camera.x + right as f32,
             y: self.camera.y + down as f32,
         };
-        self.load_room(company);
+        self.replace_room(company);
         self.speech = None;
         // EventTrigger queues the player after LoadLevel flushes the entity
         // list. TeleportTo adds the player before that flush.
@@ -5731,6 +5793,20 @@ impl Level {
             Action::StartDummy => self.player.start_dummy(&mut self.place),
             Action::StopDummy => self.player.stop_dummy(&mut self.place),
             Action::PlacePlayer(at) => self.player.set_position(at),
+            Action::WalkPlayer(facing) => self.walk_player(facing, temple::WALK_SPEED),
+            Action::EndWalk => {
+                self.player.coast_dummy();
+                self.finish_player_walk();
+            }
+            Action::EndExactWalk(snap) => {
+                self.player.end_dummy_walk(self.player.facing, snap);
+                self.finish_player_walk();
+            }
+            Action::SettlePlayer(at) => {
+                self.player.set_position(at);
+                self.player.set_remainder(vec2(self.player.remainder().x, 0.0));
+                self.player.speed = Vec2::ZERO;
+            }
             Action::PlayerAnimation(animation) => self.posed = Some(animation),
             Action::NudgePlayer { x, y } => {
                 let at = self.player.position();
@@ -6015,8 +6091,9 @@ impl Level {
                 let music = &mut self.save.session_mut().audio.music;
                 music.set_event(Some("event:/music/lvl6/main"));
                 self.with_music(|music, audio, session| music.apply(audio, session));
-                // Nothing moves until the skip has faded in again.
-                self.hold(LAKE_WAIT);
+                if let Some(Story::Reflection(story)) = &mut self.place.story {
+                    story.finish_skip();
+                }
             }
             // The overworld shows the fall from the mountain first. A windowed
             // Application plays it while this level waits; headless play and
@@ -6024,6 +6101,8 @@ impl Level {
             Action::FallFromSky => {
                 self.with_music(|music, audio, _| music.set_ambience(audio, None));
                 self.land_in(reflection::FALL_ROOM, Arrival::Fall);
+                // Any pause that the old room leaves passes in the overworld.
+                self.freeze = 0.0;
                 self.fade_in = Some((0.0, 2.0));
                 self.reflection_fall = true;
             }
@@ -6122,7 +6201,7 @@ impl Level {
         let spawn = self.find_spawn();
         self.player = Player::new(spawn, inventory(self.save.session())).with_assists(self.assists);
         self.reset_player_visuals();
-        self.load_room(Company {
+        self.replace_room(Company {
             arrival,
             ..Company::default()
         });
@@ -6850,10 +6929,16 @@ impl Level {
         };
         // The same spawn again, from the session.
         let spawn = self.find_spawn();
-        self.player = Player::new(spawn, inventory(self.save.session())).with_assists(self.assists);
+        let inventory = inventory(self.save.session());
+        let sleeps = matches!(arrival, Arrival::Temple(temple::Arrival { wakes_up: true, .. }));
+        let player = match sleeps {
+            true => Player::waking_up(spawn, inventory),
+            false => Player::new(spawn, inventory),
+        };
+        self.player = player.with_assists(self.assists);
         self.reset_player_visuals();
         self.posed = None;
-        self.load_room(company);
+        self.replace_room(company);
         self.speech = None;
         self.appear(music::Entry::Teleport);
         if opens {
@@ -6873,6 +6958,14 @@ impl Level {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Turns on one of [`Level::touch_switches`].
+    fn turn_on(&mut self, index: usize) {
+        let at = self.touch_switches()[index];
+        let pixel = solids::Rect::new(at.x as i32, at.y as i32, 1, 1);
+        let effects = self.place.machines.blast(|area| area.overlaps(pixel));
+        self.apply_machines(effects);
     }
 
     /// Shows the room to the seekers, who are out of it for the call.
@@ -6927,13 +7020,7 @@ impl Level {
                 }
                 Effect::Shake { direction } => self.shake.start(direction, SHAKE_TIME),
                 Effect::Freeze(seconds) => self.hold(seconds),
-                Effect::SwitchTouched { index } => {
-                    let at = self.touch_switches()[index];
-                    let pixel = solids::Rect::new(at.x as i32, at.y as i32, 1, 1);
-                    let machines = &mut self.place.machines;
-                    let effects = machines.blast(|area| area.overlaps(pixel));
-                    self.apply_machines(effects);
-                }
+                Effect::SwitchTouched { index } => self.turn_on(index),
                 Effect::Crushed { position } => {
                     self.effects.death(
                         vec2(position.x, position.y),
@@ -7180,7 +7267,7 @@ impl Level {
         self.player = Player::waking_up(spawn, inventory(self.save.session()))
             .with_assists(self.assists);
         self.reset_player_visuals();
-        self.load_room(company);
+        self.replace_room(company);
         self.speech = None;
         self.posed = None;
         self.appear(music::Entry::Start);
@@ -7386,7 +7473,6 @@ impl Level {
     /// Unlike the berries, keys also follow and open doors while a scene has the
     /// player.
     fn update_keys(&mut self, was_at: Vec2) {
-        use locks::Effect;
         let state = self.player.state();
         let touches = state != State::CassetteFlight;
         let visitor = locks::Visitor {
@@ -7401,14 +7487,20 @@ impl Level {
             .collect();
         let clock = self.next_clock();
         let place = &mut self.place;
+        let effects = place.keys.update(&mut place.solids, clock, visitor, &train);
+        self.apply_keys(effects);
+    }
+
+    fn apply_keys(&mut self, effects: Vec<locks::Effect>) {
+        use locks::Effect;
         let point = |at: Vec2| Point { x: at.x, y: at.y };
-        for effect in place.keys.update(&mut place.solids, clock, visitor, &train) {
+        for effect in effects {
             match effect {
                 Effect::Sound { event, at } => self.play_sound(event, point(at), &[]),
                 Effect::LockSound { lock, event, at } => {
                     self.start_lasting(Lasting::Lock(lock), event, point(at));
                 }
-                Effect::Shake => self.shake.start(Vec2::ZERO, SHAKE_TIME),
+                Effect::Shake => self.shake_level(),
                 Effect::Taken(key) => self.save.session_mut().collect_key(key),
                 Effect::Spent {
                     key,
@@ -7439,6 +7531,7 @@ impl Level {
                     spread,
                     angle,
                 } => {
+                    self.climb.sky.emit_plain(count as u32, spread != Vec2::ZERO);
                     self.effects.particles(
                         kind.into(),
                         count,
@@ -7464,6 +7557,13 @@ impl Level {
         }
     }
 
+    fn hazard_clock(&self) -> hazards::Clock {
+        hazards::Clock {
+            now: self.now,
+            step: self.tick,
+        }
+    }
+
     fn apply_hazards(&mut self, effects: Vec<hazards::Effect>) {
         use hazards::Effect;
         for effect in effects {
@@ -7481,6 +7581,30 @@ impl Level {
                     to,
                     lift_speed: (x, y),
                 } => self.block_moved(id, from, to, vec2(x, y)),
+                Effect::DashBlockBroken { id, center } => {
+                    let Place {
+                        traversal, solids, ..
+                    } = &mut self.place;
+                    for effect in traversal.break_dash_block(solids, id) {
+                        match effect {
+                            traversal::Effect::DashBlockBroke { rect, tile } => {
+                                self.shatter(tile, rect, vec2(center.x, center.y), true);
+                            }
+                            effect => self.apply_traversal(vec![effect]),
+                        }
+                    }
+                    self.shake.start(Vec2::ZERO, 0.2);
+                    self.vibration.impact(false, false);
+                }
+                Effect::Crushed { entity_id, area } => {
+                    // Both share a depth, where the order of the map decides.
+                    let map = &self.map.rooms[self.room].entities;
+                    let place = |id: i32| map.iter().position(|entity| entity.id == id);
+                    let is_later = |id| place(id) > place(entity_id);
+                    let entities = &mut self.place.entities;
+                    let effects = entities.crush(area, &self.place.solids, is_later);
+                    self.apply(effects, false);
+                }
                 Effect::LavaBoost {
                     vertical_speed,
                     refill_dash,
@@ -7606,6 +7730,7 @@ impl Level {
                     .place
                     .movers
                     .safe_ground_blocked(&self.place.solids, player.hitbox()),
+            flies_in: player.state() == State::SummitLand,
             dashed,
             dashes: player.dashes,
             max_dashes: player.inventory.dashes,
@@ -7842,10 +7967,14 @@ impl Level {
                     self.place.entities.show_fixtures(platform, shown);
                     self.place.hazards.set_platform_collidable(platform, shown);
                 }
-                // `draw_machine` reads what these say from the objects. The
-                // pieces of a broken move block are not drawn.
-                Effect::MoveBlockBroke { .. }
-                | Effect::CrumbleChanged { .. }
+                // The pieces are not drawn, but take their numbers all the same.
+                Effect::MoveBlockBroke { from, .. } => {
+                    let pieces = (from.width / 8 * (from.height / 8)) as u32;
+                    let loose = self.place.machines.loose_pieces();
+                    self.climb.sky.break_block(loose, pieces);
+                }
+                // `draw_machine` reads what these say from the objects.
+                Effect::CrumbleChanged { .. }
                 | Effect::TempleGateOpening { .. }
                 | Effect::SwitchGateChanged { .. } => {}
             }
@@ -7987,11 +8116,17 @@ impl Level {
             _ => None,
         };
         let eye = eye.map(|rect| Touchable::Eyeball { rect });
-        let touchables: Vec<Touchable> = springs.chain(seekers).chain(eye).collect();
+        let mut touchables: Vec<Touchable> = springs.chain(seekers).chain(eye).collect();
+        // Things reach a touch switch from a little further than the player does.
+        let first_switch = touchables.len();
+        touchables.extend(self.touch_switches().into_iter().map(|at| Touchable::Sensor {
+            rect: solids::Rect::new(at.x as i32 - 10, at.y as i32 - 10, 20, 20),
+        }));
         let scene = Scene {
             player: carrier,
             wind: self.place.wind,
             time: self.next_clock(),
+            delta: self.tick,
             invincible: self.save.assists.invincible,
             found_theo: self.save.session().flag(FOUND_THEO),
             touchables: &touchables,
@@ -8010,6 +8145,10 @@ impl Level {
                 {
                     seekers.struck(id, speed);
                 }
+                continue;
+            }
+            if let holdables::Effect::Touched { index, .. } = effect {
+                self.turn_on(index - first_switch);
                 continue;
             }
             self.apply_thing(effect);
@@ -8114,7 +8253,7 @@ impl Level {
                     story.break_eye();
                 }
             }
-            // `with_scene` has passed on the hits. Nothing senses things yet.
+            // `with_scene` has passed on both.
             Effect::Touched { .. } | Effect::SeekerHit { .. } => {}
             // `holdables` has asked for the sound.
             Effect::SpringBounced { index } => self.spring_threw(index),
@@ -8458,6 +8597,16 @@ impl Level {
                     self.blast_debris(tile, at, from, true);
                 }
             }
+        }
+    }
+
+    /// Loads a room at once in place of this one, whose dash blocks hold the game
+    /// still as they go.
+    fn replace_room(&mut self, company: Company) {
+        let drops_blocks = self.place.traversal.has_dash_blocks();
+        self.load_room(company);
+        if drops_blocks {
+            self.hold(traversal::SMASH_FREEZE);
         }
     }
 
@@ -8959,15 +9108,20 @@ impl Level {
         let draws = self.place.entities.update_points(self.now, self.camera);
         self.climb.sky.consume(draws);
         self.update_cafe(false);
+        let place = &mut self.place;
+        let effects = place.keys.update_transition(&mut place.solids);
+        self.apply_keys(effects);
         // Crystals go on in a room change, so those of the new room are awake as it ends.
         // They come before the view and the player move, as in `Level.Update`, and go by
         // the level's clock. A room that loads in this tick starts with the next.
         if matches!(self.transition, Some(Transition::Moving(_))) {
             let player = self.is_up().then(|| self.player_view());
-            let (view, clock) = (self.hazard_view(), self.next_clock());
+            let view = self.hazard_view();
+            let clock = self.hazard_clock();
             let place = &mut self.place;
             let hazards = &mut place.hazards;
-            hazards.update_transition(&place.solids, player.as_ref(), view, clock);
+            let random = &mut self.climb.sky.random;
+            hazards.update_transition(&place.solids, player.as_ref(), view, clock, random);
             place.actors.transition(&self.player);
             self.move_scenery_sounds();
         }
@@ -9020,6 +9174,8 @@ impl Level {
             x: pan_at(from.x, to.x, progress),
             y: pan_at(from.y, to.y, progress),
         };
+        let view = self.hazard_view();
+        self.place.hazards.show_dust(view);
         let clock = self.next_clock();
         let effects = self.place.lightning.update_transition(clock, self.camera);
         self.apply_lightning(effects);
@@ -9099,8 +9255,9 @@ impl Level {
         );
     }
 
-    // Player.Die and the later PlayerDeadBody burst each call Level.Shake.
-    fn death_shake(&mut self) {
+    /// `Level.Shake` for what the level's random stream has to keep up with: a
+    /// death, the burst of the body after it, and a door that unlocks.
+    fn shake_level(&mut self) {
         self.shake.start(Vec2::ZERO, SHAKE_TIME);
         self.climb.sky.shake_for(SHAKE_TIME);
     }
@@ -9124,7 +9281,7 @@ impl Level {
             .map(|berry| berry.level.clone());
         self.place.entities.lose_followers();
         self.save.record_death();
-        self.death_shake();
+        self.shake_level();
         if !self.is_retrying {
             self.play_player_sound("predeath");
         }
@@ -9270,15 +9427,11 @@ impl Level {
         self.reset_player_visuals();
         self.effects.clear_trails();
         self.just_respawned = true;
-        let drops_blocks = self.place.traversal.has_dash_blocks();
-        self.load_room(Company {
+        self.replace_room(Company {
             arrival: Arrival::Respawn,
             train: self.place.entities.global_train(),
             ..Company::default()
         });
-        if drops_blocks {
-            self.hold(traversal::SMASH_FREEZE);
-        }
         self.play_player_play("revive", None);
         self.appear(entry);
     }
@@ -9350,16 +9503,23 @@ impl Level {
         };
         // What the player does moves the view on. In the long fall, triggers do
         // not count.
-        let (x, y) = match self.player.state() {
-            _ if falls => (-self.camera_offset.x, 32.0 - self.camera_offset.y),
-            State::Fly => (0.2 * speed.x, 0.2 * speed.y),
-            State::RedDash => (ahead(speed.x), ahead(speed.y)),
+        let (x, y): (f64, f64) = match self.player.state() {
+            _ if falls => (
+                (-self.camera_offset.x).into(),
+                (32.0 - self.camera_offset.y).into(),
+            ),
+            // Rounded only once it is part of the target.
+            State::Fly => (
+                f64::from(0.2_f32) * f64::from(speed.x),
+                f64::from(0.2_f32) * f64::from(speed.y),
+            ),
+            State::RedDash => (ahead(speed.x).into(), ahead(speed.y).into()),
             State::SummitLaunch => (0.0, -64.0),
             _ => (0.0, 0.0),
         };
         let target = Point {
-            x: player.x - VIEW.0 as f32 / 2.0 + self.camera_offset.x + x,
-            y: player.y - VIEW.1 as f32 / 2.0 + self.camera_offset.y + y,
+            x: (f64::from(player.x - VIEW.0 as f32 / 2.0 + self.camera_offset.x) + x) as f32,
+            y: (f64::from(player.y - VIEW.1 as f32 / 2.0 + self.camera_offset.y) + y) as f32,
         };
         let target = self
             .player
@@ -9622,7 +9782,7 @@ impl Level {
                 Event::ThrewHeld => "crystaltheo_throw",
                 Event::ClimbedLedge => "climb_ledge",
                 Event::Burst => {
-                    self.death_shake();
+                    self.shake_level();
                     let at = self.player.death().map_or_else(
                         || {
                             let center = self.player.center();
@@ -15350,6 +15510,7 @@ impl Game for Level {
             self.screen_wipe.update();
         }
         self.step(input);
+        self.climb.sky.show_dust(self.place.hazards.has_dust());
         // Shapes are taken as the room is about to be drawn.
         self.update_badelines();
         self.catch_trails();
@@ -16523,15 +16684,16 @@ impl Place {
             };
             Seekers::load(room, &solids, Some(prey), company.dread)
         });
+        let lightning_off = session.flag(lightning::FLAG);
         let setup = movers::Setup {
             area: session.area.id,
             core_mode: session.core_mode,
             walks_in: company.is_transition,
             gone: &gone,
+            lightning_off,
         };
         let movers = Movers::load(room, setup, &mut solids);
         // Before the springs and spikes that are fixed to them.
-        let lightning_off = session.flag(lightning::FLAG);
         let floating = Floating::load(room, &mut solids, |entity| {
             let stays = entity.attributes.bool("perLevel") == Some(true);
             !gone.contains(&EntityId::new(&room.name, entity.id))
@@ -16545,7 +16707,7 @@ impl Place {
         let entities = Entities::load(room, save, &mut solids, company.train);
         let setup = puffers::Setup {
             walks_in: company.is_transition,
-            lightning_off: session.flag("disable_lightning"),
+            lightning_off,
         };
         let puffers = Puffers::load(room, setup);
         // The resort's story places its own, between its other solids.
@@ -16563,8 +16725,7 @@ impl Place {
             &mut solids,
             Some(player),
             matches!(company.arrival, Arrival::WalkIn | Arrival::WakeUp),
-            // The original's seed for everything random in a room.
-            room.name.chars().map(|letter| letter as i32).sum(),
+            lightning_off,
         )
         .map_err(|e| format!("room {}: {e}", room.name))?;
         // Last, as nothing can be fixed to a wall that is not up yet.
@@ -17216,14 +17377,9 @@ fn epilogue_input(input: &Input) -> epilogue::Input {
 
 fn controls(input: &Input) -> Controls {
     let held = |button| input.held.has(button);
-    let direction = |button, stick: f32| {
-        if held(button) {
-            1.0
-        } else {
-            (stick / f32::from(i16::MAX)).clamp(0.0, 1.0)
-        }
-    };
-    let (x, y) = (f32::from(input.stick.0), f32::from(input.stick.1));
+    let pressed = |button| input.pressed.has(button);
+    let direction = |button, stick: f32| if held(button) { 1.0 } else { stick.max(0.0) };
+    let (x, y) = input.stick_position();
     Controls {
         left: direction(Button::Left, -x),
         right: direction(Button::Right, x),
@@ -17232,6 +17388,9 @@ fn controls(input: &Input) -> Controls {
         jump: held(Button::Jump),
         dash: held(Button::Dash),
         crouch_dash: held(Button::CrouchDash),
+        jump_pressed: pressed(Button::Jump),
+        dash_pressed: pressed(Button::Dash),
+        crouch_dash_pressed: pressed(Button::CrouchDash),
         grab: held(Button::Grab),
     }
 }
@@ -17248,6 +17407,24 @@ mod tests {
     use crate::runtime::{Replay, run_headless};
     use crate::save::TheoSisterNames;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_second_key_reaches_the_player_while_the_first_is_held() {
+        let replay = Replay::parse("1 jump dash crouch-dash\n1 +jump dash crouch-dash\n1 jump +dash +crouch-dash\n1 jump").unwrap();
+        let presses: Vec<_> = replay
+            .0
+            .iter()
+            .map(|input| {
+                let controls = controls(input);
+                assert!(controls.jump);
+                (controls.jump_pressed, controls.dash_pressed, controls.crouch_dash_pressed)
+            })
+            .collect();
+        assert_eq!(
+            presses,
+            [(true, true, true), (true, false, false), (false, true, true), (false, false, false)]
+        );
+    }
 
     #[test]
     fn debris_constructor_is_sampled_only_on_pool_misses() {
@@ -20184,6 +20361,22 @@ mod tests {
         assert!(jumping.iter().any(|(_, thrown)| thrown.is_some()));
     }
 
+    /// These begin with their room, so a pause can come before their first tick.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn a_pause_before_a_scenes_first_tick_can_skip_it() {
+        for (map, room, scene) in [
+            ("2-OldSite", "3", "Badeline"),
+            ("3-CelestialResort", "roof07", "Ending"),
+        ] {
+            let mut level = start(map, Some(room), None);
+            level.open_scenes();
+            assert_eq!(level.cutscene(), Some(scene), "{map}");
+            level.place.story.as_mut().unwrap().skip_cutscene();
+            assert!(level.is_skipping(), "{map}");
+        }
+    }
+
     #[test]
     #[ignore = "needs a Celeste install"]
     fn the_roof_ends_the_resort() {
@@ -20449,7 +20642,8 @@ mod tests {
                 circles = openings(&level);
             }
             // They wake up and fall down the shaft first.
-            free = if name == "c-00" && level.has_control() {
+            let is_awake = level.player.state() == State::Normal && level.player.on_ground();
+            free = if name == "c-00" && level.has_control() && is_awake {
                 free + 1
             } else {
                 0
@@ -28207,7 +28401,7 @@ mod tests {
         let place = |level: &Level| level.place.holdables.theo().unwrap().position();
         let at = place(&level);
         assert!(light_at(&level, (at.x, at.y), 200.0).is_none());
-        level.place.holdables.shatter_theo();
+        level.place.holdables.shatter_theo(DELTA);
         play(&mut level, "30\n", |_| {});
         let at = place(&level);
         let light = light_at(&level, (at.x, at.y), 200.0).expect("it glows");

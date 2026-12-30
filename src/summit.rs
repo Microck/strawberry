@@ -447,13 +447,19 @@ pub struct Sky {
     pub(crate) random: Random,
     pub(crate) glitch_seed: f32,
     dust_ease: f32,
+    /// Whether the noise that frays the edges of dust is made.
+    has_noise: bool,
     clock: f32,
     pub(crate) delta: f32,
     launch_left: f32,
     shake_left: f32,
     refill_breaks: Vec<Option<f32>>,
     absorb_delays: Vec<f32>,
-    boost_travel: Option<u32>,
+    /// How many tiles of broken move blocks were ever made. They are used again.
+    made_pieces: u32,
+    /// How many particles of glow and of travel the boosters leave in this
+    /// tick, once it is their turn.
+    boost_trail: Option<(u32, u32)>,
     pub streaks: Vec<SkyParticle>,
     pub clouds: Vec<SkyParticle>,
 }
@@ -472,13 +478,15 @@ impl Default for Sky {
             random: Random::new(1),
             glitch_seed: 0.0,
             dust_ease: 0.0,
+            has_noise: false,
             clock: 0.0,
             delta: DELTA,
             launch_left: 0.0,
             shake_left: 0.0,
             refill_breaks: Vec::new(),
             absorb_delays: Vec::new(),
-            boost_travel: None,
+            made_pieces: 0,
+            boost_trail: None,
             streaks: Vec::new(),
             clouds: Vec::new(),
         }
@@ -496,6 +504,11 @@ impl Sky {
         for _ in 0..draws {
             self.random.next();
         }
+    }
+
+    /// For `count` plain particles, whose place takes numbers only if they spread.
+    pub(crate) fn emit_plain(&mut self, count: u32, spreads: bool) {
+        self.consume(count * if spreads { Self::BASIC } else { Self::BASIC - 2 });
     }
 
     fn interval(&self, seconds: f32) -> bool {
@@ -549,14 +562,13 @@ impl Sky {
     /// Refill.Update runs on scene time even when the player has no turn.
     /// Spent refills already had their turn before the player, including
     /// any that just respawned. Newly collected ones are no longer available.
-    pub(crate) fn refill_glow(&mut self, objects: &[Object]) {
-        if self.interval(0.1) {
-            for object in objects {
-                if matches!(object, Object::Refill(refill) if refill.can_glow()) {
-                    self.consume(Self::BASIC);
-                }
-            }
+    /// Returns what the glow takes once it is the refills' turn.
+    pub(crate) fn refill_glow(&self, objects: &[Object]) -> u32 {
+        if !self.interval(0.1) {
+            return 0;
         }
+        let glows = |object: &&Object| matches!(object, Object::Refill(refill) if refill.can_glow());
+        objects.iter().filter(glows).count() as u32 * Self::BASIC
     }
 
     pub(crate) fn refill_effects(&mut self, effects: &[Effect]) {
@@ -573,7 +585,7 @@ impl Sky {
         self.clouds.clear();
         self.refill_breaks.clear();
         self.absorb_delays.clear();
-        self.boost_travel = None;
+        self.boost_trail = None;
     }
 
     pub(crate) fn launch(&mut self) {
@@ -591,6 +603,7 @@ impl Sky {
         match player.motion_particle {
             Some(MotionParticle::Slide) if self.interval(0.01) => self.consume(Self::DUST),
             Some(MotionParticle::Dash) if self.interval(0.02) => self.consume(Self::BASIC),
+            Some(MotionParticle::RedDash) => self.consume(8 * Self::DUST),
             Some(MotionParticle::SummitLand) => {
                 self.consume((12 + 8 + 8) * Self::DUST + 30 * Self::BASIC);
             }
@@ -623,7 +636,7 @@ impl Sky {
         if story.stage.get().speech.is_some() && self.interval(0.05) {
             self.consume(1);
         }
-        let mut travel = 0;
+        let (mut glow, mut travel) = (0, 0);
         for action in actions {
             match *action {
                 Action::Effect(Effect::Shake {
@@ -634,21 +647,23 @@ impl Sky {
                 }
                 Action::Particles { kind, count, .. } => match kind {
                     Particle::Split => self.consume(count * (Self::BASIC + 1)),
-                    Particle::Vanish | Particle::BoostGlow => self.consume(count * Self::BASIC),
+                    Particle::Vanish => self.consume(count * Self::BASIC),
+                    Particle::BoostGlow => glow += count,
                     Particle::BoostMove => travel += count,
                 },
                 _ => {}
             }
         }
-        self.boost_travel = Some(travel);
+        self.boost_trail = Some((glow, travel));
     }
 
     // BadelineBoost updates at depth -1000000. Its weighted sprite chooser
     // must see the draws from the room's refills, platforms and dream blocks.
     pub(crate) fn finish_boosters(&mut self, story: &Summit) {
-        let Some(travel) = self.boost_travel.take() else {
+        let Some((glow, travel)) = self.boost_trail.take() else {
             return;
         };
+        self.consume(glow * Self::BASIC);
         for orb in &mut story.stage.get().orbs {
             orb.sprite.update(self.delta, &mut self.random);
         }
@@ -659,6 +674,15 @@ impl Sky {
         let before = self.absorb_delays.len();
         self.absorb_delays.retain(|delay| *delay > 0.0);
         self.consume((before - self.absorb_delays.len()) as u32 * 2);
+    }
+
+    /// A move block broke. `loose` tiles lie about now, `pieces` of them its own.
+    pub(crate) fn break_block(&mut self, loose: u32, pieces: u32) {
+        let new = loose.saturating_sub(self.made_pieces);
+        self.made_pieces += new;
+        // A new one picks its image and which way that faces, and each its
+        // speed, angle, spin and the sign of that.
+        self.consume(new * 2 + pieces * 4);
     }
 
     pub(crate) fn push_dust(&mut self) {
@@ -758,6 +782,14 @@ impl Sky {
         if self.dust_ease == 1.0 {
             let _noise_to = point(self.random.next_f32(), self.random.next_f32());
             self.dust_ease = 0.0;
+        }
+    }
+
+    /// Ends a tick. The first picture of a room with dust makes two images of
+    /// noise, 128 by 72, which later rooms use again.
+    pub(crate) fn show_dust(&mut self, has_dust: bool) {
+        if has_dust && !std::mem::replace(&mut self.has_noise, true) {
+            self.consume(2 * 128 * 72);
         }
     }
 
@@ -1136,7 +1168,7 @@ struct Stage {
     scene: Option<Scene>,
     in_cutscene: bool,
     /// Where the player is once the scene ends.
-    origin: Point,
+    origin: Option<Point>,
     ending: Option<Rect>,
     granny: Option<crate::ridge::Granny>,
     conversation: usize,
@@ -1530,9 +1562,12 @@ impl Shared {
                         .collect()
                 };
                 self.get().old_doubles.extend(ids);
-                self.set_dashes(2);
-                let origin = self.get().origin;
-                self.act(Action::PlacePlayer { at: origin, shake: false });
+                // A scene skipped before its first tick has not met the player.
+                let origin = self.get().origin.take();
+                if let Some(at) = origin {
+                    self.set_dashes(2);
+                    self.act(Action::PlacePlayer { at, shake: false });
+                }
                 self.act(Action::ShowHeight(index));
             }
             Scene::Ending { .. } => {
@@ -1663,7 +1698,7 @@ async fn ascend(stage: Shared, which: usize) {
 /// The player and Badeline circle each other as they talk.
 async fn circle_each_other(stage: Shared, line: usize) {
     let origin = stage.feet();
-    stage.get().origin = origin;
+    stage.get().origin = Some(origin);
     let part = |stage: &Shared| {
         stage.emit(Particle::Split, 16, stage.body().center(), 6.0);
         stage.burst(stage.feet(), 0.4, (8.0, 32.0), 0.5);
@@ -2232,7 +2267,7 @@ impl Summit {
             new_scene: None,
             scene: None,
             in_cutscene: false,
-            origin: Point::default(),
+            origin: None,
             ending,
             zoom: Zoom::default(),
             wipe: None,
@@ -2270,12 +2305,7 @@ impl Summit {
             std::mem::swap(world, &mut stage.world);
         }
         self.stage.settle();
-        if let Some(skip) = &mut self.skip {
-            if resume(skip) {
-                self.skip = None;
-                self.stage.get().in_cutscene = false;
-            }
-        } else {
+        if self.skip.is_none() {
             self.stage.run_scripts(Owner::Managers);
         }
         {
@@ -2313,7 +2343,13 @@ impl Summit {
             stage.look_at(player);
             std::mem::swap(world, &mut stage.world);
         }
-        if self.skip.is_none() {
+        // Nobody else has a turn in the tick that ends a skip, either.
+        if let Some(skip) = &mut self.skip {
+            if resume(skip) {
+                self.skip = None;
+                self.stage.get().in_cutscene = false;
+            }
+        } else {
             self.update_entities(portraits);
         }
         let gone = {
@@ -2390,6 +2426,14 @@ impl Summit {
             stage.actions.push(Action::PosePlayer(puppet.pose()));
         }
         std::mem::take(&mut stage.actions)
+    }
+
+    /// Lets a scene that the last tick asked for begin before the level looks at
+    /// the pause button, so that the pause menu offers to skip it. Its script
+    /// still starts with the tick. The last one completes the chapter at once.
+    pub fn open_scene(&mut self) -> Vec<Action> {
+        self.stage.settle();
+        std::mem::take(&mut self.stage.get().actions)
     }
 
     /// Starts to skip the running scene, as the pause menu offers. The next
@@ -2914,5 +2958,34 @@ mod tests {
         }
         assert_eq!(sky.shake(point(0.0, 0.0)), point(-1.0, 1.0));
         assert_eq!(sky.shake(point(0.0, 0.0)), point(-1.0, -1.0));
+    }
+
+    #[test]
+    fn the_tiles_of_broken_move_blocks_are_used_again() {
+        let mut sky = Sky::default();
+        let mut taken = |loose, pieces| {
+            let mut from = sky.random.clone();
+            sky.break_block(loose, pieces);
+            let next = sky.random.clone().next();
+            (0..).find(|_| from.next() == next).unwrap()
+        };
+        assert_eq!(taken(4, 4), 4 * (2 + 4));
+        assert_eq!(taken(4, 4), 4 * 4);
+        // Two broken at once need four more.
+        assert_eq!(taken(8, 4), 4 * (2 + 4));
+    }
+
+    #[test]
+    fn the_first_dust_of_a_level_takes_numbers_for_its_noise_once() {
+        let (mut sky, mut expected) = (Sky::default(), Random::new(1));
+        sky.show_dust(false);
+        assert_eq!(sky.random.clone().next(), expected.clone().next());
+        for _ in 0..18_432 {
+            expected.next();
+        }
+        for _ in 0..2 {
+            sky.show_dust(true);
+            assert_eq!(sky.random.clone().next(), expected.clone().next());
+        }
     }
 }

@@ -837,6 +837,8 @@ struct Stage {
     rock: Option<Rock>,
 
     cutscene: Option<Cutscene>,
+    /// The scene whose script starts with the next tick.
+    coming: Option<Cutscene>,
     textbox: Option<Textbox>,
     /// The textbox opened this tick, so it starts on the next.
     fresh_textbox: bool,
@@ -1306,6 +1308,7 @@ async fn await_leap(stage: Shared) {
         }
         frame().await;
     }
+    stage.get().coming = Some(Cutscene::Ending);
     stage.spawn(ending(stage.clone()));
 }
 
@@ -1622,6 +1625,7 @@ impl Prologue {
             bridge: None,
             rock: None,
             cutscene: None,
+            coming: None,
             textbox: None,
             fresh_textbox: false,
             zoom: Zoom::default(),
@@ -1730,17 +1734,14 @@ impl Prologue {
     /// NPC00_Granny has depth 1000, ahead of the player. A queued cutscene
     /// starts on the next update, then its coroutine runs after the player.
     pub(crate) fn before_player(&self, player: &Player, world: &impl crate::player::World) {
+        if player.state() == State::Dead || self.start_meeting() {
+            return;
+        }
         let stage = &mut *self.stage.get();
         let Some(granny) = &mut stage.granny else {
             return;
         };
-        if player.state() == State::Dead || granny.meeting == Meeting::Started {
-            return;
-        }
-        if granny.meeting == Meeting::Queued {
-            granny.meeting = Meeting::Started;
-            stage.cutscene = Some(Cutscene::Granny);
-            stage.spawned.push(Box::pin(meet_granny(self.stage.clone())));
+        if granny.meeting == Meeting::Started {
             return;
         }
         let at = player.place();
@@ -1752,6 +1753,19 @@ impl Prologue {
         {
             granny.meeting = Meeting::Queued;
         }
+    }
+
+    /// Returns whether a queued meeting with Granny starts now.
+    fn start_meeting(&self) -> bool {
+        let stage = &mut *self.stage.get();
+        let queued = |granny: &&mut Granny| granny.meeting == Meeting::Queued;
+        let Some(granny) = stage.granny.as_mut().filter(queued) else {
+            return false;
+        };
+        granny.meeting = Meeting::Started;
+        stage.cutscene = Some(Cutscene::Granny);
+        stage.spawned.push(Box::pin(meet_granny(self.stage.clone())));
+        true
     }
 
     /// Runs one tick. `world` must hold the platforms that `load` added.
@@ -1787,6 +1801,7 @@ impl Prologue {
         self.update_cast(world);
 
         self.scripts.append(&mut self.stage.get().spawned);
+        self.stage.get().coming = None;
         self.scripts.retain_mut(|script| !resume(script));
 
         self.move_rock(world);
@@ -1917,6 +1932,17 @@ impl Prologue {
         };
         textbox.update(DELTA, delta, &mut talk);
         self.stage.get().textbox = Some(textbox);
+    }
+
+    /// Lets a scene that the last tick asked for begin before the level looks at
+    /// the pause button, so that the pause menu offers to skip it. Its script
+    /// still starts with the tick.
+    pub fn open_scene(&mut self) {
+        self.start_meeting();
+        let stage = &mut *self.stage.get();
+        if let Some(scene) = stage.coming.take() {
+            stage.cutscene = Some(scene);
+        }
     }
 
     /// Starts to skip the running cutscene, as the pause menu offers. Returns
@@ -2269,7 +2295,7 @@ impl Unlock {
             };
         }
         let pressed = input.pressed;
-        let (x, y) = (i32::from(input.stick.0), i32::from(input.stick.1));
+        let (x, y) = input.stick_position();
         for (i, (key, axis, letter)) in [
             (MenuUp, -y, b'u'),
             (MenuDown, y, b'd'),
@@ -2279,7 +2305,7 @@ impl Unlock {
         .into_iter()
         .enumerate()
         {
-            let down = axis >= i32::from(i16::MAX) * 2 / 5;
+            let down = axis >= 0.4;
             if pressed.has(key) || (down && !self.stick[i]) {
                 self.push(letter);
             }

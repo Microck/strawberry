@@ -298,10 +298,10 @@ impl Body {
         self.is_grounded(world, 0, 1)
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self, delta: f32) {
         self.lift_now = Vec2::ZERO;
         if self.lift_timer > 0.0 {
-            self.lift_timer -= DELTA;
+            self.lift_timer -= delta;
             if self.lift_timer <= 0.0 {
                 self.lift_last = Vec2::ZERO;
             }
@@ -428,6 +428,8 @@ pub struct Scene<'a> {
     pub wind: Vec2,
     /// Seconds since the chapter began, which time the particles.
     pub time: f32,
+    /// Seconds that pass in this tick, fewer while time is slowed.
+    pub delta: f32,
     /// The invincibility assist.
     pub invincible: bool,
     /// The session's `foundTheoInCrystal` flag.
@@ -730,6 +732,8 @@ pub struct Holdable {
     /// it stops.
     last_lift: Vec2,
     removed: bool,
+    /// It has left the room, but still counts until its next turn.
+    leaves: bool,
 }
 
 /// What a tick passes around.
@@ -760,6 +764,7 @@ impl Holdable {
             no_gravity_timer: 0.0,
             last_lift: Vec2::ZERO,
             removed: false,
+            leaves: false,
         }
     }
 
@@ -799,13 +804,13 @@ impl Holdable {
         !matches!(&self.kind, Kind::Glider(glider) if glider.destroyed)
     }
 
-    fn tick_timers(&mut self) {
+    fn tick_timers(&mut self, delta: f32) {
         for timer in [&mut self.rest_timer, &mut self.float_timer] {
             if *timer > 0.0 {
-                *timer -= DELTA;
+                *timer -= delta;
             }
         }
-        self.body.tick();
+        self.body.tick(delta);
     }
 
     fn picked_up(&mut self, effects: &mut Effects) {
@@ -887,7 +892,7 @@ impl Holdable {
     }
 
     /// Slides to a stop, or off a ledge, or jumps when what it stands on stops.
-    fn stand(&mut self, world: &World) {
+    fn stand(&mut self, world: &World, delta: f32) {
         let speed = &mut self.speed;
         let target = if !self.body.is_grounded(world, 3, 1) {
             LEDGE_SPEED
@@ -896,7 +901,7 @@ impl Holdable {
         } else {
             0.0
         };
-        speed.x = approach(speed.x, target, GROUND_FRICTION * DELTA);
+        speed.x = approach(speed.x, target, GROUND_FRICTION * delta);
         let lift = self.body.lift_speed();
         if lift == Vec2::ZERO && self.last_lift != Vec2::ZERO {
             *speed = self.last_lift;
@@ -916,16 +921,20 @@ impl Holdable {
         }
     }
 
-    fn fall(&mut self, friction: f32, target: f32, gravity: f32) {
-        self.speed.x = approach(self.speed.x, 0.0, friction * DELTA);
+    fn fall(&mut self, friction: f32, target: f32, gravity: f32, delta: f32) {
+        self.speed.x = approach(self.speed.x, 0.0, friction * delta);
         if self.no_gravity_timer > 0.0 {
-            self.no_gravity_timer -= DELTA;
+            self.no_gravity_timer -= delta;
         } else {
-            self.speed.y = approach(self.speed.y, target, gravity * DELTA);
+            self.speed.y = approach(self.speed.y, target, gravity * delta);
         }
     }
 
     fn update(&mut self, tick: &mut Tick) {
+        if self.leaves {
+            self.removed = true;
+            return;
+        }
         match self.kind {
             Kind::Theo(_) => self.update_theo(tick),
             Kind::Glider(_) => self.update_glider(tick),
@@ -942,10 +951,11 @@ impl Holdable {
     }
 
     fn update_theo(&mut self, tick: &mut Tick) {
-        self.step_shatter(tick.effects);
-        self.tick_timers();
+        let delta = tick.scene.delta;
+        self.step_shatter(delta, tick.effects);
+        self.tick_timers(delta);
         if let Some(progress) = &mut self.theo().dying {
-            let step = f64::from(DELTA) / f64::from(THEO_DEATH_TIME);
+            let step = f64::from(delta) / f64::from(THEO_DEATH_TIME);
             *progress = approach(*progress, 1.0, step as f32);
             return;
         }
@@ -954,9 +964,9 @@ impl Holdable {
             return;
         }
         if theo.swat_timer > 0.0 {
-            theo.swat_timer -= DELTA;
+            theo.swat_timer -= delta;
         }
-        theo.hard_hit_timer -= DELTA;
+        theo.hard_hit_timer -= delta;
         if theo.on_pedestal {
             self.depth = PEDESTAL_DEPTH + 1;
             return;
@@ -976,7 +986,7 @@ impl Holdable {
         let theo = self.theo();
         if theo.teaches {
             theo.tutorial_timer = if shows && !theo.on_pedestal {
-                theo.tutorial_timer + DELTA
+                theo.tutorial_timer + delta
             } else {
                 0.0
             };
@@ -984,29 +994,30 @@ impl Holdable {
     }
 
     fn move_theo(&mut self, tick: &mut Tick) {
+        let delta = tick.scene.delta;
         if self.body.on_ground(tick.world) {
-            self.stand(tick.world);
+            self.stand(tick.world, delta);
         } else if self.float_timer <= 0.0 {
             let is_slow = self.speed.y.abs() <= THEO_APEX;
             let gravity = THEO_GRAVITY * if is_slow { 0.5 } else { 1.0 };
             let friction = THEO_AIR_FRICTION * if self.speed.y < 0.0 { 0.5 } else { 1.0 };
-            self.fall(friction, THEO_MAX_FALL, gravity);
+            self.fall(friction, THEO_MAX_FALL, gravity, delta);
         }
         self.theo().previous = self.body.exact();
-        if let Some(hit) = self.body.move_h(tick.world, self.speed.x * DELTA) {
+        if let Some(hit) = self.body.move_h(tick.world, self.speed.x * delta) {
             self.theo_hit_side(hit, tick);
         }
-        if let Some(hit) = self.body.move_v(tick.world, self.speed.y * DELTA) {
+        if let Some(hit) = self.body.move_v(tick.world, self.speed.y * delta) {
             self.theo_hit_floor(hit, tick);
         }
 
         let room = Area::from(tick.room);
         let area = self.body.area();
-        let nudge = THEO_NUDGE * DELTA;
+        let nudge = THEO_NUDGE * delta;
         if self.body.position.x > room.right {
             self.body.move_h(tick.world, nudge);
             if self.body.area().left - 8.0 > room.right {
-                self.removed = true;
+                self.leaves = true;
             }
         } else if area.left < room.left {
             self.body.position.x = room.left + 4.0;
@@ -1046,7 +1057,7 @@ impl Holdable {
         let player_x = player.hitbox.x as f32 + player.hitbox.width as f32 / 2.0;
         let side = sign(player_x - self.body.position.x) as f32;
         set_collidable(tick.world, id, false);
-        self.body.move_h(tick.world, side * THEO_NUDGE * DELTA);
+        self.body.move_h(tick.world, side * THEO_NUDGE * tick.scene.delta);
         set_collidable(tick.world, id, true);
     }
 
@@ -1155,11 +1166,11 @@ impl Holdable {
         }
     }
 
-    fn step_shatter(&mut self, effects: &mut Effects) {
+    fn step_shatter(&mut self, delta: f32, effects: &mut Effects) {
         let speed = self.speed;
         let theo = self.theo();
         if let Some(time) = &mut theo.broken_for {
-            *time += DELTA;
+            *time += delta;
         }
         let Some(shatter) = theo.shatter else {
             return;
@@ -1167,19 +1178,19 @@ impl Holdable {
         let mut position = self.body.position;
         let next = match shatter {
             Shatter::Floating { progress } if progress < 1.0 => {
-                position += speed * (1.0 - progress) * DELTA;
+                position += speed * (1.0 - progress) * delta;
                 Shatter::Floating {
-                    progress: progress + DELTA,
+                    progress: progress + delta,
                 }
             }
             Shatter::Floating { .. } => Shatter::Waiting { left: 0.5 },
-            Shatter::Waiting { left } if left > 0.0 => Shatter::Waiting { left: left - DELTA },
+            Shatter::Waiting { left } if left > 0.0 => Shatter::Waiting { left: left - delta },
             Shatter::Waiting { .. } => {
                 effects.push(Effect::Shake);
                 self.theo().broken_for = Some(0.0);
                 Shatter::Burst { left: 1.0 }
             }
-            Shatter::Burst { left } if left > 0.0 => Shatter::Burst { left: left - DELTA },
+            Shatter::Burst { left } if left > 0.0 => Shatter::Burst { left: left - delta },
             Shatter::Burst { .. } => {
                 effects.push(Effect::Shake);
                 Shatter::Done
@@ -1200,20 +1211,21 @@ impl Holdable {
     }
 
     fn update_glider(&mut self, tick: &mut Tick) {
+        let delta = tick.scene.delta;
         let holder = tick.scene.player.filter(|_| self.held);
-        if calc::scene_interval(tick.scene.time, DELTA, 0.05) {
+        if calc::scene_interval(tick.scene.time, delta, 0.05) {
             let position = self.body.center() + vec2(0.0, -9.0);
             let kind = ParticleKind::GliderGlow;
             tick.effects.particles(kind, 1, position, vec2(10.0, 4.0));
         }
         let in_air = holder.filter(|holder| !holder.on_ground(tick.world));
-        self.lean(holder, in_air.is_some());
+        self.lean(holder, in_air.is_some(), delta);
         self.whistle(in_air, tick.effects);
-        self.tick_timers();
-        self.glider().tick();
+        self.tick_timers(delta);
+        self.glider().tick(delta);
         if self.glider().destroyed {
-            self.vanish(tick.effects);
-            self.body.position += self.speed * DELTA;
+            self.vanish(delta, tick.effects);
+            self.body.position += self.speed * delta;
             return;
         }
 
@@ -1250,7 +1262,7 @@ impl Holdable {
     }
 
     /// Leans against the way the player flies.
-    fn lean(&mut self, holder: Option<Carrier>, in_air: bool) {
+    fn lean(&mut self, holder: Option<Carrier>, in_air: bool, delta: f32) {
         // Radians, as the original has them: 60 degrees in the air, 40 on the
         // ground.
         let most = if in_air {
@@ -1262,7 +1274,7 @@ impl Holdable {
             clamped_map(holder.speed.x, (-300.0, 300.0), (most, -most))
         });
         let glider = self.glider();
-        glider.rotation = approach(glider.rotation, target, std::f32::consts::PI * DELTA);
+        glider.rotation = approach(glider.rotation, target, std::f32::consts::PI * delta);
     }
 
     /// Sounds the wind while the player hangs from it.
@@ -1300,7 +1312,7 @@ impl Holdable {
         }
     }
 
-    fn vanish(&mut self, effects: &mut Effects) {
+    fn vanish(&mut self, delta: f32, effects: &mut Effects) {
         let position = self.body.position;
         let glider = self.glider();
         match &mut glider.death_timer {
@@ -1310,15 +1322,16 @@ impl Holdable {
                 let event = "event:/new_content/game/10_farewell/glider_emancipate";
                 effects.sound(event, position);
             }
-            Some(left) if *left > 0.0 => *left -= DELTA,
+            Some(left) if *left > 0.0 => *left -= delta,
             Some(_) => self.removed = true,
         }
     }
 
     fn move_glider(&mut self, tick: &mut Tick) {
+        let delta = tick.scene.delta;
         let glider = self.glider();
         if glider.low_friction_timer > 0.0 {
-            glider.low_friction_timer -= DELTA;
+            glider.low_friction_timer -= delta;
         }
         let friction = if self.speed.y >= 0.0 && self.glider().low_friction_timer > 0.0 {
             GLIDER_LOW_FRICTION
@@ -1326,7 +1339,7 @@ impl Holdable {
             GLIDER_FRICTION
         };
         if self.body.on_ground(tick.world) {
-            self.stand(tick.world);
+            self.stand(tick.world, delta);
         } else if self.float_timer <= 0.0 {
             let gravity = GLIDER_GRAVITY * if self.speed.y >= -30.0 { 0.5 } else { 1.0 };
             // An updraft holds it up.
@@ -1335,13 +1348,13 @@ impl Holdable {
             } else {
                 GLIDER_MAX_FALL
             };
-            self.fall(friction, target, gravity);
+            self.fall(friction, target, gravity, delta);
         }
-        if let Some(hit) = self.body.move_h(tick.world, self.speed.x * DELTA) {
+        if let Some(hit) = self.body.move_h(tick.world, self.speed.x * delta) {
             press(hit, vec2(sign(self.speed.x) as f32, 0.0), tick);
             self.glider_hit_side(tick.effects);
         }
-        if self.body.move_v(tick.world, self.speed.y * DELTA).is_some() {
+        if self.body.move_v(tick.world, self.speed.y * delta).is_some() {
             self.glider_hit_floor(tick.effects);
         }
 
@@ -1387,13 +1400,14 @@ impl Holdable {
     }
 
     fn pose_glider(&mut self, holder: Option<Carrier>, tick: &mut Tick) {
+        let delta = tick.scene.delta;
         let updraft = tick.scene.wind.y < 0.0;
         let mut target = vec2(1.0, 1.0);
         match holder {
             None if updraft => self.open(tick.effects),
             None => self.glider().show(GliderPose::Idle),
             Some(holder) if holder.speed.y > 20.0 || updraft => {
-                if calc::scene_interval(tick.scene.time, DELTA, 0.04) {
+                if calc::scene_interval(tick.scene.time, delta, 0.04) {
                     let (kind, height) = if updraft {
                         (ParticleKind::GliderGlideUp, 20.0)
                     } else {
@@ -1413,8 +1427,8 @@ impl Holdable {
             Some(_) => self.glider().show(GliderPose::Held),
         }
         let scale = &mut self.glider().scale;
-        scale.x = approach(scale.x, target.x, DELTA * 2.0);
-        scale.y = approach(scale.y, target.y, DELTA * 2.0);
+        scale.x = approach(scale.x, target.x, delta * 2.0);
+        scale.y = approach(scale.y, target.y, delta * 2.0);
     }
 
     fn open(&mut self, effects: &mut Effects) {
@@ -1579,11 +1593,11 @@ impl Holdable {
 }
 
 impl Glider {
-    fn tick(&mut self) {
+    fn tick(&mut self, delta: f32) {
         use std::f32::consts::PI;
-        self.pose_time += DELTA;
+        self.pose_time += delta;
         // The original wraps the angle after four turns.
-        let step = f64::from(PI * 2.0) * f64::from(GLIDER_BOB_FREQUENCY) * f64::from(DELTA);
+        let step = f64::from(PI * 2.0) * f64::from(GLIDER_BOB_FREQUENCY) * f64::from(delta);
         let angle = (f64::from(self.bob) + step) as f32;
         let turns = f64::from(PI * 8.0);
         self.bob = ((f64::from(angle) + turns) % turns) as f32;
@@ -2052,12 +2066,13 @@ impl Holdables {
     /// Starts the ending in which the crystal floats up and bursts, and takes
     /// the first step of it. Call this after [`Holdables::before_player`] in
     /// the tick that starts it: the eye's script moves the crystal, and the eye
-    /// updates after the crystal has flown on for that tick.
-    pub fn shatter_theo(&mut self) {
+    /// updates after the crystal has flown on for that tick, which is `delta`
+    /// seconds long.
+    pub fn shatter_theo(&mut self, delta: f32) {
         // Not `theo_mut`, which would borrow the effects as well.
         if let Some(theo) = self.things.iter_mut().find(|thing| thing.is_heavy()) {
             theo.theo().shatter = Some(Shatter::Floating { progress: 0.0 });
-            theo.step_shatter(&mut self.effects);
+            theo.step_shatter(delta, &mut self.effects);
         }
     }
 
@@ -2144,5 +2159,56 @@ impl Glider {
             tutorial_open: flag("tutorial"),
             whistling: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Slow motion must not drop the crystal any faster than it slows the player.
+    #[test]
+    fn a_crystal_falls_by_the_length_of_the_tick() {
+        let fall = |ticks: usize, delta: f32| {
+            let theo = Theo {
+                on_pedestal: false,
+                dying: None,
+                broken_for: None,
+                shatter: None,
+                previous: Vec2::ZERO,
+                swatted_by: None,
+                swat_timer: 0.0,
+                hard_hit_timer: 0.0,
+                teaches: false,
+                tutorial_timer: 0.0,
+            };
+            let mut holdables = Holdables {
+                things: Vec::new(),
+                pedestal: None,
+                barriers: Vec::new(),
+                room: Rect::new(-100, -100, 400, 4000),
+                next: 0,
+                rest: Vec::new(),
+                effects: Effects::default(),
+            };
+            holdables.add(Vec2::ZERO, Kind::Theo(theo));
+            let mut world = World::default();
+            for n in 1..=ticks {
+                let scene = Scene {
+                    player: None,
+                    wind: Vec2::ZERO,
+                    time: n as f32 * delta,
+                    delta,
+                    invincible: false,
+                    found_theo: false,
+                    touchables: &[],
+                };
+                holdables.before_player(&mut world, &mut (), scene);
+            }
+            holdables.theo().unwrap().position().y
+        };
+        let (full, slow) = (fall(30, DELTA), fall(60, DELTA / 2.0));
+        assert!(full > 40.0 && (full - slow).abs() < 3.0, "{full} {slow}");
+        assert!(fall(30, DELTA / 2.0) < full / 2.0);
     }
 }
