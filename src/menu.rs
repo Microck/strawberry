@@ -69,9 +69,9 @@ use crate::wipes::LevelWipe;
 
 mod ending;
 mod hud;
-pub use ending::ChapterEntry;
-pub(crate) use ending::{SnowArt, Snowfall};
-pub(crate) use hud::LiveHud;
+pub use ending::{ChapterEntry, SnowScene, Snowfall};
+pub(crate) use ending::SnowArt;
+pub(crate) use hud::{LiveHud, SaveSign};
 
 /// What plays behind the menus, for [`Action::StartMusic`].
 pub const MUSIC: &str = "event:/music/menu/level_select";
@@ -141,9 +141,22 @@ pub enum Start {
     },
 }
 
+impl Start {
+    /// Whether words come before the level, in front of the map's own snow.
+    pub fn has_words(&self) -> bool {
+        matches!(
+            self,
+            Start::Chapter { area, checkpoint: None }
+                if matches!(area.id, 0 | 9) && area.mode == AreaMode::Normal
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseAction {
     Sound(&'static str),
+    /// The options were written to their file.
+    SettingsSaved,
     Resume,
     SkipCutscene,
     /// Kill the player and go on.
@@ -437,12 +450,23 @@ impl Wiggler {
 #[derive(Default)]
 struct Drawer {
     open: bool,
+    /// Ticks before it moves.
+    wait: u32,
     /// From 0, shut, to 1.
     progress: f32,
 }
 
 impl Drawer {
+    /// Opens or shuts it after `wait` ticks.
+    fn slide(&mut self, open: bool, wait: u32) {
+        (self.open, self.wait) = (open, wait);
+    }
+
     fn update(&mut self, seconds: f32) {
+        if self.wait > 0 {
+            self.wait -= 1;
+            return;
+        }
         approach(&mut self.progress, flag(self.open), DELTA / seconds);
     }
 
@@ -742,12 +766,13 @@ impl MenuArt {
                 pictures.insert(name, picture);
             })
         };
-        const GUI_FOLDERS: [&str; 5] = [
+        const GUI_FOLDERS: [&str; 6] = [
             "areas/",
             "areaselect/",
             "collectables/",
             "controls/",
             "menu/",
+            "save/",
         ];
         const GUI_NAMES: [&str; 18] = [
             "pico8",
@@ -1491,6 +1516,25 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Adds what is on a black canvas to the frame as light. The interface stays
+    /// as see-through as it was, so the light also falls on the level behind it.
+    pub(crate) fn put_light(&self, frame: &mut Frame) {
+        const STEP: usize = HUD_SCALE / DETAIL;
+        let (pixels, _) = self.image.rgba.as_chunks::<4>();
+        let (hud, _) = frame.hud().rgba.as_chunks_mut::<4>();
+        let (rows, _) = hud.as_chunks_mut::<{ CANVAS.0 * STEP }>();
+        for (y, row) in rows.iter_mut().enumerate() {
+            let over = &pixels[y / STEP * CANVAS.0..][..CANVAS.0];
+            for (under, &[red, green, blue, _]) in row.as_chunks_mut::<STEP>().0.iter_mut().zip(over) {
+                for under in under {
+                    for (under, light) in under.iter_mut().zip([red, green, blue]) {
+                        *under = under.saturating_add(light);
+                    }
+                }
+            }
+        }
+    }
+
     /// MountainRenderer.Render overlays the overworld vignette at 0.2.
     pub(crate) fn vignette(&mut self) {
         let picture = self.art.picture("overworld:vignette");
@@ -2100,24 +2144,48 @@ enum Screen {
     Panel,
 }
 
-/// The original's screens come and go in nested coroutines, and each step in
-/// and out of one takes a tick. The title takes this much longer to go than its
-/// fades do.
-const FROM_TITLE: f32 = 6.0 * DELTA;
-/// And this long after a screen is in does the overworld take note of it.
-const SETTLE: f32 = 6.0 * DELTA;
+/// Ticks from the one in which a routine of the original asks for a wait to the
+/// one in which it goes on. The one that finds nothing left is among them.
+const fn pause(seconds: f32) -> u32 {
+    let mut left = seconds;
+    let mut ticks = 1;
+    while left > 0.0 {
+        left -= DELTA;
+        ticks += 1;
+    }
+    ticks
+}
 
-/// A move between screens: the old one leaves, then the new one enters.
+/// A move between screens: the old one leaves, then the new one enters. Each
+/// has a routine for that, inside the one that moves on. That one starts in the
+/// tick after the key, and starting or ending an inner one takes it a tick more.
 struct Turn {
     to: Screen,
-    /// Seconds until the old screen has left.
-    wait: f32,
+    /// Ticks since the key.
+    age: u32,
+    /// The `age` at which the new screen starts to enter, once the old one has
+    /// said how long it takes to leave.
+    enters: Option<u32>,
+}
+
+impl Turn {
+    /// The `age` at which the old screen starts to leave.
+    const LEAVES: u32 = 2;
+}
+
+/// Where the mountain is on its way from a new file to the Prologue.
+#[derive(Clone, Copy)]
+enum Departure {
+    /// The files still slide out, for so many ticks.
+    Files(u32),
+    /// The camera goes to the cabin and rests there, for so many ticks.
+    Cabin(u32),
 }
 
 /// The way from or to black.
 struct Wipe {
-    /// Seconds before it starts to show.
-    wait: f32,
+    /// Ticks before it starts to show.
+    wait: u32,
     /// From 0 to 1.
     progress: f32,
     /// What to do once black. `None` fades in instead.
@@ -2134,7 +2202,7 @@ impl Wipe {
     /// The overworld fades in from black, behind its snow.
     fn fade_in(progress: f32) -> Self {
         Self {
-            wait: 0.0,
+            wait: 0,
             progress,
             then: None,
             shape: None,
@@ -2152,7 +2220,7 @@ impl Wipe {
                 shape.draw_shape(frame.hud());
             }
             None if self.then.is_some() => canvas.cover(BLACK, cube_out(self.progress)),
-            None => canvas.cover(BLACK, 1.0 - cube_in(self.progress)),
+            None => canvas.cover(BLACK, 1.0 - cube_in(self.progress.min(1.0))),
         }
     }
 }
@@ -2171,16 +2239,16 @@ pub struct Menu {
 
     screen: Screen,
     turn: Option<Turn>,
-    /// Seconds until the current screen takes input.
-    busy: f32,
+    /// Ticks until the current screen takes input.
+    busy: u32,
+    /// Whether that is because it still comes in after another one.
+    is_arriving: bool,
     wipe: Option<Wipe>,
     /// Black, waiting for the host to come back from a chapter.
     away: bool,
 
     /// How far the button hints are in.
     hints: f32,
-    /// Seconds until the hints may come in, once a screen has been entered.
-    hints_wait: f32,
     title: Title,
     main: MainMenu,
     /// There from opening until they have slid out.
@@ -2203,12 +2271,14 @@ pub struct Menu {
     ending: Option<ending::EndingView>,
     /// Audio work for the application, oldest first.
     ending_steps: Vec<crate::sides::Step>,
+    /// The sign for a save that the menu writes.
+    save_sign: Option<SaveSign>,
     /// The 3D mountain, its camera and its foreground weather.
     mountain: crate::mountain::Mountain,
-    /// A prologue camera zoom waiting for its 0.3 second delay.
-    mountain_zoom_wait: Option<(usize, f32)>,
-    /// A panel opened by an ending snaps the mountain from its zoom view.
-    mountain_panel_return: bool,
+    /// The way to the Prologue, until the screen starts to close.
+    departure: Option<Departure>,
+    /// Whether the camera zooms in on the chosen chapter in the next tick.
+    zooms_in: bool,
 }
 
 impl Menu {
@@ -2227,14 +2297,14 @@ impl Menu {
             clock: 0,
             screen: Screen::Title,
             turn: None,
-            busy: 0.0,
+            busy: 0,
+            is_arriving: false,
             wipe: Some(Wipe::fade_in(0.0)),
             away: false,
             hints: 0.0,
-            hints_wait: 0.0,
             title: Title {
                 shown: true,
-                wait: 0.0,
+                wait: 0,
                 alpha: 1.0,
                 fade: 1.0,
             },
@@ -2251,9 +2321,10 @@ impl Menu {
             counting: None,
             ending: None,
             ending_steps: Vec::new(),
+            save_sign: None,
             mountain: crate::mountain::Mountain::new(),
-            mountain_zoom_wait: None,
-            mountain_panel_return: false,
+            departure: None,
+            zooms_in: false,
         }
     }
 
@@ -2283,6 +2354,16 @@ impl Menu {
         self.file.take()
     }
 
+    /// The snow in front of the map, for the scene after it.
+    pub fn snow(&self) -> Snowfall {
+        self.mountain.snow().clone()
+    }
+
+    /// Goes on with the snow of the scene before it.
+    pub fn follow_snow(&mut self, snow: Snowfall) {
+        self.mountain.follow_snow(snow);
+    }
+
     pub fn return_from_pico8(&mut self) {
         let selected = self.main.selected;
         self.return_to_main();
@@ -2293,9 +2374,9 @@ impl Menu {
     pub fn return_to_main(&mut self) {
         self.counting = None;
         self.reopen(Screen::Main);
-        self.main.drawer.open = true;
+        self.main.slide_in(0);
         self.main.selected = 0;
-        self.busy = 0.2;
+        self.busy = 1 + pause(0.2);
         self.mountain.main(true);
     }
 
@@ -2315,29 +2396,27 @@ impl Menu {
         let advance = completed && save.should_advance();
         save.current_session = None;
         let area = save.last_area;
-        self.chapters.reset(area.id);
+        self.chapters.reset();
         self.file = Some((slot, save));
         if let Err(error) = self.open_panel() {
             // Without its map the chapter has no panel, but the others may.
             self.actions.push(Action::Error(error));
             self.screen = Screen::Chapters;
             self.busy = self.enter_chapters(Screen::Main);
-            self.mountain_panel_return = false;
             return;
         }
         // A failed panel hands back to chapter select without a count-up to gate it.
         self.counting = counting;
         self.panel.drawer = Drawer {
             open: true,
+            wait: 0,
             progress: 1.0,
         };
-        self.chapters.icons[area.id].selected = true;
-        self.chapters.icons[area.id].hidden = false;
+        self.chapters.icons[area.id].snap_to_panel();
         self.mountain.select(&self.art.mountain, area.id, true);
-        self.mountain_panel_return = false;
         if advance {
-            self.busy = 1.2;
-            self.chapters.advance = Some(1.0);
+            self.busy = 1 + pause(1.2);
+            self.chapters.advance = Some(pause(1.0));
         }
     }
 
@@ -2346,55 +2425,50 @@ impl Menu {
         self.screen = screen;
         self.away = false;
         self.turn = None;
-        self.busy = 0.0;
+        self.busy = 0;
+        self.is_arriving = false;
         self.hints = 0.0;
-        self.hints_wait = 0.0;
         self.wipe = Some(Wipe::fade_in(0.0));
         self.title = Title {
             shown: false,
-            wait: 0.0,
+            wait: 0,
             alpha: 0.0,
             fade: 0.0,
         };
         if self.art.pico8_unlocked() != self.main.entries.contains(&MainEntry::Pico8) {
             self.main = MainMenu::new(&self.art.console);
         }
-        self.main.drawer = Drawer::default();
+        self.main.climb = Drawer::default();
+        self.main.others = Drawer::default();
         self.panel.drawer = Drawer::default();
         self.files = Files::default();
         self.has_read_files = false;
         self.chapters = Chapters::default();
         self.ending = None;
         self.ending_steps.clear();
-        self.mountain_zoom_wait = None;
-        self.mountain_panel_return = screen == Screen::Panel;
+        self.save_sign = None;
+        self.departure = None;
+        self.zooms_in = false;
         self.actions.push(Action::StartMusic);
     }
 
     /// The HiresSnow particle target and the time it takes to get there.
     fn mountain_snow_target(&self) -> (f32, f32) {
-        let title = self.screen == Screen::Title
-            || self.turn.as_ref().is_some_and(|turn| turn.to == Screen::Title);
-        let target = if title || self.wipe.is_some() { 1.0 } else { 0.0 };
-        let duration = if self.wipe.is_some() { Wipe::LENGTH } else { 1.0 };
+        let next = self.turn.as_ref().filter(|turn| turn.age > 0);
+        let title = next.map_or(self.screen, |turn| turn.to) == Screen::Title;
+        let wipes = self.wipe.as_ref().is_some_and(|wipe| wipe.progress > 0.0);
+        let target = if title || wipes { 1.0 } else { 0.0 };
+        let duration = if wipes { Wipe::LENGTH } else { 1.0 };
         (target, duration)
     }
 
+    /// The overworld moves its mountain after its screens.
     fn tick_mountain(&mut self) {
         let art = self.art.mountain.clone();
         let console = self.art.console.clone();
         let in_chapter = matches!(self.screen, Screen::Chapters | Screen::Panel) && self.file.is_some();
         let (target, duration) = self.mountain_snow_target();
         self.mountain.tick(&art, &console, in_chapter, target, duration);
-        if let Some((area, wait)) = self.mountain_zoom_wait {
-            let wait = wait - DELTA;
-            if wait <= 0.0 {
-                self.mountain_zoom_wait = None;
-                self.mountain.zoom(&self.art.mountain, area);
-            } else {
-                self.mountain_zoom_wait = Some((area, wait));
-            }
-        }
     }
 
     /// Advances one tick and returns what happened, in order.
@@ -2402,26 +2476,22 @@ impl Menu {
         let press = self.keys.read(input, &self.art.console);
         if self.ending.as_ref().is_some_and(|ending| !ending.arrived) {
             self.clock += 1;
-            if self.mountain_panel_return {
-                self.mountain_panel_return = false;
-                if let Some((_, save)) = &self.file {
-                    let area = save.last_area.id;
-                    self.mountain.select(&self.art.mountain, area, true);
-                }
-            }
             self.tick_mountain();
             self.tick_ending(&press, input);
-            // The tally returns focus before the panel reads this tick's buttons.
-            if self.ending.as_ref().is_some_and(|ending| ending.arrived)
-                && self.chapters.advance.is_none()
-            {
-                self.control_panel(press);
+            if self.ending.as_ref().is_some_and(|ending| ending.arrived) {
+                // The tally returns focus before the panel reads this tick's
+                // buttons, or goes straight on to the next chapter.
+                match self.chapters.advance {
+                    Some(_) => self.go(Screen::Chapters),
+                    None => self.control_panel(press),
+                }
             }
             return std::mem::take(&mut self.actions);
         }
         if self.update_ending_snow() {
             self.ending = None;
         }
+        self.update_hints();
         // The keys go on repeating while the count-up keeps them from the panel.
         let press = if self.counts(&press) {
             Press::default()
@@ -2432,15 +2502,16 @@ impl Menu {
             return std::mem::take(&mut self.actions);
         }
         self.clock += 1;
-        self.tick_mountain();
+        SaveSign::step(&mut self.save_sign);
         self.update_wipe();
         if self.away {
             // Black since this tick, and the file is gone with the chapter.
             return std::mem::take(&mut self.actions);
         }
+        self.update_departure();
         self.update_turn();
 
-        let focused = self.turn.is_none() && self.busy <= 0.0 && !self.is_leaving();
+        let focused = self.turn.is_none() && self.busy == 0 && !self.is_leaving();
         // An unfocused screen sees no presses but still animates.
         let press = if focused { press } else { Press::default() };
         match self.screen {
@@ -2464,12 +2535,14 @@ impl Menu {
         }
 
         self.title.update();
-        if self.screen == Screen::Title && self.title.shown && self.title.alpha == 1.0 {
+        // The camera goes back to its place as the title is about to take the focus.
+        if self.screen == Screen::Title && self.title.shown && self.busy <= 1 {
             self.mountain.snap_title();
         }
         self.main.update();
         self.options_drawer.update(0.25);
-        if self.options_drawer.progress == 0.0 && !self.options_drawer.open {
+        let is_shut = self.options_drawer.progress == 0.0 && !self.options_drawer.open;
+        if is_shut && self.screen != Screen::Options {
             self.options = None;
         }
         if let Some(credits) = &mut self.credits {
@@ -2483,10 +2556,12 @@ impl Menu {
         }
         self.assist.update();
         self.announce_files();
-        self.files.update(self.screen, self.busy <= 0.0);
+        self.files.update(self.screen, self.busy == 0);
         self.naming.update();
-        let has_focus = focused && self.screen == Screen::Chapters;
-        self.chapters.update(&self.file, self.clock, has_focus);
+        let has_focus = focused && self.busy == 0 && self.screen == Screen::Chapters;
+        if let Some(event) = self.chapters.update(&self.file, self.clock, has_focus) {
+            self.sound(event);
+        }
         if let Some((id, left)) = &mut self.chapters.reveal {
             *left -= DELTA;
             if *left <= 0.0 {
@@ -2496,25 +2571,61 @@ impl Menu {
             }
         }
         self.panel.update(&self.file);
-        self.hints_wait -= DELTA;
-        if self.turn.is_none() {
-            let options = self.options.as_ref();
-            let has_none = matches!(
-                self.screen,
-                Screen::Title | Screen::Naming | Screen::Credits | Screen::Journal
-            );
-            let shown = !has_none
-                && !options.is_some_and(OptionsScreen::hides_hints)
-                // A file that starts takes them along. The map's stay in view
-                // until the chapter's wipe covers them.
-                && !(self.is_leaving() && self.screen == Screen::Files)
-                && self.chapters.advance.is_none();
-            // They go at once, but only come in once a screen is all there.
-            if !shown || self.hints_wait <= 0.0 {
-                approach(&mut self.hints, flag(shown), DELTA * 4.0);
-            }
-        }
+        self.tick_mountain();
         std::mem::take(&mut self.actions)
+    }
+
+    /// Moves the button hints. They go at once, but stay as they are while one
+    /// screen follows another.
+    fn update_hints(&mut self) {
+        let leaves = self.turn.as_ref().is_some_and(|turn| turn.enters.is_some());
+        let options = self.options.as_ref();
+        let has_none = matches!(self.screen, Screen::Title | Screen::Naming) && !leaves;
+        let picks_checkpoint = self.screen == Screen::Panel
+            && match &self.panel.swap {
+                // The list that is on its way in decides.
+                Some(swap) => (swap.progress < 1.0) != self.panel.picks_checkpoint,
+                None => self.panel.picks_checkpoint,
+            };
+        let shown = !has_none
+            && !picks_checkpoint
+            && !options.is_some_and(OptionsScreen::hides_hints)
+            // A file that starts takes them along. The map's stay in view
+            // until the chapter's wipe covers them.
+            && !(self.is_leaving() && self.screen == Screen::Files)
+            && self.counting.is_none()
+            && self.chapters.advance.is_none()
+            // The map takes them away while it does something of its own.
+            && !(self.screen == Screen::Chapters && self.busy > 1 && !self.is_arriving);
+        if !shown || self.turn.is_none() && !self.is_arriving {
+            approach(&mut self.hints, flag(shown), DELTA * 4.0);
+        }
+    }
+
+    /// Follows the camera from the files to the Prologue.
+    fn update_departure(&mut self) {
+        if std::mem::take(&mut self.zooms_in) {
+            let area = self.panel.area.id;
+            self.mountain.zoom(&self.art.mountain, area);
+        }
+        self.departure = match self.departure {
+            Some(Departure::Files(left)) if left > 1 => Some(Departure::Files(left - 1)),
+            Some(Departure::Files(_)) => {
+                let travel = self.mountain.idle(&self.art.mountain, 0);
+                Some(Departure::Cabin(pause(travel) + pause(0.3)))
+            }
+            Some(Departure::Cabin(left)) if left > 1 => Some(Departure::Cabin(left - 1)),
+            Some(Departure::Cabin(_)) => {
+                self.mountain.zoom(&self.art.mountain, 0);
+                let start = Start::Chapter {
+                    area: AreaKey::new(0, AreaMode::Normal),
+                    checkpoint: None,
+                };
+                self.close_on(start, pause(0.4) - 1);
+                None
+            }
+            None => None,
+        };
     }
 
     /// One update of the chapter panel's count-up. True while it keeps the keys back.
@@ -2568,7 +2679,8 @@ impl Menu {
         if let Some(credits) = &self.credits {
             credits.draw(&mut canvas);
         }
-        if matches!(self.screen, Screen::Files | Screen::Naming | Screen::Assist) {
+        let has_files = matches!(self.screen, Screen::Files | Screen::Naming | Screen::Assist);
+        if has_files || self.files.is_sliding() {
             self.files.draw(&mut canvas, self.screen);
             self.naming.draw(&mut canvas, &self.files);
             self.assist.draw(&mut canvas);
@@ -2583,6 +2695,9 @@ impl Menu {
             }
         }
         self.draw_hints(&mut canvas);
+        if let Some(sign) = &self.save_sign {
+            sign.draw(&mut canvas.image, &self.art);
+        }
         if let Some(tally) = tally {
             ending::draw_spotlight(&mut canvas, &tally.spotlight);
             if let Some(title) = &tally.title {
@@ -2668,7 +2783,7 @@ impl Menu {
     }
 
     fn is_leaving(&self) -> bool {
-        self.wipe.as_ref().is_some_and(|wipe| wipe.then.is_some())
+        self.departure.is_some() || self.wipe.as_ref().is_some_and(|wipe| wipe.then.is_some())
     }
 
     /// Fades to black, then acts.
@@ -2680,23 +2795,18 @@ impl Menu {
         });
     }
 
-    /// Goes black after `wait` seconds, then plays. A chapter closes the screen
+    /// Goes black after `wait` ticks, then plays. A chapter closes the screen
     /// with its own shape, but going on with a saved session is a plain fade.
-    fn launch(&mut self, start: Start, wait: f32) {
-        self.actions.push(Action::StopMusic);
+    fn close_on(&mut self, start: Start, wait: u32) {
         // The panel is still on its way out and draws from the save, so the
         // launch gets a copy. `update_wipe` drops the original.
         let (slot, save) = self.file.clone().expect("a file was chosen");
         let (shape, behind_snow) = match &start {
             Start::Resume => (None, false),
-            Start::Chapter { area, checkpoint } => {
+            Start::Chapter { area, .. } => {
                 let mut shape = LevelWipe::default();
                 shape.close(area.id);
-                // The two that open with words in front of the same snow.
-                let has_vignette = matches!(area.id, 0 | 9)
-                    && area.mode == AreaMode::Normal
-                    && checkpoint.is_none();
-                (Some(shape), has_vignette)
+                (Some(shape), start.has_words())
             }
         };
         self.wipe = Some(Wipe {
@@ -2710,15 +2820,17 @@ impl Menu {
 
     fn update_wipe(&mut self) {
         let Some(wipe) = &mut self.wipe else { return };
-        if wipe.wait > 0.0 {
-            wipe.wait -= DELTA;
+        if wipe.wait > 0 {
+            wipe.wait -= 1;
             return;
         }
         wipe.progress += DELTA / Wipe::LENGTH;
         if let Some(shape) = &mut wipe.shape {
             shape.update();
         }
-        if wipe.progress >= 1.0
+        // One that has opened the screen lies there for another two ticks.
+        let end = if wipe.then.is_some() { 1.0 } else { 1.0 + 1.5 * DELTA / Wipe::LENGTH };
+        if wipe.progress >= end
             && let Some(done) = self.wipe.take()
             && let Some(action) = done.then
         {
@@ -2731,106 +2843,126 @@ impl Menu {
     // -- Moving between screens --
 
     fn go(&mut self, to: Screen) {
-        let wait = match self.screen {
+        self.turn = Some(Turn {
+            to,
+            age: 0,
+            enters: None,
+        });
+    }
+
+    /// Starts to leave the screen. Returns the ticks until its routine ends.
+    /// The plain numbers are the original's own, counted as it ran.
+    fn leave(&mut self, to: Screen) -> u32 {
+        match self.screen {
             Screen::Title => {
                 self.title.shown = false;
+                self.title.wait = 4;
                 self.mountain.main(false);
                 // The title fades, and then the black behind it.
-                1.1
+                69
             }
             Screen::Main => {
-                self.main.drawer.open = false;
-                self.main.wait = 0.0;
-                0.2
+                self.main.slide_out(to);
+                pause(0.2)
             }
             Screen::Options => self.leave_options(),
             Screen::Credits => self.leave_credits(),
             Screen::Journal => {
                 self.sound("event:/ui/world_map/journal/back");
+                self.save_sign = Some(SaveSign::after(0));
                 self.mountain.journal(false);
-                self.journal
-                    .as_mut()
-                    .expect("this screen has it")
-                    .drawer
-                    .open = false;
-                0.4
+                let journal = self.journal.as_mut().expect("this screen has it");
+                journal.drawer.slide(false, 2);
+                26
             }
             Screen::Assist => {
                 self.assist.shown = false;
-                0.25
+                15
             }
             Screen::Files => self.leave_files(to),
             Screen::Naming => {
                 self.naming.shown = false;
-                0.5
+                30
             }
             Screen::Chapters => self.leave_chapters(to),
             Screen::Panel => {
-                self.panel.drawer.open = false;
-                0.0
+                self.panel.drawer.slide(false, 1);
+                let area = self.panel.area.id;
+                self.mountain.idle(&self.art.mountain, area);
+                0
             }
-        };
-        self.turn = Some(Turn { to, wait });
+        }
     }
 
-    fn update_turn(&mut self) {
-        self.busy -= DELTA;
-        let Some(turn) = &mut self.turn else { return };
-        turn.wait -= DELTA;
-        if turn.wait > 0.0 {
-            return;
-        }
-        let (from, to) = (self.screen, turn.to);
-        self.turn = None;
-        self.screen = to;
-        self.busy = match to {
+    /// Enters a screen. Returns the ticks until it has the focus, counted in the
+    /// same way.
+    fn enter(&mut self, from: Screen) -> u32 {
+        match self.screen {
             Screen::Title => {
                 self.title.shown = true;
-                self.title.wait = 0.4;
+                self.title.wait = Title::REST;
                 self.mountain.title();
-                1.0
+                63
             }
             Screen::Main => {
-                self.sound("event:/ui/main/whoosh_list_in");
-                self.file = None;
+                // Only the title and the files make the list wait.
+                let wait = match from {
+                    Screen::Title | Screen::Files => {
+                        self.sound("event:/ui/main/whoosh_list_in");
+                        pause(0.1)
+                    }
+                    _ => 0,
+                };
                 if from == Screen::Title {
                     self.main.selected = 0;
-                    self.main.wait = FROM_TITLE + 0.1;
-                } else {
-                    self.main.drawer.open = true;
                 }
+                self.main.slide_in(wait);
                 self.mountain.main(false);
-                0.3
+                wait + pause(0.2) + 2
             }
             Screen::Options => {
                 self.options = Some(OptionsScreen::new(&self.art, false));
-                self.options_drawer.open = true;
-                0.25
+                self.options_drawer.slide(true, 1);
+                16
             }
             Screen::Credits => self.enter_credits(),
             Screen::Journal => {
                 self.mountain.journal(true);
-                self.journal
-                    .as_mut()
-                    .expect("this screen has it")
-                    .drawer
-                    .open = true;
-                0.4
+                let journal = self.journal.as_mut().expect("this screen has it");
+                journal.drawer.slide(true, 1);
+                25
             }
             Screen::Assist => self.enter_assist(),
             Screen::Files => self.enter_files(from),
             Screen::Naming => self.enter_naming(),
             Screen::Chapters => self.enter_chapters(from),
             Screen::Panel => {
-                self.panel.drawer.open = true;
+                self.panel.drawer.slide(true, 2);
                 let area = self.panel.area.id;
                 self.mountain.select(&self.art.mountain, area, false);
-                0.25
+                16
             }
-        };
-        self.hints_wait = self.busy + SETTLE;
-        if from == Screen::Title {
-            self.hints_wait += FROM_TITLE;
+        }
+    }
+
+    fn update_turn(&mut self) {
+        self.busy = self.busy.saturating_sub(1);
+        self.is_arriving &= self.busy > 0;
+        let Some(turn) = &mut self.turn else { return };
+        turn.age += 1;
+        let (to, age, enters) = (turn.to, turn.age, turn.enters);
+        if age == Turn::LEAVES {
+            // The title rests for a tick before it does anything.
+            let rests = u32::from(to == Screen::Title);
+            let left = self.leave(to);
+            if let Some(turn) = &mut self.turn {
+                turn.enters = Some(age + left + 2 + rests);
+            }
+        } else if enters == Some(age) {
+            let from = std::mem::replace(&mut self.screen, to);
+            self.turn = None;
+            self.busy = self.enter(from);
+            self.is_arriving = self.turn.is_none();
         }
     }
 
@@ -2850,7 +2982,8 @@ impl Menu {
         // The controller's bindings have their own guide to confirming.
         let options = self.options.as_ref();
         let has_guide = options.is_some_and(OptionsScreen::is_pad_config);
-        let count = if has_guide { 1 } else { 2 };
+        let only_reads = matches!(self.screen, Screen::Credits | Screen::Journal);
+        let count = if has_guide || only_reads { 1 } else { 2 };
         for ((label, action), width) in hints.into_iter().zip(widths).take(count) {
             canvas.hint(label, action, vec2(right, 1024.0), SCALE, 1.0);
             right -= width + GAP;
@@ -2862,8 +2995,8 @@ impl Menu {
 
 struct Title {
     shown: bool,
-    /// Seconds until the logo starts to come back.
-    wait: f32,
+    /// Ticks until the logo starts to come back, or the black behind it to go.
+    wait: u32,
     /// Of the logo and text.
     alpha: f32,
     /// Of the black behind them.
@@ -2871,16 +3004,24 @@ struct Title {
 }
 
 impl Title {
+    /// From the way back to the title until its logo shows.
+    const REST: u32 = pause(0.4);
+
     fn update(&mut self) {
-        self.wait -= DELTA;
         if self.shown {
-            approach(&mut self.fade, 1.0, DELTA * 2.0);
-            if self.wait <= 0.0 {
+            if self.wait < Self::REST {
+                approach(&mut self.fade, 1.0, DELTA * 2.0);
+            }
+            if self.wait > 0 {
+                self.wait -= 1;
+            } else {
                 approach(&mut self.alpha, 1.0, DELTA / 0.6);
             }
         } else {
             approach(&mut self.alpha, 0.0, DELTA / 0.6);
-            if self.alpha == 0.0 {
+            if self.alpha == 0.0 && self.wait > 0 {
+                self.wait -= 1;
+            } else if self.alpha == 0.0 {
                 approach(&mut self.fade, 0.0, DELTA * 2.0);
             }
         }
@@ -2943,13 +3084,19 @@ impl Title {
 // -- Main menu --
 
 struct MainMenu {
-    drawer: Drawer,
-    /// Seconds until the drawer opens, if it is about to.
-    wait: f32,
+    /// The large button. It stays a while after it was chosen.
+    climb: Drawer,
+    /// The small ones below it.
+    others: Drawer,
     /// From top to bottom, of which the first is large.
     entries: Vec<MainEntry>,
     selected: usize,
     bounce: Wiggler,
+    /// The large button's icon hops and shakes once it is chosen, and no longer
+    /// bounces with its label.
+    is_chosen: bool,
+    hop: Wiggler,
+    shake: Wiggler,
     /// How far each small button has moved right, as it does when selected.
     eases: Vec<f32>,
 }
@@ -2972,49 +3119,76 @@ impl MainMenu {
         }
         entries.retain(|&entry| console.has_host || entry != Options);
         Self {
-            drawer: Drawer::default(),
-            wait: 0.0,
+            climb: Drawer::default(),
+            others: Drawer::default(),
             selected: 0,
             bounce: Wiggler::new(0.25, 4.0),
+            is_chosen: false,
+            hop: Wiggler::new(0.4, 2.0),
+            shake: Wiggler::new(0.3, 6.0),
             eases: vec![0.0; entries.len()],
             entries,
         }
     }
 
+    /// After `wait` ticks.
+    fn slide_in(&mut self, wait: u32) {
+        self.climb.slide(true, wait);
+        self.others.slide(true, wait);
+        self.is_chosen = false;
+    }
+
+    /// The large button waits for the next screen if it leads there.
+    fn slide_out(&mut self, to: Screen) {
+        let stays = self.selected == 0 && to != Screen::Title;
+        let wait = if stays { 2 * pause(0.2) } else { 0 };
+        self.climb.slide(false, wait);
+        self.others.slide(false, 0);
+    }
+
+    fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.is_chosen = false;
+        self.bounce.start();
+    }
+
     fn update(&mut self) {
-        if self.wait > 0.0 {
-            self.wait -= DELTA;
-            self.drawer.open = self.wait <= 0.0;
-        }
-        self.drawer.update(0.2);
+        self.climb.update(0.2);
+        self.others.update(0.2);
         self.bounce.update();
+        self.hop.update();
+        self.shake.update();
         for (index, ease) in self.eases.iter_mut().enumerate() {
             approach(ease, flag(self.selected == index), DELTA * 6.0);
         }
     }
 
     fn draw(&self, canvas: &mut Canvas<'_>) {
-        if self.drawer.progress <= 0.0 {
+        if self.climb.progress <= 0.0 && self.others.progress <= 0.0 {
             return;
         }
         let art = canvas.art;
-        let climb = vec2(320.0 - 640.0 * self.drawer.away(), 160.0);
+        let climb = vec2(320.0 - 640.0 * self.climb.away(), 160.0);
         let bounce = |index| flag(self.selected == index) * self.bounce.value() * 8.0;
         // Long words shrink to fit.
         let fit = |text: &str, scale: f32, limit: f32| scale.min(limit / art.width(text));
 
         let icon = art.picture("gui:menu/start");
         let bottom = climb + vec2(0.0, icon.size.y + bounce(0));
+        let hop = -(self.hop.value() * 40.0).abs();
+        let lift = if self.is_chosen { hop - bounce(0) } else { hop };
         canvas.outlined_picture(Stamp {
             justify: vec2(0.5, 1.0),
-            ..Stamp::new(icon, bottom)
+            rotation: (self.shake.value() * 10.0).to_radians(),
+            ..Stamp::new(icon, bottom + vec2(0.0, lift))
         });
         let label = art.words("menu_begin");
         let ink = Ink::outlined(canvas.highlight(self.selected == 0, WHITE));
         let ink = ink.scale(fit(label, 1.5, 256.0));
         canvas.text(label, bottom + vec2(0.0, 48.0), ink);
 
-        let mut at = climb + vec2(-140.0, icon.size.y + art.line_height() * 1.5 + 48.0);
+        let others = vec2(320.0 - 640.0 * self.others.away(), 160.0);
+        let mut at = others + vec2(-140.0, icon.size.y + art.line_height() * 1.5 + 48.0);
         for (index, entry) in self.entries.iter().enumerate().skip(1) {
             let (label, icon) = match entry {
                 MainEntry::Climb => unreachable!("it comes first"),
@@ -3047,6 +3221,10 @@ impl Menu {
                 MainEntry::Climb => {
                     self.sound("event:/ui/main/whoosh_list_out");
                     self.sound("event:/ui/main/button_climb");
+                    self.main.is_chosen = true;
+                    self.main.bounce.start();
+                    self.main.hop.start();
+                    self.main.shake.start();
                     self.go(Screen::Files);
                 }
                 MainEntry::Pico8 => {
@@ -3074,12 +3252,10 @@ impl Menu {
             self.go(Screen::Title);
         } else if press.way[UP] && self.main.selected > 0 {
             self.sound("event:/ui/main/rollover_up");
-            self.main.selected -= 1;
-            self.main.bounce.start();
+            self.main.select(self.main.selected - 1);
         } else if press.way[DOWN] && self.main.selected + 1 < self.main.entries.len() {
             self.sound("event:/ui/main/rollover_down");
-            self.main.selected += 1;
-            self.main.bounce.start();
+            self.main.select(self.main.selected + 1);
         }
     }
 
@@ -3119,11 +3295,13 @@ impl Menu {
         }
     }
 
-    fn leave_options(&mut self) -> f32 {
+    /// The settings are written before anything moves.
+    fn leave_options(&mut self) -> u32 {
         self.sound("event:/ui/main/whoosh_large_out");
         self.art.console.save();
-        self.options_drawer.open = false;
-        0.25
+        self.save_sign = Some(SaveSign::after(0));
+        self.options_drawer.slide(false, 3);
+        17
     }
 }
 
@@ -3165,8 +3343,8 @@ struct FileSlot {
     highlight: f32,
     /// Seconds until `highlight` may grow.
     highlight_wait: f32,
-    /// Seconds until it moves or changes at all.
-    wait: f32,
+    /// Ticks until it moves or changes at all.
+    wait: u32,
     /// How far the buttons are out.
     selected: f32,
 }
@@ -3184,7 +3362,7 @@ impl Default for FileSlot {
             progress: 1.0,
             highlight: 0.0,
             highlight_wait: 0.0,
-            wait: 0.0,
+            wait: 0,
             selected: 0.0,
         }
     }
@@ -3205,7 +3383,7 @@ impl FileSlot {
         self.from = self.position();
         self.to = to;
         self.progress = 0.0;
-        self.wait = 0.0;
+        self.wait = 0;
     }
 
     fn show(&mut self, index: usize) {
@@ -3283,15 +3461,21 @@ impl Default for Files {
 }
 
 impl Files {
+    /// They slide out while the next screen already comes in.
+    fn is_sliding(&self) -> bool {
+        self.slots.iter().any(|slot| slot.progress < 1.0)
+    }
+
     fn update(&mut self, screen: Screen, is_ready: bool) {
         for (index, slot) in self.slots.iter_mut().enumerate() {
-            if slot.wait > 0.0 {
-                slot.wait -= DELTA;
+            if slot.wait > 0 {
+                slot.wait -= 1;
                 continue;
             }
             slot.progress = (slot.progress + DELTA / 0.25).min(1.0);
             let is_open = self.is_open && index == self.index;
-            let has_buttons = is_open && screen == Screen::Files;
+            // A file that starts takes its buttons along.
+            let has_buttons = is_open && !matches!(screen, Screen::Naming | Screen::Assist);
             approach(&mut slot.selected, flag(has_buttons), DELTA * 4.0);
             if slot.highlight_wait > 0.0 {
                 slot.highlight_wait -= DELTA;
@@ -3333,7 +3517,9 @@ impl Files {
             if index == self.index {
                 slot.slide(FileSlot::idle(index));
             } else {
+                // The closing file calls the others back, and they come a tick later.
                 slot.show(index);
+                slot.wait = 1;
             }
         }
     }
@@ -3577,11 +3763,14 @@ fn draw_stamps(canvas: &mut Canvas<'_>, save: &SaveData, card: Vec2) {
 }
 
 impl Menu {
-    fn enter_files(&mut self, from: Screen) -> f32 {
+    /// Ticks from one file to the next as they come and go.
+    const BETWEEN_FILES: u32 = 3;
+
+    fn enter_files(&mut self, from: Screen) -> u32 {
         if matches!(from, Screen::Naming | Screen::Assist) {
             self.sound("event:/ui/main/whoosh_savefile_in");
             self.files.open(false);
-            return 0.25;
+            return 1;
         }
         let index = self.files.index;
         self.files = Files {
@@ -3600,7 +3789,7 @@ impl Menu {
                     self.actions.push(Action::Error(message));
                     self.files = Files::default();
                     self.go(Screen::Main);
-                    return 0.0;
+                    return 0;
                 }
                 Err(_) => Contents::Corrupt,
             };
@@ -3626,27 +3815,27 @@ impl Menu {
         self.files.any_exist = self.files.slots.iter().any(exists);
         // The original reads the files on a thread, for half a second at least.
         // Until it comes back from a chapter it keeps them, and only pauses.
-        let wait = match std::mem::replace(&mut self.has_read_files, true) {
-            false => 36.0 * DELTA,
-            true => 18.0 * DELTA,
-        };
-        self.files.arrival = Some(wait);
+        let has_read = std::mem::replace(&mut self.has_read_files, true);
+        let wait = if has_read { pause(0.2) } else { 30 };
+        self.files.arrival = Some(wait as f32 * DELTA);
+        // Those just read are new to the map, and move a tick later.
+        let starts = wait + u32::from(!has_read);
         let right = SCREEN.x * 1.5;
         if self.files.any_exist {
             for (index, slot) in self.files.slots.iter_mut().enumerate() {
                 slot.from = vec2(right, FileSlot::idle(index).y);
                 slot.to = slot.from;
                 slot.show(index);
-                // One after the other.
-                slot.wait = wait + index as f32 * 3.0 * DELTA;
+                slot.wait = starts + index as u32 * Self::BETWEEN_FILES;
             }
+            wait + 3 * Self::BETWEEN_FILES + 1
         } else {
             self.files.index = 0;
             self.files.slots[0].to = vec2(right, FileSlot::SELECTED.y);
             self.open_file();
-            self.files.slots[0].wait = wait;
+            self.files.slots[0].wait = starts;
+            wait + 1
         }
-        wait.max(0.25)
     }
 
     /// The sounds of the files as they come in.
@@ -3684,22 +3873,24 @@ impl Menu {
         chosen.clone()
     }
 
-    fn leave_files(&mut self, to: Screen) -> f32 {
+    /// They go one after the other.
+    fn leave_files(&mut self, to: Screen) -> u32 {
         self.sound("event:/ui/main/whoosh_savefile_out");
         let side = if to == Screen::Main { 1.0 } else { -1.0 };
+        let mut wait = 0;
         for (index, slot) in self.files.slots.iter_mut().enumerate() {
-            let y = slot.position().y;
-            if to == Screen::Naming && index == self.files.index {
-                slot.slide(FileSlot::idle(0));
-            } else if to == Screen::Assist && index == self.files.index {
-                slot.slide(vec2(960.0, -400.0));
-            } else if y > 0.0 && y < SCREEN.y {
-                // The others are already above or below the screen.
-                slot.slide(vec2(960.0 + side * SCREEN.x, y));
-            }
+            let is_chosen = index == self.files.index;
+            let is_open = is_chosen && self.files.is_open;
+            let y = if is_open { SCREEN.y * 0.5 } else { slot.position().y };
+            slot.slide(match to {
+                Screen::Naming if is_chosen => FileSlot::idle(0),
+                Screen::Assist if is_chosen => vec2(960.0, -400.0),
+                _ => vec2(960.0 + side * SCREEN.x, y),
+            });
+            slot.wait = wait;
+            wait += Self::BETWEEN_FILES;
         }
-        // Unlike the game, which draws both screens at once, let them get out.
-        if to == Screen::Naming { 0.06 } else { 0.25 }
+        wait
     }
 
     fn control_files(&mut self, press: Press) {
@@ -3821,9 +4012,13 @@ impl Menu {
         self.files.slots[index].set_modes(&mut playing);
         self.sound("event:/ui/main/savefile_begin");
         let resume = playing.resume();
+        self.chapters.reset();
         self.file = Some((Slot::FILES[index], playing));
         match resume {
-            Resume::Session => self.launch(Start::Resume, 0.0),
+            Resume::Session => {
+                self.actions.push(Action::StopMusic);
+                self.close_on(Start::Resume, 0);
+            }
             Resume::ChapterSelect => self.go(Screen::Chapters),
             Resume::Prologue => self.start_prologue(),
         }
@@ -3839,19 +4034,15 @@ impl Menu {
         self.start_prologue();
     }
 
+    /// The files leave, then the camera goes to the cabin, rests and zooms in.
     fn start_prologue(&mut self) {
-        self.leave_files(Screen::Chapters);
-        let area = AreaKey::new(0, AreaMode::Normal);
-        // The file slots leave in sequence, then the camera reaches the mountain
-        // before the pause and zoom into the Prologue.
-        let travel = self.mountain.idle(&self.art.mountain, 0);
-        let zoom = (1 + Slot::FILES.len() * 3) as f32 * DELTA + travel + 0.3;
-        self.mountain_zoom_wait = Some((0, zoom));
-        let start = Start::Chapter {
-            area,
-            checkpoint: None,
-        };
-        self.launch(start, zoom + 0.4);
+        self.actions.push(Action::StopMusic);
+        let leaves = self.leave_files(Screen::Chapters);
+        for slot in &mut self.files.slots {
+            slot.wait += Turn::LEAVES;
+        }
+        self.departure = Some(Departure::Files(leaves + Turn::LEAVES));
+        self.mountain.hide_marker();
     }
 }
 
@@ -4119,7 +4310,7 @@ fn voiced(letter: char, mark: char) -> Option<char> {
 }
 
 impl Menu {
-    fn enter_naming(&mut self) -> f32 {
+    fn enter_naming(&mut self) -> u32 {
         let slot = &mut self.files.slots[self.files.index];
         self.naming.old_name = slot.name.clone();
         if slot.name == self.art.words("FILE_DEFAULT")
@@ -4130,7 +4321,7 @@ impl Menu {
         self.naming.shown = true;
         self.naming.option = None;
         (self.naming.row, self.naming.column) = (0, 0);
-        0.43
+        20 + 2 * pause(0.05) + 1
     }
 
     /// Whether the player holds a bumper or trigger on each side, which makes
@@ -4439,13 +4630,13 @@ impl AssistIntro {
 }
 
 impl Menu {
-    fn enter_assist(&mut self) -> f32 {
+    fn enter_assist(&mut self) -> u32 {
         let is_on = self.files.slots[self.files.index].assist;
         self.assist = AssistIntro::new(&self.art, is_on);
         if !is_on {
             self.sound("event:/ui/main/assist_info_whistle");
         }
-        0.25
+        16
     }
 
     fn control_assist(&mut self, press: Press) {
@@ -4509,6 +4700,15 @@ enum Motion {
     },
 }
 
+/// What chapter select asks of an icon. They take turns.
+#[derive(Clone, Copy)]
+enum Cue {
+    Show,
+    Hide,
+    ToPanel,
+    FromPanel,
+}
+
 struct Icon {
     position: Vec2,
     scale: Vec2,
@@ -4517,8 +4717,13 @@ struct Icon {
     /// Whether it sits on the panel.
     selected: bool,
     motion: Option<(Motion, f32)>,
+    /// What it does next, after so many ticks.
+    next: Option<(Cue, u32)>,
     wiggler: Wiggler,
     wiggles_left: bool,
+    /// Which way it leans as it turns over, from -1 to 1. Having come to the
+    /// panel, it leans the other way on its way back.
+    leans: f32,
     /// Hops the "new" mark.
     hop: Wiggler,
     /// From 0 to 1, how much larger than the others it is.
@@ -4534,10 +4739,12 @@ impl Default for Icon {
             hidden: true,
             selected: false,
             motion: None,
+            next: None,
             wiggler: Wiggler::new(0.35, 2.0),
             wiggles_left: false,
+            leans: -1.0,
             hop: Wiggler::new(0.8, 2.0),
-            size: 0.0,
+            size: 1.0,
         }
     }
 }
@@ -4563,6 +4770,11 @@ impl Icon {
         self.begin(Motion::Show { from }, false);
     }
 
+    fn snap_to_panel(&mut self) {
+        (self.selected, self.hidden) = (true, false);
+        self.position = Panel::OPEN + Panel::ICON;
+    }
+
     fn begin(&mut self, motion: Motion, selected: bool) {
         self.scale = vec2(1.0, 1.0);
         self.rotation = 0.0;
@@ -4571,7 +4783,36 @@ impl Icon {
         self.motion = Some((motion, 0.0));
     }
 
-    fn update(&mut self, id: usize, chosen: usize) {
+    fn follow(&mut self, cue: Cue, id: usize, chosen: usize) -> Option<&'static str> {
+        let row = Self::row_position(id, chosen);
+        match cue {
+            Cue::Show => self.show(id, chosen),
+            Cue::Hide => self.begin(Motion::Hide { from: self.position }, false),
+            Cue::ToPanel => {
+                let row = self.position;
+                self.begin(Motion::Flip { row, to_panel: true }, true);
+                return Some("event:/ui/world_map/icon/flip_right");
+            }
+            Cue::FromPanel => {
+                self.begin(Motion::Flip { row, to_panel: false }, false);
+                return Some("event:/ui/world_map/icon/flip_left");
+            }
+        }
+        None
+    }
+
+    /// Returns the sound of a turn that it starts.
+    fn update(&mut self, id: usize, chosen: usize) -> Option<&'static str> {
+        let mut sound = None;
+        match &mut self.next {
+            Some((_, wait)) if *wait > 0 => *wait -= 1,
+            Some((cue, _)) => {
+                let cue = *cue;
+                self.next = None;
+                sound = self.follow(cue, id, chosen);
+            }
+            None => {}
+        }
         approach(&mut self.size, flag(id == chosen), DELTA * 4.0);
         self.hop.update();
         let row = Self::row_position(id, chosen);
@@ -4599,8 +4840,10 @@ impl Icon {
                     let grown = 1.0 + 1.0 - (part * 2.0 - 1.0).abs();
                     self.scale = vec2((turn * std::f32::consts::TAU).cos() * grown, grown);
                     let up_down = 1.0 - (turn * 2.0 - 1.0).abs();
-                    let way = if to_panel { -1.0 } else { 1.0 };
-                    self.rotation = up_down * 15.0_f32.to_radians() * way;
+                    self.rotation = up_down * 15.0_f32.to_radians() * self.leans;
+                    if age >= 1.0 {
+                        self.leans = if to_panel { 1.0 } else { -1.0 };
+                    }
                 }
             }
             if age >= 1.0 {
@@ -4622,6 +4865,7 @@ impl Icon {
             self.rotation = value * if self.wiggles_left { -0.4 } else { 0.4 };
             self.scale = vec2(1.0, 1.0) * (1.0 + value * 0.5);
         }
+        sound
     }
 }
 
@@ -4649,8 +4893,8 @@ struct Chapters {
     /// Seconds between moves.
     wait: f32,
     reveal: Option<(usize, f32)>,
-    /// Seconds until the map moves on to the next chapter by itself.
-    advance: Option<f32>,
+    /// Ticks until the map moves on to the next chapter by itself.
+    advance: Option<u32>,
     /// Whether the journal has anything to tell yet.
     has_journal: bool,
     /// How far the journal's own hint is in.
@@ -4658,24 +4902,31 @@ struct Chapters {
 }
 
 impl Chapters {
-    /// Hides everything, with `chosen` as the large icon.
-    fn reset(&mut self, chosen: usize) {
+    /// Hides everything.
+    fn reset(&mut self) {
         *self = Self::default();
-        self.icons[chosen].size = 1.0;
     }
 
-    fn update(&mut self, file: &Option<(Slot, SaveData)>, clock: u32, has_focus: bool) {
+    /// Returns the sound of the icon that turns over.
+    fn update(
+        &mut self,
+        file: &Option<(Slot, SaveData)>,
+        clock: u32,
+        has_focus: bool,
+    ) -> Option<&'static str> {
         self.wait -= DELTA;
         let has_hint = has_focus && self.has_journal && self.advance.is_none();
         approach(&mut self.journal_hint, flag(has_hint), DELTA * 4.0);
         approach(&mut self.scarf, flag(self.shown), DELTA * 3.0);
-        let Some((_, save)) = file else { return };
+        let (_, save) = file.as_ref()?;
+        let mut sound = None;
         for (id, icon) in self.icons.iter_mut().enumerate() {
-            icon.update(id, save.last_area.id);
+            sound = icon.update(id, save.last_area.id).or(sound);
             if clock.is_multiple_of(90) {
                 icon.hop.start();
             }
         }
+        sound
     }
 
     fn draw(&self, canvas: &mut Canvas<'_>, save: &SaveData, panel: &Panel) {
@@ -4771,7 +5022,7 @@ impl Menu {
         &mut self.file.as_mut().expect("a file was chosen").1
     }
 
-    fn enter_chapters(&mut self, from: Screen) -> f32 {
+    fn enter_chapters(&mut self, from: Screen) -> u32 {
         let save = self.save();
         let chosen = save.last_area.id;
         let last = save
@@ -4780,46 +5031,40 @@ impl Menu {
         let owes_reveal = save.owes_farewell_reveal();
         let has_played = listed_chapters(save).any(|(_, _, stats)| stats.modes[0].time_played > 0);
         let has_journal = has_played || save.cheat_mode || save.debug_mode;
-        if from != Screen::Panel {
-            self.chapters.reset(chosen);
-        }
         self.chapters.has_journal = has_journal;
         self.chapters.shown = true;
+        let mut wait = 0;
         for (id, icon) in self.chapters.icons.iter_mut().enumerate() {
             if from == Screen::Panel && id == chosen {
-                let row = Icon::row_position(id, chosen);
-                let to_panel = false;
-                icon.begin(Motion::Flip { row, to_panel }, false);
+                icon.next = Some((Cue::FromPanel, 0));
             } else if id <= last {
-                icon.show(id, chosen);
+                icon.next = Some((Cue::Show, wait));
             }
-        }
-        if from == Screen::Panel {
-            self.sound("event:/ui/world_map/icon/flip_left");
+            wait += pause(0.01);
         }
         if owes_reveal && self.chapters.advance.is_none() {
-            self.chapters.advance = Some(0.25);
+            self.chapters.advance = Some(pause(0.25));
         }
         self.mountain.idle(&self.art.mountain, chosen);
-        0.45
+        // The icon from the panel turns over for longer than the others move.
+        let turns = if from == Screen::Panel { pause(0.25) } else { 0 };
+        wait + turns + 1
     }
 
-    fn leave_chapters(&mut self, to: Screen) -> f32 {
+    fn leave_chapters(&mut self, to: Screen) -> u32 {
         self.chapters.shown = false;
         let chosen = self.save().last_area.id;
+        let mut wait = 1;
         for (id, icon) in self.chapters.icons.iter_mut().enumerate() {
-            if to == Screen::Panel && id == chosen {
-                let row = icon.position;
-                let to_panel = true;
-                icon.begin(Motion::Flip { row, to_panel }, true);
-            } else if !icon.hidden {
-                let from = icon.position;
-                icon.begin(Motion::Hide { from }, false);
-            }
+            icon.next = match to {
+                Screen::Panel if id == chosen => Some((Cue::ToPanel, 1)),
+                _ if icon.hidden => None,
+                _ => Some((Cue::Hide, wait)),
+            };
+            wait += pause(0.01);
         }
-        if to == Screen::Panel {
-            self.sound("event:/ui/world_map/icon/flip_right");
-        } else if to == Screen::Main {
+        if to == Screen::Main {
+            self.save_sign = Some(SaveSign::after(0));
             let (slot, save) = self.file.as_mut().expect("a file was chosen");
             save.last_area.id = chosen.min(save.unlocked_areas as usize);
             if let Err(error) = self.store.save(*slot, save) {
@@ -4828,12 +5073,12 @@ impl Menu {
                 self.actions.push(Action::Error(message));
             }
         }
-        0.25
+        wait + 1
     }
 
     fn control_chapters(&mut self, press: Press) {
         if let Some(wait) = self.chapters.advance {
-            self.advance_chapter(wait - DELTA);
+            self.advance_chapter(wait);
             return;
         }
         let save = self.save();
@@ -4855,10 +5100,10 @@ impl Menu {
             // Even confirm waits for the last move.
         } else if press.way[LEFT] && chosen > 0 {
             self.sound("event:/ui/world_map/icon/roll_left");
-            self.roll(chosen - 1, true);
+            self.hover(chosen - 1, true);
         } else if press.way[RIGHT] && chosen < last {
             self.sound("event:/ui/world_map/icon/roll_right");
-            self.roll(chosen + 1, false);
+            self.hover(chosen + 1, false);
         } else if press.confirm && chosen > unlocked {
             self.sound("event:/ui/world_map/icon/assist_skip");
             self.save_mut().assist_unlock();
@@ -4866,7 +5111,7 @@ impl Menu {
             if let Some(next) = self.save().assist_unlockable() {
                 self.chapters.icons[next].show(next, chosen);
             }
-            self.busy = 1.0;
+            self.busy = pause(1.0);
         } else if press.confirm {
             self.sound("event:/ui/world_map/icon/select");
             self.save_mut().last_area.mode = AreaMode::Normal;
@@ -4877,26 +5122,31 @@ impl Menu {
         }
     }
 
-    fn roll(&mut self, to: usize, left: bool) {
+    /// Rolls to a chapter that the player asked for.
+    fn hover(&mut self, to: usize, left: bool) {
+        self.roll(to);
+        let icon = &mut self.chapters.icons[to];
+        icon.wiggles_left = left;
+        icon.wiggler.start();
+        self.chapters.wait = 0.15;
+    }
+
+    fn roll(&mut self, to: usize) {
         if let Some(event) = whoosh(self.save().last_area.id, to) {
             self.sound(event);
         }
         self.save_mut().last_area.id = to;
         self.mountain.idle(&self.art.mountain, to);
-        self.chapters.wait = 0.15;
-        let icon = &mut self.chapters.icons[to];
-        icon.wiggles_left = left;
-        icon.wiggler.start();
     }
 
     /// Moves to the chapter that was just unlocked, once `wait` runs out.
-    fn advance_chapter(&mut self, wait: f32) {
-        if wait > 0.0 {
-            self.chapters.advance = Some(wait);
+    fn advance_chapter(&mut self, wait: u32) {
+        if wait > 0 {
+            self.chapters.advance = Some(wait - 1);
             return;
         }
         self.chapters.advance = None;
-        self.busy = 0.25;
+        self.busy = pause(0.25) + 1;
         let save = self.save();
         // A reveal goes to Farewell from wherever the player left off.
         let next = match save.owes_farewell_reveal() {
@@ -4909,7 +5159,7 @@ impl Menu {
         self.sound("event:/ui/postgame/unlock_newchapter");
         self.sound("event:/ui/world_map/icon/roll_right");
         self.save_mut().revealed_chapter_9 |= next == MAX_AREA;
-        self.roll(next, false);
+        self.roll(next);
         if matches!(next, 9 | 10) {
             self.chapters.reveal = Some((next, if next == 9 { 0.5 } else { 0.75 }));
         }
@@ -5619,11 +5869,14 @@ impl Menu {
     fn start_chapter(&mut self, checkpoint: Option<String>) {
         self.sound("event:/ui/world_map/chapter/checkpoint_start");
         self.panel.is_starting = true;
-        self.panel.drawer.open = false;
+        self.panel.drawer.slide(false, 3);
         let area = self.panel.area;
-        self.mountain.zoom(&self.art.mountain, area.id);
-        self.mountain_zoom_wait = None;
-        self.launch(Start::Chapter { area, checkpoint }, 0.2);
+        self.zooms_in = true;
+        self.actions.push(Action::StopMusic);
+        let start = Start::Chapter { area, checkpoint };
+        // Moving the snow to the front also starts the wipe a tick sooner.
+        let wait = pause(0.2) + u32::from(!start.has_words());
+        self.close_on(start, wait);
     }
 }
 
@@ -7008,6 +7261,7 @@ impl Credits {
         Self {
             drawer: Drawer {
                 open: true,
+                wait: 1,
                 progress: 0.0,
             },
             roll: Roll::new(&art, true, false, 1.0),
@@ -7231,7 +7485,7 @@ pub(crate) fn draw_credits_overlay(
 }
 
 impl Menu {
-    fn enter_credits(&mut self) -> f32 {
+    fn enter_credits(&mut self) -> u32 {
         // Most languages share their letters with English.
         let english = self.art.languages.select("english");
         let art = if english.font_face == self.art.language.font_face {
@@ -7245,7 +7499,7 @@ impl Menu {
         });
         self.credits = Some(Credits::new(art));
         self.actions.push(Action::StartMusic);
-        0.25
+        16
     }
 
     fn control_credits(&mut self, press: Press) {
@@ -7257,12 +7511,12 @@ impl Menu {
         }
     }
 
-    fn leave_credits(&mut self) -> f32 {
+    fn leave_credits(&mut self) -> u32 {
         self.sound("event:/ui/main/whoosh_large_out");
         self.actions.push(Action::StartMusic);
         let credits = self.credits.as_mut().expect("this screen has them");
-        credits.drawer.open = false;
-        0.25
+        credits.drawer.slide(false, 1);
+        15
     }
 }
 
@@ -8109,11 +8363,67 @@ pub struct PauseMenu {
     keys: Keys,
     shade: f32,
     clock: u32,
+    /// The chapter, whose wipe closes the screen.
+    area: usize,
+    kind: PauseKind,
+    leaving: Option<Leaving>,
+}
+
+/// What the main page offers.
+#[derive(Clone, Copy, PartialEq)]
+enum PauseKind {
+    Level,
     /// The Summit credits' pause: no header and only Resume, Skip Cutscene
     /// and Options.
-    minimal: bool,
-    /// How far the fade to black is, and what follows it.
-    leaving: Option<(crate::sides::Wipe, PauseAction)>,
+    Credits,
+    /// That of the words before a chapter: no header and only Continue, Skip
+    /// and Quit.
+    Words,
+}
+
+/// The way out of the level, over the menu.
+struct Leaving {
+    /// How far it is.
+    wipe: crate::sides::Wipe,
+    /// The chapter's own shape, which closes at the same pace.
+    shape: LevelWipe,
+    /// Comes in over all of it on the way to the map.
+    snow: Option<Snowfall>,
+    then: PauseAction,
+}
+
+impl Leaving {
+    fn new(area: usize, then: PauseAction) -> Self {
+        let mut shape = LevelWipe::default();
+        shape.close(area);
+        let snow = crate::sides::Snow {
+            alpha: 0.0,
+            ..crate::sides::Snow::CALM
+        };
+        let mut leaving = Self {
+            wipe: crate::sides::Wipe::new(false, Wipe::LENGTH),
+            shape,
+            snow: (then != PauseAction::RestartChapter)
+                .then(|| Snowfall::new(snow, crate::runtime::Random::new(2))),
+            then,
+        };
+        // Screen wipes get their first update on the tick that creates them.
+        leaving.update();
+        leaving
+    }
+
+    /// Returns whether the screen has been covered.
+    fn update(&mut self) -> bool {
+        let is_over = self.wipe.update();
+        self.shape.update();
+        if let Some(snow) = &mut self.snow {
+            snow.update(crate::sides::Snow {
+                alpha: self.wipe.progress,
+                ..crate::sides::Snow::CALM
+            });
+        }
+        is_over
+    }
 }
 
 impl PauseMenu {
@@ -8152,7 +8462,8 @@ impl PauseMenu {
             keys: Keys::default(),
             shade: 0.0,
             clock: 0,
-            minimal: false,
+            area: area.id,
+            kind: PauseKind::Level,
             leaving: None,
         };
         menu.open_main(None);
@@ -8172,7 +8483,15 @@ impl PauseMenu {
                 in_cutscene: true,
             },
         );
-        menu.minimal = true;
+        menu.kind = PauseKind::Credits;
+        menu.open_main(None);
+        menu
+    }
+
+    /// The pause of the words before a chapter.
+    pub(crate) fn new_words(art: Rc<MenuArt>, save: &SaveData) -> Self {
+        let mut menu = Self::new_minimal(art, save);
+        menu.kind = PauseKind::Words;
         menu.open_main(None);
         menu
     }
@@ -8196,7 +8515,20 @@ impl PauseMenu {
 
     fn open_main(&mut self, selected: Option<usize>) {
         const ASKS: &str = "event:/ui/main/message_confirm";
-        if self.minimal {
+        if self.kind == PauseKind::Words {
+            self.page = Page::Main;
+            self.list = List::new();
+            for (key, action) in [
+                ("intro_vignette_resume", PauseAction::Resume),
+                ("intro_vignette_skip", PauseAction::SkipCutscene),
+                ("intro_vignette_quit", PauseAction::ReturnToMap),
+            ] {
+                self.button(key, Some(Choice::Do(action)));
+            }
+            self.list.open(selected, self.art.line_height());
+            return;
+        }
+        if self.kind == PauseKind::Credits {
             self.page = Page::Main;
             self.list = List::new();
             self.button("menu_pause_resume", Some(Choice::Do(PauseAction::Resume)));
@@ -8307,9 +8639,9 @@ impl PauseMenu {
         self.clock += 1;
         approach(&mut self.shade, 1.0, DELTA * 8.0);
         let mut actions = Vec::new();
-        if let Some((wipe, action)) = &mut self.leaving {
-            if wipe.update() {
-                actions.push(*action);
+        if let Some(leaving) = &mut self.leaving {
+            if leaving.update() {
+                actions.push(leaving.then);
             }
             return actions;
         }
@@ -8320,6 +8652,7 @@ impl PauseMenu {
             if let Some(exit) = exit {
                 actions.push(PauseAction::Sound("event:/ui/main/button_back"));
                 self.art.console.save();
+                actions.push(PauseAction::SettingsSaved);
                 match exit {
                     Exit::Back => self.open_main(Some(self.came_from)),
                     Exit::Resume => actions.push(PauseAction::Resume),
@@ -8396,10 +8729,7 @@ impl PauseMenu {
             Choice::Do(PauseAction::Resume) => Self::resume(actions),
             Choice::Do(action) => actions.push(action),
             Choice::Leave(action) => {
-                // Screen wipes get their first update on the tick that creates them.
-                let mut wipe = crate::sides::Wipe::new(false, Wipe::LENGTH);
-                wipe.update();
-                self.leaving = Some((wipe, action));
+                self.leaving = Some(Leaving::new(self.area, action));
             }
             Choice::AskRestart => self.ask(
                 [
@@ -8462,10 +8792,21 @@ impl PauseMenu {
             let has_focus = self.leaving.is_none();
             self.list.draw(&mut canvas, SCREEN.x / 2.0, 1.0, has_focus);
         }
-        if let Some((wipe, _)) = &self.leaving {
-            canvas.cover(BLACK, cube_out(wipe.progress));
-        }
         canvas.put(frame);
+    }
+
+    /// Draws the way out, over the menu and the rest of the interface.
+    pub(crate) fn draw_leaving(&self, frame: &mut Frame) {
+        let Some(leaving) = &self.leaving else { return };
+        leaving.shape.draw_shape(frame.hud());
+        if let Some(snow) = &leaving.snow {
+            snow.draw_over(frame, &self.art);
+        }
+    }
+
+    /// The snow that came in on the way out, for the scene after the level.
+    pub(crate) fn take_snow(&mut self) -> Option<Snowfall> {
+        self.leaving.as_mut()?.snow.take()
     }
 
     /// Says that checkpoints are kept, with a photo of the last one.
@@ -8517,7 +8858,8 @@ impl PauseMenu {
     }
 
     pub(crate) fn saving(&self) -> bool {
-        matches!(self.leaving, Some((_, PauseAction::SaveAndQuit)))
+        let leaving = self.leaving.as_ref();
+        leaving.is_some_and(|leaving| leaving.then == PauseAction::SaveAndQuit)
     }
 
     /// The action Confirm directly triggers on the selected main-page row.
@@ -8548,6 +8890,88 @@ impl PauseMenu {
 #[cfg(test)]
 #[path = "pico8/menu-controls.rs"]
 mod pico8_controls;
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn a_pause_takes_the_tick_that_goes_on() {
+        let ticks = [0.0, 0.01, 0.02, 0.1, 0.2, 0.25, 0.3, 0.5, 1.0, 1.2].map(pause);
+        assert_eq!(ticks, [1, 2, 3, 7, 13, 16, 19, 31, 61, 73]);
+    }
+
+    fn main_menu() -> MainMenu {
+        let settings = Settings::new(settings::Host {
+            display: (1920, 1080),
+            translate: &|key| key,
+        });
+        let mut main = MainMenu::new(&Console::new(settings, None));
+        main.slide_in(0);
+        for _ in 0..12 {
+            main.update();
+        }
+        assert_eq!((main.climb.progress, main.others.progress), (1.0, 1.0));
+        main
+    }
+
+    /// Ticks until each part of the list starts to go, and until it is gone.
+    fn goes(main: &mut MainMenu, part: fn(&MainMenu) -> &Drawer) -> (u32, u32) {
+        let mut starts = None;
+        for tick in 1..60 {
+            main.update();
+            if part(main).progress < 1.0 && starts.is_none() {
+                starts = Some(tick);
+            }
+            if part(main).progress == 0.0 {
+                return (starts.unwrap(), tick);
+            }
+        }
+        panic!("it stays");
+    }
+
+    #[test]
+    fn climb_stays_on_the_way_to_the_files() {
+        let mut main = main_menu();
+        main.slide_out(Screen::Files);
+        assert_eq!(goes(&mut main, |main| &main.others), (1, 12));
+        let mut main = main_menu();
+        main.slide_out(Screen::Files);
+        assert_eq!(goes(&mut main, |main| &main.climb), (27, 38));
+        // Going back to the title takes it along at once.
+        let mut main = main_menu();
+        main.slide_out(Screen::Title);
+        assert_eq!(goes(&mut main, |main| &main.climb), (1, 12));
+        let mut main = main_menu();
+        main.select(1);
+        main.slide_out(Screen::Options);
+        assert_eq!(goes(&mut main, |main| &main.climb), (1, 12));
+    }
+
+    #[test]
+    fn icons_take_turns_and_turn_over_with_a_sound() {
+        let mut icon = Icon::default();
+        icon.next = Some((Cue::Show, 2));
+        assert_eq!((icon.update(1, 1), icon.update(1, 1)), (None, None));
+        assert!(icon.hidden);
+        icon.update(1, 1);
+        assert!(!icon.hidden && icon.position.y > Icon::HIDDEN_Y);
+        for _ in 0..20 {
+            icon.update(1, 1);
+        }
+        assert_eq!(icon.position, Icon::row_position(1, 1));
+        icon.next = Some((Cue::ToPanel, 0));
+        assert_eq!(icon.update(1, 1), Some("event:/ui/world_map/icon/flip_right"));
+        assert!(icon.selected && icon.rotation < 0.0);
+        for _ in 0..40 {
+            assert_eq!(icon.update(1, 1), None);
+        }
+        assert_eq!(icon.position, Panel::OPEN + Panel::ICON);
+        icon.next = Some((Cue::FromPanel, 0));
+        assert_eq!(icon.update(1, 1), Some("event:/ui/world_map/icon/flip_left"));
+        assert!(!icon.selected && icon.rotation > 0.0, "it leans back the other way");
+    }
+}
 
 #[cfg(test)]
 mod count_up_tests {
@@ -8674,7 +9098,7 @@ mod count_up_tests {
             .iter()
             .any(|action| matches!(action, Action::Error(_))));
         menu.actions.clear();
-        menu.busy = 0.0;
+        menu.busy = 0;
         menu.wipe = None;
         menu.chapters.wait = 0.0;
         let before = menu.save().last_area.id;
@@ -8732,7 +9156,7 @@ mod count_up_tests {
         let mut menu = menu(content, SaveStore::new(&folder.0));
         menu.return_to_map(Slot::First, save(), false);
         assert!(menu.counting.is_some());
-        menu.busy = 0.0;
+        menu.busy = 0;
         menu.wipe = None;
 
         // Tick 51 starts the death display; these probes begin while it can be skipped.
@@ -8777,7 +9201,7 @@ mod count_up_tests {
         menu.return_to_map(Slot::First, save(), false);
         assert!(menu.turn.is_none());
         assert!(menu.counting.is_some());
-        menu.busy = 0.0;
+        menu.busy = 0;
         menu.wipe = None;
         for _ in 0..51 {
             tick(&mut menu, Input::default(), None, None);
@@ -8929,61 +9353,138 @@ mod mountain_render_tests {
         }
     }
 
-    /// The lists wait for as long as the original's do, and the hints for the
-    /// list.
+    /// Ticks from the key that leaves one screen to the focus of the next.
+    fn turn(menu: &mut Menu, to: Screen) -> u32 {
+        menu.go(to);
+        for tick in 1..200 {
+            menu.tick(&Input::default());
+            if menu.turn.is_none() && menu.busy == 0 {
+                assert_eq!(menu.screen, to);
+                return tick;
+            }
+        }
+        panic!("{to:?} never took the focus");
+    }
+
+    /// The numbers come from the original, which ran the same keys.
     #[test]
     #[ignore = "needs a Celeste install in CELESTE_GAME"]
-    fn the_main_menu_its_hints_and_the_files_come_in_one_after_the_other() {
-        let folder = TestFolder::new("order");
+    fn screens_take_the_focus_on_the_ticks_of_the_original() {
+        let folder = TestFolder::new("turns");
         let store = SaveStore::new(&folder.0);
-        store
-            .save(Slot::First, &mut save_in(AreaKey::new(1, AreaMode::Normal)))
-            .unwrap();
+        let mut save = save_in(AreaKey::new(1, AreaMode::Normal));
+        save.current_session = None;
+        store.save(Slot::First, &mut save.clone()).unwrap();
         let mut menu = menu(content(), store);
-        let mut confirm = Input::default();
-        confirm.pressed.insert(Button::Confirm);
-        confirm.held.insert(Button::Confirm);
         wait(&mut menu, 60);
-        menu.tick(&confirm);
-        while menu.screen != Screen::Main {
-            wait(&mut menu, 1);
+        for (to, ticks) in [
+            (Screen::Main, 95),
+            (Screen::Options, 33),
+            (Screen::Main, 36),
+            (Screen::Credits, 33),
+            (Screen::Main, 34),
+            (Screen::Files, 57),
+            (Screen::Naming, 42),
+            (Screen::Files, 35),
+            (Screen::Assist, 29),
+            (Screen::Files, 20),
+            (Screen::Main, 35),
+            // The files have been read, and now only pause.
+            (Screen::Files, 40),
+            (Screen::Main, 35),
+            (Screen::Title, 81),
+        ] {
+            assert_eq!(turn(&mut menu, to), ticks, "{to:?}");
         }
-        let since = |menu: &mut Menu, came: &dyn Fn(&Menu) -> bool| {
-            (0..100).find(|_| {
-                let is_there = came(menu);
-                if !is_there {
-                    wait(menu, 1);
-                }
-                is_there
-            })
-        };
-        let main = since(&mut menu, &|menu| menu.main.drawer.progress > 0.0).unwrap();
-        let hints = since(&mut menu, &|menu| menu.hints > 0.0).unwrap();
-        // The recording of the original has 14 and 30, give or take the tick
-        // that this menu arrives in.
-        assert!((11..=14).contains(&main), "{main}");
-        assert!((28..=31).contains(&(main + hints)), "{main} + {hints}");
 
-        wait(&mut menu, 30);
-        menu.tick(&confirm);
-        while menu.screen != Screen::Files {
-            wait(&mut menu, 1);
+        menu.return_to_map(Slot::First, save, false);
+        wait(&mut menu, 60);
+        for (to, ticks) in [
+            (Screen::Chapters, 43),
+            (Screen::Panel, 44),
+            (Screen::Chapters, 43),
+        ] {
+            assert_eq!(turn(&mut menu, to), ticks, "{to:?}");
         }
+        menu.write_journal().unwrap();
+        for (to, ticks) in [
+            (Screen::Journal, 53),
+            (Screen::Chapters, 53),
+            (Screen::Main, 43),
+        ] {
+            assert_eq!(turn(&mut menu, to), ticks, "{to:?}");
+        }
+    }
+
+    /// The camera waits for the screen before it to leave, as the icons do.
+    #[test]
+    #[ignore = "needs a Celeste install in CELESTE_GAME"]
+    fn the_camera_and_icons_wait_for_the_screen_before() {
+        let folder = TestFolder::new("camera");
+        let mut menu = menu(content(), SaveStore::new(&folder.0));
+        let save = save_in(AreaKey::new(1, AreaMode::Normal));
+        menu.return_to_map(Slot::First, save, false);
+        wait(&mut menu, 200);
+        menu.go(Screen::Chapters);
+        wait(&mut menu, 120);
+        let rests = menu.mountain.test_camera_eye();
+        let row = menu.chapters.icons[2].position;
+        menu.open_panel().unwrap();
+        menu.go(Screen::Panel);
+        wait(&mut menu, 6);
+        assert_eq!(menu.chapters.icons[2].position, row, "the third icon waits its turn");
+        assert_ne!(menu.chapters.icons[1].position, row);
+        wait(&mut menu, 21);
+        assert_eq!(menu.mountain.test_camera_eye(), rests);
+        wait(&mut menu, 1);
+        assert_ne!(menu.mountain.test_camera_eye(), rests);
+        assert_eq!(menu.panel.drawer.progress, 0.0, "the panel follows the camera");
+    }
+
+    /// A new file's camera first waits for the files, and the runner never shows.
+    #[test]
+    #[ignore = "needs a Celeste install in CELESTE_GAME"]
+    fn the_camera_leaves_for_the_prologue_after_the_files() {
+        let folder = TestFolder::new("departure");
+        let mut menu = menu(content(), SaveStore::new(&folder.0));
+        wait(&mut menu, 60);
+        turn(&mut menu, Screen::Main);
+        turn(&mut menu, Screen::Files);
+        wait(&mut menu, 60);
+        menu.begin_file();
+        wait(&mut menu, 10);
+        assert!(menu.mountain.test_area().is_none());
+        wait(&mut menu, 1);
+        assert_eq!(menu.mountain.test_area(), Some(0));
+        let mut closed = 0;
+        while !menu.away {
+            wait(&mut menu, 1);
+            closed += 1;
+            assert!(closed < 200);
+        }
+        // Its travel, the rest at the cabin, the zoom and the wipe.
+        assert!((100..=125).contains(&closed), "{closed}");
+    }
+
+    /// Chapters list their checkpoints without hints, and what only reads has
+    /// no way to confirm.
+    #[test]
+    #[ignore = "needs a Celeste install in CELESTE_GAME"]
+    fn the_checkpoint_list_has_no_hints() {
+        let folder = TestFolder::new("hints");
+        let mut menu = menu(content(), SaveStore::new(&folder.0));
+        let mut save = save_in(AreaKey::new(1, AreaMode::Normal));
+        save.areas[1].modes[0].checkpoints.insert("6".to_owned());
+        menu.return_to_map(Slot::First, save, false);
+        wait(&mut menu, 200);
         assert_eq!(menu.hints, 1.0);
-        let is_in = |menu: &Menu| menu.files.slots[0].position().x < SCREEN.x * 1.5;
-        let files = since(&mut menu, &is_in).unwrap();
-        assert!((35..=38).contains(&files), "{files}");
-        assert!(menu.files.slots[2].wait > 0.0, "they come one after the other");
-        // Coming back within the menu does not read them again.
-        wait(&mut menu, 60);
-        menu.go(Screen::Main);
-        wait(&mut menu, 60);
-        menu.go(Screen::Files);
-        while menu.screen != Screen::Files {
-            wait(&mut menu, 1);
-        }
-        let files = since(&mut menu, &is_in).unwrap();
-        assert!((17..=20).contains(&files), "{files}");
+        menu.swap();
+        wait(&mut menu, 40);
+        assert!(menu.panel.picks_checkpoint);
+        assert_eq!(menu.hints, 0.0);
+        menu.swap();
+        wait(&mut menu, 40);
+        assert_eq!(menu.hints, 1.0);
     }
 
     /// The results open from black over their snow, not with it on the black.

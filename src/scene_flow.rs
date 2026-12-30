@@ -34,16 +34,19 @@ const FROM_SAVE_SLOT: Way = &[
     (Scene::LoadLevel, &[]),
 ];
 
-/// The chapter panel's routine takes one update to start and one after each of its waits.
+/// The chapter panel's routine ends in the update after its wipe has covered the screen.
 const FROM_PANEL: Way = &[
-    (Scene::Leaving, &[0.0, 0.0]),
+    (Scene::Leaving, &[]),
     (Scene::EnterLevel, &[]),
     (Scene::LoadLevel, &[]),
 ];
 
+/// The words before a chapter are a scene of their own, which the map goes to directly.
+const TO_WORDS: Way = &[(Scene::Leaving, &[0.0])];
+
 /// A B side entered at its first room shows its title page, which fades in and out.
 const FROM_PANEL_TO_TITLE_PAGE: Way = &[
-    (Scene::Leaving, &[0.0, 0.0]),
+    (Scene::Leaving, &[]),
     (
         Scene::EnterLevel,
         &[0.0, 0.2, 0.2, 1.8, 0.0, 0.25, 0.0, 0.2, 0.2, 1.0, 0.0, 0.25],
@@ -72,6 +75,7 @@ impl Passage {
     pub fn into_level(start: &Start) -> Self {
         Self::along(match start {
             Start::Resume => FROM_SAVE_SLOT,
+            start if start.has_words() => TO_WORDS,
             Start::Chapter {
                 area,
                 checkpoint: None,
@@ -88,6 +92,11 @@ impl Passage {
 
     pub fn epilogue() -> Self {
         Self::along(&[(Scene::EnterLevel, &[]), (Scene::LoadLevel, &[])])
+    }
+
+    /// From the words before a chapter, which have nothing to save.
+    pub fn out_of_words() -> Self {
+        Self::along(&[(Scene::LoadMap, &[])])
     }
 
     /// From the pause menu to the map or the title screen.
@@ -320,20 +329,26 @@ mod tests {
         assert_eq!(passage(Passage::into_level(&Start::Resume)), 4);
         assert_eq!(
             passage(Passage::into_level(&chapter(AreaMode::Normal, None))),
-            5
+            3
         );
         assert_eq!(
             passage(Passage::into_level(&chapter(AreaMode::BSide, None))),
-            263
+            261
         );
         assert_eq!(
             passage(Passage::into_level(&chapter(
                 AreaMode::BSide,
                 Some("a-00".into())
             ))),
-            5
+            3
         );
+        let prologue = Start::Chapter {
+            area: AreaKey::new(0, AreaMode::Normal),
+            checkpoint: None,
+        };
+        assert_eq!(passage(Passage::into_level(&prologue)), 2);
         assert_eq!(passage(Passage::out_of_level()), 52);
+        assert_eq!(passage(Passage::out_of_words()), 1);
         assert_eq!(passage(Passage::credits()), 1);
         assert_eq!(passage(Passage::epilogue()), 2);
     }

@@ -246,9 +246,83 @@ impl LiveHud {
     }
 }
 
+/// The sign that shows while the game writes a save: a mountain that draws
+/// itself, stays for a moment and falls apart. It keeps to real time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SaveSign {
+    /// Ticks since it first showed, and below zero those until then.
+    age: i32,
+}
+
+impl SaveSign {
+    /// The files are written long before a quarter of a second is over.
+    const GOES: i32 = pause(0.25) as i32;
+    const GONE: i32 = Self::GOES + pause(0.5) as i32;
+    /// The last picture of the whole mountain.
+    const WHOLE: usize = 11;
+
+    /// Shows with the update after `wait` others.
+    pub(crate) fn after(wait: u32) -> Self {
+        Self {
+            age: -1 - wait as i32,
+        }
+    }
+
+    /// Moves a sign on by a tick, and takes it away at its end.
+    pub(crate) fn step(sign: &mut Option<Self>) {
+        if let Some(shown) = sign {
+            shown.age += 1;
+            if shown.age >= Self::GONE {
+                *sign = None;
+            }
+        }
+    }
+
+    /// Which of its pictures shows, if one does yet.
+    fn picture(&self) -> Option<usize> {
+        let after = |ticks: i32, delay: f32| (ticks as f32 * DELTA / delay) as usize;
+        match self.age {
+            ..0 => None,
+            age if age < Self::GOES => Some(after(age, 0.04).min(Self::WHOLE)),
+            age => Some((Self::WHOLE + after(age - Self::GOES, 0.08)).min(20)),
+        }
+    }
+
+    pub(crate) fn draw(&self, image: &mut Image, art: &MenuArt) {
+        if let Some(index) = self.picture() {
+            let picture = art.picture(&format!("gui:save/saveicon{index:05}"));
+            stamp(image, &Stamp::new(picture, vec2(1760.0, 920.0)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ticks on which the original's sign changes its picture.
+    #[test]
+    fn the_save_sign_draws_itself_and_falls_apart() {
+        let mut sign = Some(SaveSign::after(1));
+        let mut changes = Vec::new();
+        let mut last = None;
+        for tick in 0..100 {
+            SaveSign::step(&mut sign);
+            let picture = sign.and_then(|sign| sign.picture());
+            if picture != last {
+                changes.push((tick, picture));
+                last = picture;
+            }
+        }
+        let expected = [
+            (1, 0), (4, 1), (6, 2), (9, 3), (11, 4), (13, 5), (16, 6),
+            (17, 11), (22, 12), (27, 13), (32, 14), (37, 15), (41, 16), (46, 17),
+        ];
+        let mut expected: Vec<_> = expected.map(|(tick, at)| (tick, Some(at))).to_vec();
+        expected.push((48, None));
+        assert_eq!(changes, expected);
+        assert_eq!(sign, None);
+    }
 
     #[test]
     fn live_clock_visibility_and_file_precision() {

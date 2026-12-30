@@ -276,7 +276,7 @@ impl FallScene {
         // HiresSnow is built before Snow3D, and Snow3D starts at range 30
         // until its first Update sets 20.
         let mut random = Random::new(0);
-        let foreground = Snowfall::new(CALM, &mut random);
+        let foreground = Snowfall::new(CALM, Random::new(random.next()));
         let initial = Frustum::new(snap, 30.0);
         let flakes: Vec<Flake> = (0..400)
             .map(|_| Flake::new(&mut random, initial).with_alpha(1.0))
@@ -373,7 +373,7 @@ impl FallScene {
             DELTA * 4.0,
         );
         // HiresSnow.Update, after the mountain renderer.
-        self.mountain.foreground.update(CALM, &mut self.mountain.random);
+        self.mountain.foreground.update(CALM);
         // A renderer added during this update starts on the next one.
         if wipe_before {
             let finished = match &mut self.wipe {

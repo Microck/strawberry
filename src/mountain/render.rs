@@ -998,7 +998,7 @@ pub(super) fn draw(
         }
     }
     let marker = &mountain.marker;
-    if marker.alpha > 0.0 {
+    if marker.alpha > 0.0 && !marker.is_disabled {
         let alpha = marker.alpha.clamp(0.0, 1.0);
         let position = marker.position + V3::UP * (marker.down * (1.0 - cube_out(marker.alpha)) * 0.25);
         let distance = (eye - marker.position).length();
@@ -1272,6 +1272,7 @@ impl Lunar {
 pub(super) struct Marker {
     pub(super) position: V3,
     pub(super) shown: bool,
+    pub(super) is_disabled: bool,
     pub(super) alpha: f32,
     down: f32,
     backpack: bool,
@@ -1285,6 +1286,7 @@ impl Marker {
         Self {
             position: V3(0.0, 0.0, 0.0),
             shown: false,
+            is_disabled: false,
             alpha: 0.0,
             down: -1.0,
             backpack: true,

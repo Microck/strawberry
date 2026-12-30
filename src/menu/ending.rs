@@ -62,9 +62,12 @@ fn floor(point: Vec2) -> Vec2 {
 pub(super) struct EndingView {
     way: Homecoming,
     input: PlayerInput,
+    /// Seeds the snow that comes in over the picture.
     random: Random,
     snow: Snowfall,
     next_snow: Option<Snowfall>,
+    /// The sign for the save that every level ends with.
+    sign: Option<SaveSign>,
     backdrop: Option<Backdrop>,
     card: Option<&'static str>,
     postcard: Picture,
@@ -106,7 +109,7 @@ impl EndingView {
             art.words(key).to_owned()
         });
         let mut random = Random::new(presentation_seed);
-        let snow = Snowfall::new(way.snow(), &mut random);
+        let snow = Snowfall::new(way.snow(), Random::new(random.next()));
         let backdrop = match outcome {
             Outcome::Completed => Some(Backdrop::open(&menu.content, area.id)?),
             Outcome::GaveUp => None,
@@ -121,6 +124,7 @@ impl EndingView {
                 random,
                 snow,
                 next_snow: None,
+                sign: Some(SaveSign::after(1)),
                 backdrop,
                 card: None,
                 postcard,
@@ -137,13 +141,15 @@ impl EndingView {
     }
 
     fn update(&mut self) {
-        self.snow.update(self.way.snow(), &mut self.random);
+        SaveSign::step(&mut self.sign);
+        self.snow.update(self.way.snow());
         if let Some(next) = self.way.next_snow() {
             if self.next_snow.is_none() {
-                self.next_snow = Some(Snowfall::new(next, &mut self.random));
+                let random = Random::new(self.random.next());
+                self.next_snow = Some(Snowfall::new(next, random));
             }
             if let Some(snow) = &mut self.next_snow {
-                snow.update(next, &mut self.random);
+                snow.update(next);
             }
         } else if let Some(next) = self.next_snow.take() {
             self.snow = next;
@@ -156,7 +162,7 @@ impl EndingView {
     }
 
     fn fade(&mut self) -> bool {
-        self.snow.fade(&mut self.random);
+        self.snow.fade();
         self.snow.alpha() == 0.0
     }
 
@@ -202,6 +208,9 @@ impl EndingView {
         // the map comes in over the black instead.
         let opens = matches!(self.way.view(), View::Snow);
         if opens {
+            if let Some(sign) = &self.sign {
+                sign.draw(&mut canvas.image, canvas.art);
+            }
             self.draw_snow(canvas);
         }
         canvas.cover(BLACK, self.way.darkness());
@@ -341,39 +350,44 @@ struct Flake {
     alpha: f32,
 }
 
-pub(crate) struct Snowfall {
+/// The snow in front of the map, which goes on over the scenes around it. It
+/// has random numbers of its own, so no level ever depends on it.
+#[derive(Clone)]
+pub struct Snowfall {
     flakes: [Flake; 50],
     timer: f32,
     snow: sides::Snow,
+    random: Random,
 }
 
 impl Snowfall {
     const MARGIN: f32 = 128.0;
 
-    pub(crate) fn new(snow: sides::Snow, random: &mut Random) -> Self {
-        let mut fall = Self {
-            flakes: [Flake {
-                scale: 0.0,
-                position: Vec2::ZERO,
-                speed: 0.0,
-                sine: 0.0,
-                rotation: 0.0,
-                alpha: 0.0,
-            }; 50],
-            timer: 0.0,
-            snow,
-        };
-        for flake in &mut fall.flakes {
-            flake.reset(snow.direction, random);
+    pub(crate) fn new(snow: sides::Snow, mut random: Random) -> Self {
+        let mut flakes = [Flake {
+            scale: 0.0,
+            position: Vec2::ZERO,
+            speed: 0.0,
+            sine: 0.0,
+            rotation: 0.0,
+            alpha: 0.0,
+        }; 50];
+        for flake in &mut flakes {
+            flake.reset(snow.direction, &mut random);
             flake.position = vec2(
                 random.next_f64() as f32 * SCREEN.x,
                 random.next_f64() as f32 * SCREEN.y,
             );
         }
-        fall
+        Self {
+            flakes,
+            timer: 0.0,
+            snow,
+            random,
+        }
     }
 
-    pub(crate) fn update(&mut self, snow: sides::Snow, random: &mut Random) {
+    pub(crate) fn update(&mut self, snow: sides::Snow) {
         self.snow = snow;
         self.timer += DELTA;
         let wind = from_point(snow.direction);
@@ -385,19 +399,31 @@ impl Snowfall {
             if !(-Self::MARGIN..=SCREEN.x + Self::MARGIN).contains(&x)
                 || !(-Self::MARGIN..=SCREEN.y + Self::MARGIN).contains(&y)
             {
-                flake.reset(snow.direction, random);
+                flake.reset(snow.direction, &mut self.random);
             }
         }
     }
 
-    pub(crate) fn fade(&mut self, random: &mut Random) {
+    pub(crate) fn fade(&mut self) {
         let mut snow = self.snow;
         approach(&mut snow.alpha, 0.0, DELTA * 2.0);
-        self.update(snow, random);
+        self.update(snow);
     }
 
     pub(crate) fn alpha(&self) -> f32 {
         self.snow.alpha
+    }
+
+    /// Draws it over everything that is on the frame.
+    pub(crate) fn draw_over(&self, frame: &mut Frame, art: &MenuArt) {
+        let mut canvas = Canvas {
+            art,
+            image: blank(),
+            time: 0.0,
+        };
+        canvas.cover(BLACK, 1.0);
+        self.draw(&mut canvas, art.snow_art(), 1.0);
+        canvas.put_light(frame);
     }
 
     pub(crate) fn draw(&self, canvas: &mut Canvas<'_>, art: &SnowArt, particle_alpha: f32) {
@@ -445,6 +471,65 @@ impl Snowfall {
                 });
             }
         }
+    }
+}
+
+/// What lies between a level that is left and the map: the snow that came in over
+/// the level, and the sign for the save.
+pub struct SnowScene {
+    snow: Snowfall,
+    sign: Option<SaveSign>,
+    /// Snow that has not come in before opens from black.
+    opens: Option<sides::Wipe>,
+}
+
+impl SnowScene {
+    /// The scene that saves. `snow` is what fell over the level at its end.
+    pub fn leaving(snow: Option<Snowfall>) -> Self {
+        let opens = snow.is_none().then(|| sides::Wipe::new(true, Wipe::LENGTH));
+        Self {
+            snow: snow.unwrap_or_else(|| Snowfall::new(sides::Snow::CALM, Random::new(2))),
+            sign: Some(SaveSign::after(1)),
+            opens,
+        }
+    }
+
+    /// The scene between the map and the words before a chapter.
+    pub fn to_words(snow: Snowfall) -> Self {
+        Self {
+            snow,
+            sign: None,
+            opens: None,
+        }
+    }
+
+    pub fn update(&mut self) {
+        self.snow.update(sides::Snow::CALM);
+        SaveSign::step(&mut self.sign);
+        if self.opens.as_mut().is_some_and(sides::Wipe::update) {
+            self.opens = None;
+        }
+    }
+
+    pub fn draw(&self, art: &MenuArt, frame: &mut Frame) {
+        let mut canvas = Canvas {
+            art,
+            image: blank(),
+            time: 0.0,
+        };
+        canvas.cover(BLACK, 1.0);
+        if let Some(sign) = &self.sign {
+            sign.draw(&mut canvas.image, art);
+        }
+        self.snow.draw(&mut canvas, art.snow_art(), 1.0);
+        if let Some(wipe) = &self.opens {
+            canvas.cover(BLACK, wipe.darkness());
+        }
+        canvas.put(frame);
+    }
+
+    pub fn into_snow(self) -> Snowfall {
+        self.snow
     }
 }
 
@@ -1222,8 +1307,11 @@ impl Menu {
                     self.panel = panel;
                     self.panel.drawer = Drawer {
                         open: true,
+                        wait: 0,
                         progress: 1.0,
                     };
+                    let area = self.save().last_area.id;
+                    self.mountain.select(&self.art.mountain, area, true);
                 }
                 Err(error) => {
                     // Abandon the whole presentation, including work queued by
@@ -1247,7 +1335,7 @@ impl Menu {
             View::Panel(tally) => {
                 self.panel.follow_ending(tally);
                 self.panel.update_ending(&self.file, tally);
-                self.chapters.update(&self.file, self.clock, false);
+                let _ = self.chapters.update(&self.file, self.clock, false);
             }
             View::Loading(Some(card)) if ending.card != Some(card.text) => {
                 let key = card.text;
@@ -1392,12 +1480,10 @@ impl Menu {
             tab.swell = 0.0;
         }
         let area = self.save().last_area;
-        self.chapters.reset(area.id);
-        self.chapters.icons[area.id].selected = true;
-        self.chapters.icons[area.id].hidden = false;
+        self.chapters.icons[area.id].snap_to_panel();
         if advance {
             // The tally already waited before handing the panel back.
-            self.chapters.advance = Some(1.0);
+            self.chapters.advance = Some(pause(1.0));
         }
     }
 
@@ -1986,7 +2072,7 @@ mod ending_tests {
             file.unlocked_areas = next as i32;
             menu.reopen(Screen::Chapters);
             menu.file = Some((Slot::First, file));
-            menu.advance_chapter(0.0);
+            menu.advance_chapter(0);
             let mut icons = Vec::new();
             for tick in 1..=60 {
                 for action in menu.tick(&Input::default()) {
@@ -2176,7 +2262,7 @@ mod ending_tests {
 
         // The next ordinary chapter-select tick must not replay abandoned work.
         menu.actions.clear();
-        menu.busy = 0.0;
+        menu.busy = 0;
         menu.wipe = None;
         menu.chapters.wait = 0.0;
         let before = menu.save().last_area.id;

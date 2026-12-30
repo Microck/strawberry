@@ -1927,9 +1927,9 @@ impl Doors {
 /// Until it is smashed, draw into an image of [`Mirror::SIZE`]: Oshiro 8 pixels
 /// right and 4 up from where he stands before the mirror, the player 8 right,
 /// then `badeline`, whose place counts from the image's top left, then
-/// [`Mirror::glass`], or without that `glassfg` twice at `shine_alpha`. That
-/// image goes over `glassbg` at `alpha`, and `resortframe` over all of it.
-/// Once `smashed`, only `glassbreak09` shows. With `shards`, each `mirrormask`
+/// [`Mirror::glass`], or without that `glassfg` twice, either at `shine_alpha`.
+/// That image goes over `glassbg` at `alpha`, and `resortframe` over all of it.
+/// Every glass is cut to the same size. Once `smashed`, only `glassbreak09` shows. With `shards`, each `mirrormask`
 /// also reflects the room.
 pub struct Mirror {
     pub position: Point,
@@ -6146,6 +6146,11 @@ impl Resort {
 
     pub(crate) fn take_pico8(&mut self) -> bool {
         std::mem::take(&mut self.stage.get().launch_pico8)
+    }
+
+    /// Whether the suite's mirror is here and still shows who is before it.
+    pub fn has_reflections(&self) -> bool {
+        self.stage.get().mirror.as_ref().is_some_and(|mirror| !mirror.smashed)
     }
 
     pub fn draw_with<T>(&self, draw: impl FnOnce(Cast<'_>) -> T) -> T {

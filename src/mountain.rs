@@ -10,7 +10,6 @@ pub use fall::FallScene;
 use std::cell::RefCell;
 use std::f32::consts::TAU;
 
-use crate::maps::Point;
 use crate::menu::{Canvas, Console, Snowfall, approach, flag, lerp, sine_out};
 use crate::player::{Vec2, vec2};
 use crate::runtime::{DELTA, Random, calc};
@@ -240,13 +239,13 @@ pub(crate) struct Mountain {
     scratch: RefCell<render::Scratch>,
 }
 
-const CALM: Snow = Snow { alpha: 1.0, direction: Point { x: -1.0, y: 0.0 } };
+const CALM: Snow = Snow::CALM;
 
 impl Mountain {
     pub(crate) fn new() -> Self {
         let camera = Camera::title();
         let mut random = Random::new(0);
-        let foreground = Snowfall::new(CALM, &mut random);
+        let foreground = Snowfall::new(CALM, Random::new(random.next()));
         let last_view = Frustum::new(camera, 20.0);
         let flakes = (0..400).map(|_| Flake::new(&mut random, last_view)).collect();
         let lunar = (0..100).map(|index| Lunar::new(&mut random, index)).collect();
@@ -259,8 +258,14 @@ impl Mountain {
         }
     }
 
+    /// Keeps the runner off the map until it is loaded again.
+    pub(crate) fn hide_marker(&mut self) {
+        self.marker.is_disabled = true;
+    }
+
     pub(crate) fn main(&mut self, fresh: bool) {
         if fresh {
+            self.marker.is_disabled = false;
             self.camera = Camera::new(V3(0.0, 6.0, 12.0), CENTRE);
             self.light = Light::new(0, self.camera.rotation);
             self.area = None;
@@ -312,6 +317,7 @@ impl Mountain {
         let view = art.views[area];
         self.area = Some(area);
         if returning {
+            self.marker.is_disabled = false;
             self.camera = view.zoom;
             self.light = Light::new(view.state, self.camera.rotation);
             self.marker.show(area, view.cursor);
@@ -413,13 +419,23 @@ impl Mountain {
             particle.tick();
         }
         self.marker.tick();
-        self.foreground.update(CALM, &mut self.random);
+        self.foreground.update(CALM);
         approach(&mut self.particle_alpha, snow_target, DELTA / snow_duration.max(DELTA));
     }
 
     pub(crate) fn draw(&self, canvas: &mut Canvas<'_>) {
         render::draw(self, &canvas.art.mountain, &mut canvas.image, None);
         canvas.vignette();
+    }
+
+    pub(crate) fn snow(&self) -> &Snowfall {
+        &self.foreground
+    }
+
+    /// Goes on with the snow of the scene before the map.
+    pub(crate) fn follow_snow(&mut self, snow: Snowfall) {
+        self.foreground = snow;
+        self.particle_alpha = 1.0;
     }
 
     pub(crate) fn draw_snow(&self, canvas: &mut Canvas<'_>) {

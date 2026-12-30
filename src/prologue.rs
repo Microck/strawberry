@@ -2086,8 +2086,6 @@ pub struct Vignette {
     /// How visible the menu is, from 0 to 1. The text makes way for it.
     menu: f32,
     menu_backdrop: f32,
-    /// Black over the snow, which fades unless the map's snow goes on.
-    cover: f32,
     leaving: Option<ScreenWipe<VignetteAction>>,
     choice: Option<VignetteChoice>,
     actions: Vec<VignetteAction>,
@@ -2105,8 +2103,7 @@ impl Vignette {
     /// Length of [`Vignette::SOUND`], in seconds.
     const LENGTH: f32 = 18.683;
 
-    /// `from_map` keeps the snow of the overworld on screen.
-    pub fn new(texts: &Texts, from_map: bool) -> Vignette {
+    pub fn new(texts: &Texts) -> Vignette {
         let stage = Rc::new(RefCell::new(Page {
             text: texts.intro.clone(),
             start: 0,
@@ -2119,7 +2116,6 @@ impl Vignette {
             paused: false,
             menu: 0.0,
             menu_backdrop: 0.0,
-            cover: if from_map { 0.0 } else { 1.0 },
             leaving: None,
             choice: None,
             actions: vec![VignetteAction::StartSound],
@@ -2154,7 +2150,6 @@ impl Vignette {
         let shown = if self.paused { 1.0 } else { 0.0 };
         self.menu = approach(self.menu, shown, DELTA * 8.0);
         self.menu_backdrop = approach(self.menu_backdrop, shown * 0.6, DELTA * 3.0);
-        self.cover = approach(self.cover, 0.0, DELTA);
         std::mem::take(&mut self.actions)
     }
 
@@ -2192,11 +2187,6 @@ impl Vignette {
     /// Opacity of the black behind the menu.
     pub fn menu_backdrop(&self) -> f32 {
         self.menu_backdrop
-    }
-
-    /// Opacity of the black between the snow and the text.
-    pub fn cover(&self) -> f32 {
-        self.cover
     }
 
     /// Opacity of the black over everything.

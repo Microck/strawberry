@@ -209,7 +209,7 @@ pub struct Snow {
 
 impl Snow {
     /// As it is on the map.
-    const CALM: Snow = Snow {
+    pub(crate) const CALM: Snow = Snow {
         alpha: 1.0,
         direction: Point { x: -1.0, y: 0.0 },
     };
@@ -493,7 +493,7 @@ impl Wipe {
         false
     }
 
-    fn darkness(&self) -> f32 {
+    pub(crate) fn darkness(&self) -> f32 {
         match self.wipes_in {
             true => 1.0 - cube_in(self.progress),
             false => cube_out(self.progress),

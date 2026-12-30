@@ -57,7 +57,9 @@ use crate::lighting;
 use crate::lightning::{self, BreakerBox, Lightning};
 use crate::locks::{self, Followers, Keys};
 use crate::maps::{self, Decal, Map, Point, Room, TILE_SIZE};
-use crate::menu::{MenuArt, PauseAction, PauseMenu, PauseRules, UNPAUSE_DELAY};
+use crate::menu::{
+    MenuArt, PauseAction, PauseMenu, PauseRules, SaveSign, Snowfall, UNPAUSE_DELAY,
+};
 use crate::movers::{self, Movers, SinkingPlatform};
 use crate::music::{self, Music};
 use crate::old_site::{self, Echo, EchoKind, OldSite};
@@ -86,7 +88,7 @@ use crate::save::{
 use crate::scenery::{self, Scenery};
 use crate::seekers::{self, Dread, Prey, Seekers};
 use crate::settings::{self, CrouchDashMode, GrabMode, ScreenShake, Settings};
-use crate::sides::Outcome;
+use crate::sides::{self, Outcome};
 use crate::solids::{self, Actor, Axis, Grip, PlatformId, PlatformKind, Surface};
 use crate::star_jump::{self, StarJump};
 use crate::summit::{self, HeightAction, HeightDisplay, Summit};
@@ -360,6 +362,10 @@ pub struct Ending {
     /// The random sequence for the presentation's snow. It stays with this one
     /// handoff, so replay does not depend on wall-clock randomness.
     pub presentation_seed: i32,
+    /// The snow that came in over the level, which goes on until the map.
+    pub snow: Option<Snowfall>,
+    /// Whether the player left from the words before the chapter.
+    pub from_words: bool,
 }
 
 /// The chapter menu can show a vignette before loading the first room.
@@ -374,6 +380,10 @@ enum LevelEntry {
 /// The words before a chapter. The level behind them stands still.
 struct Intro {
     vignette: Opening,
+    /// Falls behind the words, and stands still behind their menu.
+    snow: Snowfall,
+    /// Black over the snow, which fades unless the map's snow goes on.
+    cover: f32,
     sound: Option<Sound>,
     /// The outgoing scene owns the update that schedules LevelLoader.
     loading: bool,
@@ -417,6 +427,14 @@ impl Opening {
         match self {
             Opening::Prologue(vignette) => vignette.darkness(),
             Opening::Core { vignette, .. } => vignette.darkness(),
+        }
+    }
+
+    /// Opacity of the black behind the menu.
+    fn menu_backdrop(&self) -> f32 {
+        match self {
+            Opening::Prologue(vignette) => vignette.menu_backdrop(),
+            Opening::Core { vignette, .. } => vignette.menu_backdrop(),
         }
     }
 
@@ -1781,7 +1799,9 @@ pub struct Level {
     random: Random,
     /// Purely visual effects, with their own random stream.
     effects: effects::Effects,
-    ending_snow: Option<(crate::menu::Snowfall, Random)>,
+    ending_snow: Option<Snowfall>,
+    /// The sign for a save, which stays through pauses and new rooms.
+    save_sign: Option<SaveSign>,
     /// Seconds until the sound of the way out of Farewell's hub.
     hub_exit: Option<f32>,
     /// The chapter's own end is running, which cannot be paused.
@@ -1979,28 +1999,29 @@ impl Level {
             })
             .collect::<Result<_, String>>()?;
         let script = interface.script(host.language, &save, &atlas)?;
-        let intro = match &script {
-            Some(Script::Prologue(texts)) if is_opening => Some(Intro {
-                vignette: Opening::Prologue(Vignette::new(texts, false)),
-                loading: false,
-                sound: None,
-            }),
+        let opening = match &script {
+            Some(Script::Prologue(texts)) if is_opening => {
+                Some(Opening::Prologue(Vignette::new(texts)))
+            }
             Some(Script::Core(texts))
                 if is_opening
                     && matches!(entry, LevelEntry::Chapter)
                     && area.mode == AreaMode::Normal =>
             {
-                Some(Intro {
-                    loading: false,
-                    vignette: Opening::Core {
-                        vignette: core::Vignette::new(texts),
-                        choice: None,
-                    },
-                    sound: None,
+                Some(Opening::Core {
+                    vignette: core::Vignette::new(texts),
+                    choice: None,
                 })
             }
             _ => None,
         };
+        let intro = opening.map(|vignette| Intro {
+            vignette,
+            snow: Snowfall::new(sides::Snow::CALM, Random::new(1)),
+            cover: 1.0,
+            sound: None,
+            loading: false,
+        });
         let assists = player_assists(&save.assists, intro.is_some());
         let player = if credits_entry {
             // `Player.IntroTypes.None`: a plain player, not one coming back.
@@ -2070,6 +2091,7 @@ impl Level {
             random,
             effects: effects::Effects::default(),
             ending_snow: None,
+            save_sign: None,
             hub_exit: None,
             left_hub: false,
             is_leaving: false,
@@ -2275,6 +2297,12 @@ impl Level {
             Exit::GiveUp => self.save.give_up(),
             Exit::SaveAndQuit | Exit::Completed => {}
         }
+        let from_words = self.intro.is_some();
+        let snow = match (&mut self.pause, self.intro.take()) {
+            (_, Some(intro)) => Some(intro.snow),
+            (Some(menu), None) => menu.take_snow(),
+            (None, None) => self.ending_snow.take(),
+        };
         Ending {
             exit,
             saved: if credits_level {
@@ -2287,6 +2315,8 @@ impl Level {
             audio,
             presentation,
             presentation_seed,
+            snow,
+            from_words,
         }
     }
 
@@ -2305,6 +2335,9 @@ impl Level {
     fn request_auto_save(&mut self) {
         if self.store.is_some() {
             self.auto_save.get_or_insert(AutoSave::Requested);
+        } else {
+            // Nothing is written, but the player sees that the game would have.
+            self.save_sign = Some(SaveSign::after(2));
         }
     }
 
@@ -2316,6 +2349,7 @@ impl Level {
         };
         let AutoSave::Writing(work) = request else {
             self.auto_save = Some(AutoSave::Writing(save::SlotWrite::Prepare));
+            self.save_sign = Some(SaveSign::after(1));
             return false;
         };
         match store.advance_write(*slot, &mut self.save, work) {
@@ -2437,8 +2471,11 @@ impl Level {
             self.pause = Some(PauseMenu::new_minimal(self.art.clone(), &self.save));
             return;
         }
-        let in_cutscene = self.intro.is_some()
-            || self.cutscene().is_some()
+        if self.intro.is_some() {
+            self.pause = Some(PauseMenu::new_words(self.art.clone(), &self.save));
+            return;
+        }
+        let in_cutscene = self.cutscene().is_some()
             || self.place.entities.gathering().is_some()
             || self.place.collectibles.in_cutscene();
         let rules = PauseRules {
@@ -2455,8 +2492,7 @@ impl Level {
                 && !self.climb.no_retry
                 && self.place.collectibles.can_retry()
                 && !matches!(&self.place.story, Some(Story::Temple(it)) if !it.can_retry()),
-            can_save_and_quit: self.intro.is_none()
-                && !self.climb.no_save_and_quit
+            can_save_and_quit: !self.climb.no_save_and_quit
                 && (self.place.story.as_ref()).is_none_or(Story::can_save_and_quit),
             in_cutscene,
         };
@@ -2524,7 +2560,14 @@ impl Level {
                     self.restart_chapter();
                 }
                 PauseAction::SaveAndQuit => self.exit = Some(Exit::SaveAndQuit),
-                PauseAction::ReturnToMap => self.exit = Some(Exit::GiveUp),
+                PauseAction::ReturnToMap => match &mut self.intro {
+                    Some(intro) => {
+                        is_open = false;
+                        intro.vignette.choose(VignetteChoice::Quit);
+                    }
+                    None => self.exit = Some(Exit::GiveUp),
+                },
+                PauseAction::SettingsSaved => self.save_sign = Some(SaveSign::after(1)),
             }
         }
         if is_open {
@@ -2945,6 +2988,10 @@ impl Level {
 
     /// Runs the words before the Prologue or the Core.
     fn update_intro(&mut self, mut intro: Intro, pause: bool) {
+        if !intro.vignette.paused() {
+            intro.snow.update(sides::Snow::CALM);
+        }
+        intro.cover = runtime::calc::approach(intro.cover, 0.0, DELTA);
         let actions = intro.vignette.update(pause);
         let is_opening_pause = pause && intro.vignette.paused();
         for action in actions {
@@ -2976,6 +3023,31 @@ impl Level {
         if is_opening_pause {
             self.open_pause();
         }
+    }
+
+    /// Goes on with the map's snow behind the words before the chapter.
+    pub fn follow_snow(&mut self, snow: Snowfall) {
+        if let Some(intro) = &mut self.intro {
+            intro.snow = snow;
+            intro.cover = 0.0;
+        }
+    }
+
+    /// The words before the chapter and their menu. The words come last, and so
+    /// even the fade at their end does not cover them.
+    fn draw_intro(&self, frame: &mut Frame, intro: &Intro) {
+        frame.darken(0.7 * intro.vignette.menu_backdrop());
+        // A menu joins its scene in the tick after the one that opens it.
+        if let Some(menu) = self.pause.as_ref().filter(|menu| !menu.is_new()) {
+            menu.draw_with_shade(frame, 0.0);
+        }
+        intro.snow.draw_over(frame, &self.art);
+        frame.darken(intro.vignette.darkness().max(intro.cover));
+        intro.vignette.draw_with(|nodes, opacity| {
+            let middle = (960.0, 540.0);
+            self.interface
+                .draw_nodes(frame.hud(), nodes, middle, opacity);
+        });
     }
 
     fn stop_intro_sound(&mut self) {
@@ -3042,15 +3114,13 @@ impl Level {
         if let Some(Story::Prologue(story)) = &self.place.story
             && story.snow().overworld > 0.0
         {
-            let snow = crate::sides::Snow {
+            let snow = sides::Snow {
                 alpha: story.snow().overworld,
-                direction: Point { x: -1.0, y: 0.0 },
+                ..sides::Snow::CALM
             };
-            let (fall, random) = self.ending_snow.get_or_insert_with(|| {
-                let mut random = Random::new(1);
-                (crate::menu::Snowfall::new(snow, &mut random), random)
-            });
-            fall.update(snow, random);
+            self.ending_snow
+                .get_or_insert_with(|| Snowfall::new(snow, Random::new(1)))
+                .update(snow);
         }
         self.ripple_dream();
         if !self.place.collectibles.heart_orbs.is_empty() {
@@ -6650,7 +6720,7 @@ impl Level {
                 scene.add_point(
                     checkpoint.position.x,
                     checkpoint.position.y - 8.0,
-                    0.5,
+                    0.5 * checkpoint.glow(),
                     16.0,
                 );
             }
@@ -10374,9 +10444,9 @@ impl Level {
                     x: checkpoint.position.x,
                     y: checkpoint.position.y - 8.0,
                     color: lighting::WHITE,
-                    alpha: 0.8,
-                    start: 16.0,
-                    end: 32.0,
+                    alpha: 0.8 * checkpoint.glow(),
+                    start: (16.0 + checkpoint.swell() * 8.0).floor(),
+                    end: (32.0 + checkpoint.swell() * 16.0).floor(),
                     visible: true,
                 });
             }
@@ -10892,6 +10962,29 @@ impl Level {
             );
             let (at, scale) = (Point { x: at.0, y: at.1 }, Point { x: 1.0, y: 1.0 });
             self.draw_sprite(frame, sprite, at, origin, scale, turns);
+        }
+    }
+
+    /// A checkpoint's picture, and over it the light that it turns on. They
+    /// stand right in front of the background terrain.
+    fn draw_checkpoints(&self, frame: &mut Frame) {
+        const FOOT: (f32, f32) = (0.5, 1.0);
+        let left = self.leaving().map_or(&[][..], |it| it.entities.checkpoints());
+        for checkpoint in left.iter().chain(self.place.entities.checkpoints()) {
+            let at = checkpoint.position;
+            let own = checkpoint.background.trim();
+            let picture = match own.is_empty() {
+                true => format!("objects/checkpoint/bg/{}", self.area().id),
+                false => format!("objects/checkpoint/bg/{own}"),
+            };
+            self.draw_named(frame, &picture, (at.x, at.y), FOOT, 0);
+            let (index, alpha) = checkpoint.highlight();
+            let highlight = ("objects/checkpoint/highlight", index);
+            self.draw_scaled(frame, highlight, at, FOOT, (1.0, 1.0), 0.0, alpha);
+            if let Some(index) = checkpoint.flash() {
+                let flash = ("objects/checkpoint/flash", index);
+                self.draw_scaled(frame, flash, at, FOOT, (1.0, 1.0), 0.0, 0.6);
+            }
         }
     }
 
@@ -12508,7 +12601,14 @@ impl Level {
                 }
             }),
             Some(Story::Resort(story)) => {
-                story.draw_with(|cast| self.draw_resort_back(frame, &cast));
+                // Drawing the player asks the story, which then has to be free.
+                let player = story.has_reflections().then(|| {
+                    let mut room = Frame::default();
+                    room.clear([0; 4]);
+                    self.draw_player(&mut room);
+                    room
+                });
+                story.draw_with(|cast| self.draw_resort_back(frame, &cast, player.as_ref()));
             }
             Some(Story::Temple(story)) => {
                 story.draw_with(|cast| self.draw_temple_back(frame, &cast));
@@ -12542,13 +12642,14 @@ impl Level {
     }
 
     /// The Resort's things and people behind the player. Without lights.
-    fn draw_resort_back(&self, frame: &mut Frame, cast: &resort::Cast) {
+    /// `player` is a picture of the player alone, for the suite's mirror.
+    fn draw_resort_back(&self, frame: &mut Frame, cast: &resort::Cast, player: Option<&Frame>) {
         let (foot, middle) = ((0.5, 1.0), (0.5, 0.5));
         if let Some(at) = cast.console {
             self.draw_named(frame, "objects/pico8Console", (at.x, at.y), foot, 0);
         }
         if let Some(mirror) = cast.mirror {
-            self.draw_suite_mirror(frame, mirror);
+            self.draw_suite_mirror(frame, mirror, cast.oshiro, player);
         }
         for base in cast.bases {
             let mut area = base.area;
@@ -12943,26 +13044,77 @@ impl Level {
         self.draw_badeline(frame, figure, at, scale, 1.0);
     }
 
-    /// The suite's mirror. It shows Badeline, but not yet the room.
-    fn draw_suite_mirror(&self, frame: &mut Frame, mirror: &resort::Mirror) {
+    /// The suite's mirror. Its glass and what that shows are cut to the inside
+    /// of the frame, although the pictures are wider.
+    fn draw_suite_mirror(
+        &self,
+        frame: &mut Frame,
+        mirror: &resort::Mirror,
+        oshiro: Option<&resort::Oshiro>,
+        player: Option<&Frame>,
+    ) {
+        const UNMOVED: (i32, i32) = (0, 0);
         let (at, foot) = (mirror.position, (0.5, 1.0));
         let place = (at.x, at.y);
+        let (width, height) = resort::Mirror::SIZE;
+        let left_top = Point {
+            x: at.x - width / 2.0,
+            y: at.y - height,
+        };
+        let mut pane = Pane::new(left_top, (width as usize, height as usize), self.view());
         if mirror.smashed {
-            self.draw_framed(frame, ("objects/mirror/glassbreak", 9), at, foot, false);
+            pane.show(UNMOVED, |room| {
+                self.draw_framed(room, ("objects/mirror/glassbreak", 9), at, foot, false);
+            });
+            pane.paint(frame, 1.0);
         } else {
-            self.draw_named(frame, "objects/mirror/glassbg", place, foot, 0);
-            if let Some(her) = &mirror.badeline {
-                let (width, height) = resort::Mirror::SIZE;
-                // Her place counts from the image's top left.
-                let there = Point {
-                    x: at.x - width / 2.0 + her.position.x,
-                    y: at.y - height + her.position.y,
+            pane.show(UNMOVED, |room| {
+                self.draw_named(room, "objects/mirror/glassbg", place, foot, 0);
+            });
+            pane.paint(frame, 1.0);
+            pane.clear();
+            // Whoever stands before it shows a little to the right.
+            if let Some(oshiro) = oshiro {
+                pane.show((8, -4), |room| self.draw_oshiro(room, oshiro));
+            }
+            if let Some(player) = player {
+                pane.add((8, 0), player);
+            }
+            pane.show(UNMOVED, |room| {
+                if let Some(her) = &mirror.badeline {
+                    // Her place counts from the pane's top left.
+                    let there = Point {
+                        x: left_top.x + her.position.x,
+                        y: left_top.y + her.position.y,
+                    };
+                    self.draw_double(room, 0, her, there);
+                }
+                let shine = |room: &mut Frame, picture, at| {
+                    self.draw_scaled(room, picture, at, foot, (1.0, 1.0), 0.0, mirror.shine_alpha);
                 };
-                self.draw_double(frame, 0, her, there);
-            }
-            if let Some(glass) = mirror.glass() {
-                self.draw_framed(frame, glass, at, foot, false);
-            }
+                if let Some(glass) = mirror.glass() {
+                    shine(room, glass, at);
+                    return;
+                }
+                // Two copies of the shine slide past as the view moves.
+                let picture = ("objects/mirror/glassfg", 0);
+                let Some(sprite) = self.atlas.sprite(picture.0) else {
+                    return;
+                };
+                let tall = sprite.height as f32;
+                let slide = -((self.view().1 as f32 * 0.8 % tall) as i32) as f32;
+                for (x, y) in [
+                    ((width / 2.0).floor(), slide),
+                    ((height / 2.0).floor(), slide - tall),
+                ] {
+                    let at = Point {
+                        x: left_top.x + x,
+                        y: left_top.y + y,
+                    };
+                    shine(room, picture, at);
+                }
+            });
+            pane.paint(frame, mirror.alpha);
         }
         self.draw_named(frame, "objects/mirror/resortframe", place, foot, 0);
     }
@@ -14603,6 +14755,69 @@ fn whiten(pixels: &mut [[u8; 4]], amount: f32) {
     }
 }
 
+/// A small picture of its own in front of the room, as a mirror shows. Nothing
+/// that is drawn in it reaches past its edges.
+struct Pane {
+    /// Its top left corner on the screen.
+    corner: (i32, i32),
+    width: usize,
+    pixels: Vec<[u8; 4]>,
+    /// A screen to draw on, of which only the part at the pane is kept.
+    room: Frame,
+}
+
+/// Lays the part of `room` at `corner`, moved by `shift`, over `pixels`.
+fn cut(
+    pixels: &mut [[u8; 4]],
+    width: usize,
+    corner: (i32, i32),
+    shift: (i32, i32),
+    room: &Frame,
+) {
+    for (index, under) in pixels.iter_mut().enumerate() {
+        let x = corner.0 + (index % width) as i32 - shift.0;
+        let y = corner.1 + (index / width) as i32 - shift.1;
+        if (0..WIDTH as i32).contains(&x) && (0..HEIGHT as i32).contains(&y) {
+            runtime::blend(under, room.pixels[y as usize * WIDTH + x as usize]);
+        }
+    }
+}
+
+impl Pane {
+    fn new(corner: Point, (width, height): (usize, usize), view: (i32, i32)) -> Pane {
+        Pane {
+            corner: (corner.x.floor() as i32 - view.0, corner.y.floor() as i32 - view.1),
+            width,
+            pixels: vec![[0; 4]; width * height],
+            room: Frame::default(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.pixels.fill([0; 4]);
+    }
+
+    /// Adds what `draw` draws at its place in the room, moved by `shift`.
+    fn show(&mut self, shift: (i32, i32), draw: impl FnOnce(&mut Frame)) {
+        self.room.clear([0; 4]);
+        draw(&mut self.room);
+        cut(&mut self.pixels, self.width, self.corner, shift, &self.room);
+    }
+
+    /// Adds a picture of the room, moved by `shift`.
+    fn add(&mut self, shift: (i32, i32), room: &Frame) {
+        cut(&mut self.pixels, self.width, self.corner, shift, room);
+    }
+
+    fn paint(&self, frame: &mut Frame, alpha: f32) {
+        for (index, pixel) in self.pixels.iter().enumerate() {
+            let x = self.corner.0 + (index % self.width) as i32;
+            let y = self.corner.1 + (index / self.width) as i32;
+            frame.blend(x, y, pixel.map(|part| (f32::from(part) * alpha) as u8));
+        }
+    }
+}
+
 /// How to draw a sprite.
 struct Brush {
     /// Where `origin` goes, in pixels of the target.
@@ -15700,6 +15915,7 @@ impl Game for Level {
             self.screen_wipe.update();
         }
         self.step(input);
+        SaveSign::step(&mut self.save_sign);
         if let Some(Story::Epilogue(story)) = &self.place.story
             && story.is_wiping()
         {
@@ -15732,14 +15948,9 @@ impl Game for Level {
         let view = self.view();
         frame.clear([0, 0, 0, 255]);
         if let Some(intro) = &self.intro {
-            intro.vignette.draw_with(|nodes, opacity| {
-                let middle = (960.0, 540.0);
-                self.interface
-                    .draw_nodes(frame.hud(), nodes, middle, opacity);
-            });
-            frame.darken(intro.vignette.darkness());
-            if let Some(menu) = &self.pause {
-                menu.draw(frame);
+            // LevelLoader shows nothing at all.
+            if !intro.loading {
+                self.draw_intro(frame, intro);
             }
             return;
         }
@@ -15781,6 +15992,7 @@ impl Game for Level {
             self.draw_player(frame);
         }
         self.terrain.draw_background(&self.tile_art, view, frame);
+        self.draw_checkpoints(frame);
         self.draw_decals(frame, |room| &room.background_decals);
         self.draw_white_block(frame, false);
         self.draw_tutorials(frame);
@@ -16067,17 +16279,6 @@ impl Game for Level {
         if let Some(end) = &ending {
             self.draw_ending(frame.hud(), end);
         }
-        if let Some((snow, _)) = &self.ending_snow
-            && matches!(self.place.story, Some(Story::Prologue(_)))
-        {
-            let mut canvas = crate::menu::Canvas {
-                art: &self.art,
-                image: crate::menu::blank(),
-                time: self.now,
-            };
-            snow.draw(&mut canvas, self.art.snow_art(), 1.0);
-            canvas.put(frame);
-        }
         if self.credits.is_none() && ending.is_none() {
             self.live_hud.draw(frame, &self.art, &self.save);
         }
@@ -16091,6 +16292,12 @@ impl Game for Level {
             // The credits hide the ordinary HUD.
             None if self.credits.is_some() => {}
             None => self.draw_interface(frame),
+        }
+        if let Some(sign) = &self.save_sign {
+            sign.draw(frame.hud(), &self.art);
+        }
+        if let Some(menu) = &self.pause {
+            menu.draw_leaving(frame);
         }
         self.draw_cafe_wipe(frame);
         self.screen_wipe
@@ -16121,6 +16328,12 @@ impl Game for Level {
             {
                 whiten(frame.hud().rgba.as_chunks_mut::<4>().0, opacity);
             }
+        }
+        // The map's snow falls in front of the Prologue's own fade.
+        if let Some(snow) = &self.ending_snow
+            && matches!(self.place.story, Some(Story::Prologue(_)))
+        {
+            snow.draw_over(frame, &self.art);
         }
     }
 
@@ -18170,6 +18383,106 @@ mod tests {
         level.restart_chapter();
         assert!(level.intro.is_none());
         assert_eq!(level.player.state(), State::WalkIn);
+    }
+
+    /// A mirror's pane keeps to its edges, whatever is drawn in it.
+    #[test]
+    fn a_pane_shows_nothing_past_its_edges() {
+        const BLUE: [u8; 4] = [0, 0, 255, 255];
+        let corner = Point { x: 110.0, y: 57.0 };
+        let mut pane = Pane::new(corner, (30, 27), (10, 7));
+        let mut frame = Frame::default();
+        // Twice as wide as the pane, and moved.
+        pane.show((8, -4), |room| {
+            for y in 0..HEIGHT as i32 {
+                for x in 100..115 {
+                    room.blend(x, y, BLUE);
+                }
+            }
+        });
+        pane.paint(&mut frame, 1.0);
+        for (index, pixel) in frame.pixels.iter().enumerate() {
+            let (x, y) = (index % WIDTH, index / WIDTH);
+            let shows = (108..123).contains(&x) && (50..77).contains(&y);
+            assert_eq!(*pixel == BLUE, shows, "{x}, {y}");
+        }
+        // Half of it through the glass.
+        let mut frame = Frame::default();
+        pane.paint(&mut frame, 0.5);
+        assert_eq!(frame.pixels[60 * WIDTH + 110], [0, 0, 127, 255]);
+    }
+
+    /// The suite's glass is wider than its frame, and once showed on both sides.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn the_suites_glass_stays_in_its_frame() {
+        let mut level = open("3-CelestialResort", Some("00-d"), None);
+        play(&mut level, "70", |_| {});
+        let Some(Story::Resort(story)) = &level.place.story else {
+            panic!("the Resort has a story");
+        };
+        assert!(story.has_reflections());
+        let at = story.draw_with(|cast| cast.mirror.unwrap().position);
+        let (x, y) = level.view();
+        let (x, y) = (at.x as i32 - x, at.y as i32 - y);
+        let mut frame = Frame::default();
+        level.draw(&mut frame);
+        // The glass is the only thing in the suite as bright and blue as this.
+        let is_glass = |x: i32, y: i32| {
+            let [r, g, b, _] = frame.pixels[y as usize * WIDTH + x as usize];
+            b > 180 && g > 140 && r < 140
+        };
+        let glass = |xs: std::ops::Range<i32>| {
+            xs.flat_map(|x| (y - 27..y).map(move |y| (x, y)))
+                .filter(|&(x, y)| is_glass(x, y))
+                .count()
+        };
+        assert!(glass(x - 15..x + 15) > 200);
+        assert_eq!(glass(x - 30..x - 18) + glass(x + 18..x + 30), 0);
+    }
+
+    /// The words have a menu of their own, in front of the map's snow.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn the_prologue_words_pause_over_snow() {
+        let mut level = open("0-Intro", None, None);
+        level.follow_snow(Snowfall::new(sides::Snow::CALM, Random::new(3)));
+        let light = |level: &Level| {
+            let mut frame = Frame::default();
+            level.draw(&mut frame);
+            frame.hud().rgba.iter().filter(|part| **part > 20).count()
+        };
+        play(&mut level, "30", |_| {});
+        let snow = light(&level);
+        assert!(snow > 1000, "the snow goes on at once");
+        play(&mut level, "1 pause", |_| {});
+        assert!(level.pause.is_some());
+        let opening = light(&level);
+        assert!(opening.abs_diff(snow) < snow / 4, "the menu shows a tick later");
+        play(&mut level, "10\n1 menu-down", |_| {});
+        assert_eq!(level.selected_pause_action(), Some(PauseAction::SkipCutscene));
+        play(&mut level, "10\n1 menu-down", |_| {});
+        assert_eq!(level.selected_pause_action(), Some(PauseAction::ReturnToMap));
+        // Quitting leaves from the words, and nothing is saved on the way.
+        let replay = Replay::parse("10\n1 confirm\n60\n").unwrap();
+        assert!(replay.0.iter().any(|input| level.tick(input) == Flow::Quit));
+        let ending = level.finish();
+        assert_eq!(ending.exit, Exit::GiveUp);
+        assert!(ending.from_words && ending.snow.is_some());
+    }
+
+    /// A new checkpoint shows the sign for its save, which goes by itself.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn a_checkpoint_shows_the_save_sign() {
+        let mut level = open("5H-MirrorTemple", Some("b-00"), None);
+        let mut ticks = 0;
+        for _ in 0..200 {
+            level.tick(&Input::default());
+            ticks += usize::from(level.save_sign.is_some());
+        }
+        assert!(level.place.entities.checkpoints()[0].lit);
+        assert_eq!((ticks, level.save_sign), (49, None));
     }
 
     #[test]

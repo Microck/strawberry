@@ -14,7 +14,9 @@ use std::rc::Rc;
 use strawberry::audio::{self, Audio, Playback, Sound, Stop};
 use strawberry::dialog::{Language, Languages};
 use strawberry::gameplay::{Ending, Exit, Host, Level, area_for_map};
-use strawberry::menu::{self, Change, Console, Launch, Menu, MenuArt, Start};
+use strawberry::menu::{
+    self, Change, Console, Launch, Menu, MenuArt, SnowScene, Snowfall, Start,
+};
 use strawberry::mountain::FallScene;
 use strawberry::sides::{Outcome, Step};
 use strawberry::runtime::{Content, DELTA, Flow, Frame, Game, Input, Replay, run_headless};
@@ -189,6 +191,9 @@ impl Setup<'_> {
 struct Between {
     passage: Passage,
     entry: Option<menu::ChapterEntry>,
+    /// What shows between a level and the map, whose snow goes on in the next
+    /// scene. Without it the screen stays black.
+    snow: Option<SnowScene>,
     next: Destination,
 }
 
@@ -267,7 +272,8 @@ impl<'a> Application<'a> {
         }
     }
 
-    fn launch(&mut self, launch: Launch) {
+    /// `snow` fell in front of the map, and goes on behind the chapter's words.
+    fn launch(&mut self, launch: Launch, snow: Option<Snowfall>) {
         let Launch { slot, save, start } = launch;
         // Kept for the menu, in case the chapter does not open.
         let old_save = save.clone();
@@ -282,6 +288,9 @@ impl<'a> Application<'a> {
         match level {
             Ok(mut level) => {
                 level.swap_move_block_pool(&mut self.move_block_pool);
+                if let Some(snow) = snow {
+                    level.follow_snow(snow);
+                }
                 self.level = Some((slot, level));
             }
             Err(error) => {
@@ -309,9 +318,14 @@ impl<'a> Application<'a> {
                 return;
             }
         };
+        let snow = match &self.menu {
+            Some(menu) if launch.start.has_words() => Some(SnowScene::to_words(menu.snow())),
+            _ => None,
+        };
         self.between = Some(Between {
             passage: Passage::into_level(&launch.start),
             entry,
+            snow,
             next: Destination::Chapter(launch),
         });
     }
@@ -447,6 +461,7 @@ impl<'a> Application<'a> {
                     self.between = Some(Between {
                         passage: Passage::credits(),
                         entry: None,
+                        snow: None,
                         next: Destination::Credits,
                     });
                 }
@@ -648,6 +663,9 @@ impl Game for Application<'_> {
                     .as_mut()
                     .is_some_and(|entry| entry.update(input, &mut steps));
             let finished = !hold && between.passage.update(DELTA);
+            if let Some(snow) = &mut between.snow {
+                snow.update();
+            }
             if between.entry.is_some() {
                 self.apply_ending_steps(steps);
             }
@@ -656,10 +674,16 @@ impl Game for Application<'_> {
             self.sound(Audio::update);
             if finished {
                 let between = self.between.take().expect("the passage is running");
+                let snow = between.snow.map(SnowScene::into_snow);
                 match between.next {
-                    Destination::Chapter(launch) => self.launch(launch),
+                    Destination::Chapter(launch) => self.launch(launch, snow),
                     Destination::Credits => self.start_credits(),
-                    Destination::Results(slot, ending) => self.show_ending(slot, ending),
+                    Destination::Results(slot, ending) => {
+                        self.show_ending(slot, ending);
+                        if let (Some(menu), Some(snow)) = (&mut self.menu, snow) {
+                            menu.follow_snow(snow);
+                        }
+                    }
                 }
             }
             self.apply_changes();
@@ -687,6 +711,7 @@ impl Game for Application<'_> {
             self.between = Some(Between {
                 passage: Passage::epilogue(),
                 entry: None,
+                snow: None,
                 next: Destination::Chapter(Launch {
                     slot,
                     save: ending.save,
@@ -715,14 +740,20 @@ impl Game for Application<'_> {
         if self.menu.is_none() {
             return Flow::Quit;
         }
-        let (slot, ending) = self.finish_level();
+        let (slot, mut ending) = self.finish_level();
         if ending.presentation.is_some() || completed && ending.save.last_area.id != 0 {
             self.show_ending(slot, ending);
             return Flow::Continue;
         }
+        let fell = ending.snow.take();
+        let (passage, snow) = match fell {
+            Some(snow) if ending.from_words => (Passage::out_of_words(), SnowScene::to_words(snow)),
+            fell => (Passage::out_of_level(), SnowScene::leaving(fell)),
+        };
         self.between = Some(Between {
-            passage: Passage::out_of_level(),
+            passage,
             entry: None,
+            snow: Some(snow),
             next: Destination::Results(slot, ending),
         });
         Flow::Continue
@@ -747,6 +778,9 @@ impl Game for Application<'_> {
         if let Some(between) = &self.between {
             // The screen was covered before the way to the next scene began.
             frame.clear([0, 0, 0, 255]);
+            if let Some(snow) = &between.snow {
+                snow.draw(&self.art, frame);
+            }
             if let Some(entry) = &between.entry
                 && between.passage.scene() == Scene::EnterLevel
             {
@@ -1088,7 +1122,7 @@ mod tests {
             slot: Slot::First,
             save: setup.load_save().unwrap(),
             start: Start::Chapter { area, checkpoint: None },
-        });
+        }, None);
         play(&mut game, "1");
         assert!(state(&game).contains("\tVignette\t"));
     }
@@ -1757,6 +1791,8 @@ mod tests {
                     audio: None,
                     presentation: None,
                     presentation_seed: 7,
+                    snow: None,
+                    from_words: false,
                 },
             );
             let button = |button: Button| {
@@ -1926,6 +1962,61 @@ mod tests {
         ticks
     }
 
+    /// Leaving a level goes over snow to the map, and shows the sign for the save.
+    #[test]
+    #[ignore = "needs a Celeste install in CELESTE_GAME"]
+    fn snow_lies_between_a_level_and_the_map() {
+        let folder = TestFolder::new("snowy-exit");
+        let content = std::env::var_os("CELESTE_GAME").unwrap();
+        let args = [content, "--save".into(), folder.path().into()];
+        let options = Options::parse(args.into_iter()).unwrap();
+        let setup = Setup::new(&options, NO_LIMIT).unwrap();
+        let mut game = Application::new(&setup, None).unwrap();
+        let mut save = setup.load_save().unwrap();
+        save.areas[0].modes[0].completed = true;
+        save.unlocked_areas = 1;
+        let area = AreaKey::new(1, AreaMode::Normal);
+        let start = Start::Chapter { area, checkpoint: None };
+        game.launch(Launch { slot: Slot::First, save, start }, None);
+        play(&mut game, "150\n1 pause\n5\n");
+        // Save and Quit, whichever rows are above it.
+        while game.level.as_ref().unwrap().1.selected_pause_action()
+            != Some(menu::PauseAction::SaveAndQuit)
+        {
+            play(&mut game, "1 menu-down\n3\n");
+        }
+        play(&mut game, "1 confirm\n");
+        let mut ticks = 0;
+        while game.between.is_none() {
+            play(&mut game, "1\n");
+            ticks += 1;
+            assert!(ticks < 60);
+        }
+        let light = |game: &Application, left: usize| {
+            let mut frame = Frame::default();
+            game.draw(&mut frame);
+            let picture = frame.hud();
+            let width = picture.width as usize;
+            let (pixels, _) = picture.rgba.as_chunks::<4>();
+            let part = (840..1000).flat_map(|y| &pixels[y * width + left..][..160]);
+            part.filter(|pixel| pixel[2] > 90).count()
+        };
+        let whole = |game: &Application| {
+            let mut frame = Frame::default();
+            game.draw(&mut frame);
+            let (pixels, _) = frame.hud().rgba.as_chunks::<4>();
+            pixels.iter().filter(|pixel| pixel[..3] != [0; 3]).count()
+        };
+        assert!(whole(&game) > 1_000_000, "it is not black");
+        play(&mut game, "15\n");
+        assert!(light(&game, 1680) > 1000, "the mountain draws itself");
+        play(&mut game, "35\n");
+        assert!(game.between.is_some());
+        assert!(light(&game, 1680) < 1000, "and has gone");
+        play(&mut game, "3\n");
+        assert!(game.between.is_none() && game.level.is_none());
+    }
+
     /// The mixer's clock is the game's: it neither stops behind black screens
     /// nor runs twice when one tick ends a scene and begins another.
     #[test]
@@ -1978,6 +2069,8 @@ mod tests {
             audio: None,
             presentation: None,
             presentation_seed: 7,
+            snow: None,
+            from_words: false,
         };
         game.show_ending(Slot::First, ending);
         assert_eq!(updates(&game), before);

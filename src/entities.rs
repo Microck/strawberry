@@ -906,6 +906,60 @@ pub struct Checkpoint {
     pub background: String,
     pub lit: bool,
     triggered: bool,
+    /// Seconds since it was lit. This only shows.
+    shown: f32,
+    /// Whether it was lit in an earlier visit, and so stays calm.
+    is_old: bool,
+}
+
+impl Checkpoint {
+    /// How long each picture of its light shows.
+    const PICTURE: f32 = 0.05;
+    /// The last picture of the light turning on, which then stays.
+    const ON: usize = 9;
+
+    /// Which picture of the light shows, and how bright it is. Once on, it
+    /// settles at half its brightness and breathes.
+    pub fn highlight(&self) -> (usize, f32) {
+        if !self.lit {
+            return (0, 1.0);
+        }
+        let turns_on = Self::PICTURE * (Self::ON + 1) as f32;
+        let on = self.shown - if self.is_old { 0.0 } else { turns_on };
+        if on < 0.0 {
+            return ((self.shown / Self::PICTURE) as usize, 1.0);
+        }
+        let breath = (1.0 + (std::f32::consts::FRAC_PI_2 + on * 2.0).sin()) / 2.0;
+        let fade = if self.is_old { 0.5 } else { (1.0 - on).max(0.5) };
+        (Self::ON, (0.5 + breath * 0.5) * fade)
+    }
+
+    /// Which picture of the flash over it shows. It rests long between two.
+    pub fn flash(&self) -> Option<usize> {
+        const REST: usize = 7;
+        const BEFORE: usize = 10;
+        const ALL: usize = BEFORE + REST + 1 + 60;
+        let at = (self.shown / Self::PICTURE) as usize % ALL;
+        self.lit.then(|| match at.checked_sub(BEFORE) {
+            Some(picture) => picture.min(REST),
+            None => REST,
+        })
+    }
+
+    /// How far its light has come on, from 0 to 1 in two seconds.
+    fn coming_on(&self) -> f32 {
+        if self.is_old { 1.0 } else { (self.shown * 0.5).min(1.0) }
+    }
+
+    /// How bright its light is. It overshoots as it comes on.
+    pub fn glow(&self) -> f32 {
+        crate::runtime::ease::big_back_out(self.coming_on())
+    }
+
+    /// How far its light swells up on the way, from 0 to 1 and back.
+    pub fn swell(&self) -> f32 {
+        calc::yo_yo(self.coming_on())
+    }
 }
 
 /// A numbered flag of the climb to the summit. Touching it moves the respawn.
@@ -1920,6 +1974,8 @@ impl Entities {
                     background: text("bg").into_owned(),
                     lit: known,
                     triggered: known,
+                    shown: 0.0,
+                    is_old: known,
                 });
             }
             "summitcheckpoint" => {
@@ -2510,6 +2566,9 @@ impl Entities {
                 checkpoint.lit = true;
                 effects.push(Effect::CheckpointReached);
             }
+        }
+        for checkpoint in self.checkpoints.iter_mut().filter(|point| point.lit) {
+            checkpoint.shown += DELTA;
         }
         for flag in &mut self.summit_flags {
             flag.update(visitor, effects);
@@ -3831,6 +3890,38 @@ mod tests {
         assert!(skipped.gathering().is_none() && !skipped.is_seed_held());
         assert_eq!(skipped.skip_gathering(), []);
         assert_eq!(tick(&mut skipped, &mut world, &visitor(200, 55)).len(), 1);
+    }
+
+    #[test]
+    fn a_new_checkpoint_lights_up_and_then_breathes() {
+        let mut point = Checkpoint {
+            position: point(0.0, 0.0),
+            start: point(0.0, 0.0),
+            background: String::new(),
+            lit: false,
+            triggered: false,
+            shown: 0.0,
+            is_old: false,
+        };
+        assert_eq!((point.highlight(), point.flash()), ((0, 1.0), None));
+        point.lit = true;
+        assert_eq!((point.highlight(), point.glow()), ((0, 1.0), 0.0));
+        point.shown = 0.26;
+        assert_eq!(point.highlight(), (5, 1.0));
+        // The flash waits, runs once and rests.
+        assert_eq!(point.flash(), Some(7));
+        point.shown = 0.51;
+        assert_eq!((point.highlight().0, point.flash()), (9, Some(0)));
+        point.shown = 0.76;
+        assert_eq!(point.flash(), Some(5));
+        assert!(point.glow() > 1.0, "its light overshoots");
+        point.shown = 2.5;
+        assert_eq!((point.glow(), point.swell()), (1.0, 0.0));
+        assert!((0.25..=0.5).contains(&point.highlight().1));
+        // One from an earlier visit is calm from the start.
+        point.is_old = true;
+        point.shown = 0.0;
+        assert_eq!((point.highlight(), point.glow()), ((9, 0.5), 1.0));
     }
 
     #[test]
