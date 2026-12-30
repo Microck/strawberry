@@ -98,7 +98,7 @@ Integration tests marked `#[ignore]` require a local game installation.
 
 | Area | Status | Details |
 | --- | --- | --- |
-| **Physics, movement & state machine** | 1:1 | Verified byte-exact against Celeste 1.4 (`82,089/82,089` ticks on Summit A, `844/844` matched plays across all 27 maps, `313/313` API replays, and `4,819/4,819` ticks identical across Linux x64, macOS ARM64, and Windows 11 ARM64). |
+| **Physics, movement & state machine** | 1:1 | Verified byte-exact against Celeste 1.4 (`90,162/90,162` continuous title-to-Pie Any% WR ticks across all 11 chapters + 3D overworld, `82,089/82,089` ticks on Summit A, `844/844` matched plays across all 27 maps, and `313/313` API replays). |
 | **Chapters, entities, mechanics & RNG** | 1:1 | Prologue, Chapters 1-9 (A/B/C sides), Epilogue, Farewell, PICO-8 Celeste Classic, cutscenes, room transitions, and shared `Calc.Random` stream parity. |
 | **Menus, overworld, saves, dialog & audio routing** | 1:1 | File select, chapter select, 3D mountain overworld, journal, credits, save/settings XML format, localization, pause/options, and FMOD event/snapshot routing (verified on Linux). |
 | **Tilemaps, sprites, animations & backdrops** | 1:1 | Real `Content/` atlases, autotiling, animation IDs/timing, parallax backdrops, 16x16x16 3D LUT color grading, and software 320x180 light/bloom pipeline. |
@@ -107,7 +107,7 @@ Integration tests marked `#[ignore]` require a local game installation.
 | **Trail afterimages (`TrailManager`)** | 1:1 | 64x64 silhouettes of the caster's live sprite, with hair for Madeline and Badeline, in the original colors, depths and fades. |
 | **Slash bursts (`SlashFx`)** | 1:1 | The four `effects/slash` frames, turned to the direction of the slash. |
 | **Dynamic entity lights & bloom points** | 1:1 | Feathers, refills, boosters, bumpers, Badeline and her orbs, the bosses, hearts, cassettes, berries, seeds and scores, keys, touch switches, torches, lookouts, campfires, payphones, the satellite and the player, including the glow of a feather flight and the fade at death. The birds and people of every chapter's scenes shine where Celeste lights them. Refills and feathers sway two pixels with their bloom while their light stays still; each starts at an angle of its own, off the level's random stream. The payphone's lamp is round, as in Celeste, which marks it as a cone but never draws one. Dream, Swap, Core and Kevin blocks have neither in Celeste. |
-| **Cross-platform builds, SDL2 & FMOD** | 1:1 (Linux & Windows) / Partial (macOS) | Headless builds, unit tests (`450+1`), and TAS traces (`53,004` frames) match byte-for-byte on Linux x64, macOS ARM64, and Windows 11 ARM64; windowed SDL2 linking is verified on Linux, macOS ARM64, and Windows (`i686-pc-windows-msvc` + `sdl2/bundled`), and live FMOD sound is verified on Linux and Windows (`fmod.dll` / `fmodstudio.dll`). Only live macOS `libfmod.dylib` playback from a macOS Celeste install remains unverified. |
+| **Cross-platform builds, SDL2 & FMOD** | 1:1 (Linux & Windows) / Partial (macOS) | Headless builds, unit tests (`478`), and continuous Any% WR TAS traces (`90,162` frames) match byte-for-byte on Linux x64, macOS ARM64, and Windows 11 ARM64; windowed SDL2 linking is verified on Linux, macOS ARM64, and Windows (`i686-pc-windows-msvc` + `sdl2/bundled`), and live FMOD sound is verified on Linux and Windows (`fmod.dll` / `fmodstudio.dll`). Only live macOS `libfmod.dylib` playback from a macOS Celeste install remains unverified. |
 
 ## Assets and copyright
 
