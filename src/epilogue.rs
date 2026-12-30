@@ -643,7 +643,8 @@ pub struct Spotlight {
     pub radius: f32,
 }
 
-/// Black over the screen, coming or going. Several can overlap.
+/// Black over the screen, coming or going. Several can run at once, but only the
+/// newest shows: a level draws the one wipe that it knows of.
 #[derive(Clone, Copy)]
 struct Wipe {
     id: u32,
@@ -653,8 +654,7 @@ struct Wipe {
     closing: bool,
     /// Open from this point. Without it, fade.
     focus: Option<Point>,
-    /// Came this tick, so it first shows and moves on the next. For that tick,
-    /// the original shows what an opening one should hide.
+    /// Came this tick. It already shows, but first moves on the next.
     fresh: bool,
     /// A wipe completes one tick after reaching its target and leaves on the next.
     done: bool,
@@ -666,7 +666,6 @@ struct Wipe {
 impl Wipe {
     fn opacity(&self) -> f32 {
         match (self.focus, self.closing) {
-            _ if self.fresh || self.gone => 0.0,
             (Some(_), _) => 0.0,
             (None, true) => cube_out(self.percent),
             (None, false) => 1.0 - cube_in(self.percent),
@@ -683,8 +682,7 @@ impl Wipe {
         } else {
             lerp(HELD, 1920.0, (self.percent - 0.8) / 0.2)
         };
-        let focus = self.focus.filter(|_| !self.fresh && !self.gone);
-        focus.map(|focus| Spotlight { focus, radius })
+        self.focus.map(|focus| Spotlight { focus, radius })
     }
 
     fn update(&mut self) {
@@ -763,6 +761,16 @@ struct Stage {
     actions: Vec<Action>,
     /// Scripts that start on the next tick.
     fresh: Vec<Script>,
+}
+
+impl Stage {
+    /// The wipe on screen. Older ones only run out behind it, and nothing
+    /// takes its place once it is gone.
+    fn shown_wipe(&self) -> Option<&Wipe> {
+        self.wipes
+            .last()
+            .filter(|wipe| wipe.id == self.wipes_made && !wipe.gone)
+    }
 }
 
 /// A script's way to the stage. Never hold a borrow over an `await`.
@@ -920,11 +928,11 @@ async fn ending(stage: Shared) {
         factor: 2.0,
         focus: point(164.0, 120.0),
     };
-    // The circle that opens on the room gives way to a fade, a tick apart.
+    // The circle that opens on the room gives way to a fade.
     stage.act(Action::StopOpeningSound);
+    stage.get().wipes.retain(|wipe| wipe.focus.is_none());
     stage.wipe(0.5, false, None);
     frame().await;
-    stage.get().wipes.retain(|wipe| wipe.focus.is_none());
     stage.act(Action::StartDummy);
     wait(1.0).await;
     let x = stage.body().x as i32 + 16;
@@ -1825,11 +1833,7 @@ impl Epilogue {
     /// screen fades, nor from the tally on.
     pub fn can_pause(&self) -> bool {
         let stage = self.stage.get();
-        let fades = stage
-            .wipes
-            .iter()
-            .any(|it| it.id == stage.wipes_made && !it.gone);
-        !fades && !stage.pause_locked && self.skip.is_none()
+        stage.shown_wipe().is_none() && !stage.pause_locked && self.skip.is_none()
     }
 
     /// Whether the pause menu offers to save and quit. Not inside the cabin.
@@ -1843,20 +1847,19 @@ impl Epilogue {
         self.stage.get().zoom
     }
 
+    /// Whether a wipe of its own is on, which takes the place of the level's.
+    pub fn is_wiping(&self) -> bool {
+        self.stage.get().shown_wipe().is_some()
+    }
+
     /// Opacity of the black over everything.
     pub fn darkness(&self) -> f32 {
-        let stage = self.stage.get();
-        let light: f32 = stage
-            .wipes
-            .iter()
-            .map(|wipe| 1.0 - wipe.opacity())
-            .product();
-        1.0 - light
+        self.stage.get().shown_wipe().map_or(0.0, Wipe::opacity)
     }
 
     /// All but this circle is black.
     pub fn spotlight(&self) -> Option<Spotlight> {
-        self.stage.get().wipes.iter().find_map(Wipe::spotlight)
+        self.stage.get().shown_wipe().and_then(Wipe::spotlight)
     }
 
     /// Opacity of the game's version number over the tally. The original shows

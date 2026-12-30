@@ -198,8 +198,16 @@ impl EndingView {
                 }
             }
         }
+        // The way out of the level opens over its snow. The snow that leads to
+        // the map comes in over the black instead.
+        let opens = matches!(self.way.view(), View::Snow);
+        if opens {
+            self.draw_snow(canvas);
+        }
         canvas.cover(BLACK, self.way.darkness());
-        self.draw_snow(canvas);
+        if !opens {
+            self.draw_snow(canvas);
+        }
     }
 
     fn draw_picture(&self, canvas: &mut Canvas<'_>, picture: &sides::Picture, save: &SaveData) {
@@ -1374,11 +1382,7 @@ impl Menu {
             return;
         };
         let darkness = ending.way.darkness();
-        self.wipe = (darkness > 0.0).then(|| Wipe {
-            wait: 0.0,
-            progress: (1.0 - darkness).cbrt(),
-            then: None,
-        });
+        self.wipe = (darkness > 0.0).then(|| Wipe::fade_in((1.0 - darkness).cbrt()));
         ending.arrived = true;
         self.ending = Some(ending);
         self.panel.held_back = None;
@@ -1434,6 +1438,7 @@ impl MenuArt {
         if ease <= 0.0 || clock == SpeedrunClock::Off {
             return;
         }
+        self.draw_version(image, save, ease);
         let away = 300.0 * (1.0 - cube_out(ease));
         let mut at = vec2(80.0 - away, 1000.0);
         match clock {
@@ -1450,6 +1455,17 @@ impl MenuArt {
             }
             SpeedrunClock::Off => unreachable!(),
         }
+    }
+
+    /// The game's version at the bottom right, under the badge of assist or
+    /// variant mode. Like the clock, it is for those who time their runs.
+    /// `ease` is how far it has slid in.
+    pub(crate) fn draw_version(&self, image: &mut Image, save: &SaveData, ease: f32) {
+        let clock = self.console.settings.borrow().speedrun_clock;
+        if ease <= 0.0 || clock == SpeedrunClock::Off {
+            return;
+        }
+        let away = 300.0 * (1.0 - cube_out(ease));
         let mut at = vec2(1820.0 + away, 1020.0);
         let mut ink = Ink::outlined(WHITE).scale(0.5);
         if save.assist_mode || save.variant_mode {
@@ -1597,8 +1613,10 @@ impl ChapterEntry {
         let confirm = input.pressed.has(Button::Confirm);
         match &mut self.screen {
             EntryScreen::Card(card, _) => {
-                // LevelEnter resumes one tick after the postcard routine returns.
-                if self.elapsed >= 1.0 && card.update(confirm, steps) {
+                // LevelEnter asks for its second of black in the first tick,
+                // waits from the second on, and adds the card a tick before
+                // the card's own routine begins, in the 63rd.
+                if self.elapsed > 1.0 + 2.5 * DELTA && card.update(confirm, steps) {
                     self.screen = EntryScreen::CardFinished;
                 }
                 true
@@ -1878,6 +1896,30 @@ mod ending_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install in CELESTE_GAME"]
+    fn the_version_shows_at_the_bottom_right_to_those_with_a_clock() {
+        let content = content();
+        let languages = Languages::load(&content.root().join("Dialog")).unwrap();
+        let art = MenuArt::load(&content, languages.select("english")).unwrap();
+        let file = save(AreaKey::new(8, AreaMode::Normal));
+        let lit = |ease: f32| -> Vec<(usize, usize)> {
+            let mut image = blank();
+            art.draw_version(&mut image, &file, ease);
+            let pixels = image.rgba.as_chunks::<4>().0.iter().enumerate();
+            let lit = pixels.filter(|(_, pixel)| pixel[3] > 0);
+            lit.map(|(index, _)| (index % CANVAS.0, index / CANVAS.0)).collect()
+        };
+        art.console.settings.borrow_mut().speedrun_clock = SpeedrunClock::Off;
+        assert!(lit(1.0).is_empty());
+        art.console.settings.borrow_mut().speedrun_clock = SpeedrunClock::File;
+        assert!(lit(0.0).is_empty());
+        let places = lit(1.0);
+        let (x, y) = (1820 * CANVAS.0 / 1920, 1020 * CANVAS.1 / 1080);
+        assert!(places.len() > 200, "{}", places.len());
+        assert!(places.iter().all(|at| at.0.abs_diff(x) < 100 && at.1.abs_diff(y) < 40));
     }
 
     #[test]

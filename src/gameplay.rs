@@ -41,7 +41,7 @@ use crate::dialog::{
     self, Color, Glyph, Language, Layout, Metrics, MiniTextbox, Node, Portrait, Text, Textbox,
 };
 use crate::entities::{
-    Direction, Effect, Entities, Fixture, FixtureKind, Object, Refill, Strawberry, Train, Visitor,
+    Direction, Effect, Entities, Fixture, FixtureKind, Object, Refill, SpikeArt, Strawberry, TENTACLE_CLIPS, Train, Visitor,
 };
 use crate::epilogue::{self, Epilogue, Flutterbirds};
 use crate::farewell::{self, Farewell};
@@ -3819,6 +3819,8 @@ impl Level {
         let player = view.as_ref();
         let random = &mut self.climb.sky.random;
         hazards.update(&mut place.solids, player, camera, clock, &dash_blocks, random, &mut effects);
+        // Crush blocks take their spikes along at once.
+        place.entities.follow_platforms(&place.solids);
         self.apply_hazards(effects);
 
         // These entity turns pause during transitions and engine freezes. On the
@@ -9278,6 +9280,7 @@ impl Level {
             self.weather.finish_transition();
             self.scenery.finish_transition();
             self.place.actors.leaving = None;
+            self.place.leaving = None;
             self.tutorials.arrive();
         }
         self.settle_weather(true);
@@ -10892,6 +10895,12 @@ impl Level {
         }
     }
 
+    /// The room that the view moves out of now.
+    fn leaving(&self) -> Option<&Leaving> {
+        let leaving = self.place.leaving.as_ref();
+        leaving.filter(|_| matches!(self.transition, Some(Transition::Moving(_))))
+    }
+
     fn draw_entities(&self, frame: &mut Frame) {
         let hides_booster = matches!(&self.place.story,
             Some(Story::Farewell(story)) if story.hides_booster());
@@ -10900,7 +10909,8 @@ impl Level {
                 self.draw_traversal(frame, object);
             }
         }
-        for object in self.place.entities.objects() {
+        let leaving = self.leaving().map_or(&[][..], |it| it.entities.objects());
+        for object in leaving.iter().chain(self.place.entities.objects()) {
             match object {
                 Object::Fixture(fixture) if fixture.shown => self.draw_fixture(frame, fixture),
                 Object::Fixture(_) => {}
@@ -10963,25 +10973,48 @@ impl Level {
         let (left, top) = (rect.x as f32, rect.y as f32);
         let (right, bottom) = (rect.right() as f32, rect.bottom() as f32);
         match &fixture.kind {
-            FixtureKind::Spikes { style } => {
-                // One image for each tile, sunk a pixel into the wall.
-                let (name, at, origin) = match fixture.direction {
-                    Direction::Up => ("up", (left + 4.0, bottom + 1.0), (0.5, 1.0)),
-                    Direction::Down => ("down", (left + 4.0, top - 1.0), (0.5, 0.0)),
-                    Direction::Left => ("left", (right + 1.0, top + 4.0), (1.0, 0.5)),
-                    Direction::Right => ("right", (left - 1.0, top + 4.0), (0.0, 0.5)),
+            FixtureKind::Spikes { art } => {
+                // Sunk a pixel into the wall.
+                let (name, at, origin, turns) = match fixture.direction {
+                    Direction::Up => ("up", (left, bottom + 1.0), (0.5, 1.0), 0),
+                    Direction::Down => ("down", (left, top - 1.0), (0.5, 0.0), 2),
+                    Direction::Left => ("left", (right + 1.0, top), (1.0, 0.5), 3),
+                    Direction::Right => ("right", (left - 1.0, top), (0.0, 0.5), 1),
                 };
-                let name = format!("danger/spikes/{style}_{name}00");
-                let along_x = matches!(fixture.direction, Direction::Up | Direction::Down);
-                let length = if along_x { rect.width } else { rect.height };
-                for offset in (0..length).step_by(TILE_SIZE as usize) {
-                    let offset = offset as f32;
-                    let step = if along_x {
-                        (offset, 0.0)
-                    } else {
-                        (0.0, offset)
-                    };
-                    self.draw_named(frame, &name, (at.0 + step.0, at.1 + step.1), origin, 0);
+                let along = |by: f32| match fixture.direction {
+                    Direction::Up | Direction::Down => (at.0 + by, at.1),
+                    Direction::Left | Direction::Right => (at.0, at.1 + by),
+                };
+                match art {
+                    SpikeArt::Tiles { style, picks } => {
+                        let name = format!("danger/spikes/{style}_{name}");
+                        let images: Vec<_> = self.atlas.frames(&name).collect();
+                        for (tile, pick) in picks.iter().enumerate() {
+                            let image = (pick * images.len() as f64) as usize;
+                            let Some(sprite) = images.get(image) else {
+                                continue;
+                            };
+                            let (x, y) = along((tile as f32 + 0.5) * TILE_SIZE as f32);
+                            let origin =
+                                (sprite.width as f32 * origin.0, sprite.height as f32 * origin.1);
+                            self.draw_sprite(frame, sprite, Point { x, y }, origin, ONE, 0);
+                        }
+                    }
+                    SpikeArt::Tentacles(tentacles) => {
+                        let played = (self.clock as f32 * DELTA / 0.08) as usize;
+                        for tentacle in tentacles {
+                            let (first, count) = TENTACLE_CLIPS[tentacle.clip];
+                            let image = first + (tentacle.frame + played) % count;
+                            let Some(sprite) = self.atlas.frame("danger/tentacles", image) else {
+                                continue;
+                            };
+                            let (x, y) = along(tentacle.along);
+                            let middle = (sprite.width as f32 / 2.0, sprite.height as f32 / 2.0);
+                            let side = if tentacle.flipped { -1.0 } else { 1.0 };
+                            let scale = Point { x: side, y: 1.0 };
+                            self.draw_sprite(frame, sprite, Point { x, y }, middle, scale, turns);
+                        }
+                    }
                 }
             }
             FixtureKind::Spring { .. } => {
@@ -12150,75 +12183,167 @@ impl Level {
         }
     }
 
-    /// Spinners, crush blocks and the barriers of the core.
+    /// Spinners, crush blocks and the barriers of the core. Those of the room
+    /// before stay until the view has moved on.
     fn draw_hazards(&self, frame: &mut Frame) {
-        let area = self.area().id;
-        let is_dust = self.place.hazards.has_dust();
-        let crystal = match area {
+        if let Some(Leaving { hazards, platforms, .. }) = self.leaving() {
+            self.draw_spinners(frame, hazards, false);
+            self.draw_hazard_blocks(frame, hazards, platforms, false);
+        }
+        self.draw_spinners(frame, &self.place.hazards, true);
+        let platforms = self.place.solids.platforms();
+        self.draw_hazard_blocks(frame, &self.place.hazards, platforms, true);
+    }
+
+    /// `is_here`: these are of the current room.
+    fn draw_spinners(&self, frame: &mut Frame, hazards: &Hazards, is_here: bool) {
+        let (left, top) = self.view();
+        let is_near = |at: Point| {
+            let (x, y) = (at.x - left as f32, at.y - top as f32);
+            x > -24.0 && y > -24.0 && x < WIDTH as f32 + 24.0 && y < HEIGHT as f32 + 24.0
+        };
+        if hazards.has_dust() {
+            let near: Vec<_> = hazards.spinner_positions().filter(|it| is_near(it.2)).collect();
+            if !near.is_empty() {
+                self.draw_dust(frame, &near, is_here);
+            }
+            return;
+        }
+        let near: Vec<_> = hazards.crystals().filter(|it| is_near(it.0)).collect();
+        if !near.is_empty() {
+            self.draw_crystals(frame, &near);
+        }
+        let name = match self.area().id {
+            10 => "danger/starfish",
+            _ => "danger/blade",
+        };
+        let count = self.atlas.frames(name).count().max(1);
+        for (_, kind, at, _) in hazards.spinner_positions() {
+            if kind != HazardKind::Spinner && is_near(at) {
+                let image = match self.area().id {
+                    10 => 0,
+                    _ => (self.clock / 5) as usize % count,
+                };
+                self.draw_scaled(frame, (name, image), at, (0.5, 0.5), (1.0, 1.0), 0.0, 1.0);
+            }
+        }
+    }
+
+    /// Crystals have a black outline behind them all, then what joins those that
+    /// are close together, and then their quarters.
+    fn draw_crystals(&self, frame: &mut Frame, crystals: &[(Point, &hazards::Crystal)]) {
+        let color = match self.area().id {
             5 => "red",
             6 => "purple",
             9 if !self.place.hazards.cold() => "red",
             10 => "white",
             _ => "blue",
         };
-        let middle = (0.5, 0.5);
-        let (left, top) = self.view();
-        let is_near = |at: Point| {
-            let (x, y) = (at.x - left as f32, at.y - top as f32);
-            x > -24.0 && y > -24.0 && x < WIDTH as f32 + 24.0 && y < HEIGHT as f32 + 24.0
-        };
-        let near: Vec<_> = self.place.hazards.spinner_positions()
-            .filter(|it| is_near(it.2))
-            .collect();
-        if is_dust && !near.is_empty() {
-            self.draw_dust(frame, &near);
-        } else {
-            // First what joins crystals that are close together.
-            for (index, (id, kind, at, _)) in near.iter().enumerate() {
-                for (_, other_kind, other, _) in &near[index + 1..] {
-                    let apart = vec2(other.x - at.x, other.y - at.y).length();
-                    if *kind == HazardKind::Spinner && *other_kind == HazardKind::Spinner && apart < 24.0 {
-                        let between = Point {
-                            x: (at.x + other.x) / 2.0,
-                            y: (at.y + other.y) / 2.0,
-                        };
-                        let name = format!("danger/crystal/bg_{crystal}");
-                        let count = self.atlas.frames(&name).count().max(1);
-                        let image = *id as usize % count;
-                        self.draw_framed(frame, (&name, image), between, middle, false);
-                    }
-                }
+        let (name, join_name) = (
+            format!("danger/crystal/fg_{color}"),
+            format!("danger/crystal/bg_{color}"),
+        );
+        let images: Vec<_> = self.atlas.frames(&name).collect();
+        let joins: Vec<_> = self.atlas.frames(&join_name).collect();
+        if images.is_empty() || joins.is_empty() {
+            return;
+        }
+        // The white ones take on a colour that moves across the chapter.
+        let tint = |at: Point| {
+            if color != "white" {
+                return [1.0; 4];
             }
-            for (id, kind, at, _) in &near {
-                let (name, image) = match kind {
-                    HazardKind::Spinner => (format!("danger/crystal/fg_{crystal}"), *id),
-                    _ if area == 10 => ("danger/starfish".to_owned(), 0),
-                    _ => ("danger/blade".to_owned(), (self.clock / 5) as i32),
+            const SPAN: f32 = 280.0;
+            let along = (vec2(at.x, at.y).length() + self.now * 50.0) % SPAN / SPAN;
+            let hue = 0.4 + runtime::calc::yo_yo(along) * 0.4;
+            let color = runtime::calc::hsv_to_color(hue, 0.4, 0.9);
+            [color.r, color.g, color.b, 255].map(|part| f32::from(part) / 255.0)
+        };
+        let mut layer = Frame::default();
+        layer.clear([0; 4]);
+        let mut quarters = Vec::with_capacity(crystals.len());
+        for &(at, crystal) in crystals {
+            // The same numbers as the original's, each time it is drawn anew.
+            let mut random = Random::new(crystal.seed);
+            quarters.push((at, crystal, images[random.below(images.len())]));
+            for join in &crystal.joins {
+                let sprite = joins[random.below(joins.len())];
+                let at = Point {
+                    x: at.x + join.x,
+                    y: at.y + join.y,
                 };
-                let count = self.atlas.frames(&name).count().max(1);
-                let image = (name.as_str(), image as usize % count);
-                self.draw_scaled(frame, image, *at, middle, (1.0, 1.0), 0.0, 1.0);
+                let brush = Brush {
+                    at: (at.x, at.y),
+                    origin: (sprite.width as f32 / 2.0, sprite.height as f32 / 2.0),
+                    angle: random.below(4) as f32 * FRAC_PI_2,
+                    tint: tint(at),
+                    ..Brush::default()
+                };
+                self.paint(&mut layer, sprite, brush);
             }
         }
-        for entity in &self.map.rooms[self.room].entities {
-            let look = match entity.name.as_str() {
-                "crushBlock" => [0x62, 0x22, 0x2b, 255],
-                "iceBlock" => [0x3a, 0x7d, 0xa8, 200],
-                "fireBarrier" => [0xc2, 0x32, 0x1d, 200],
-                _ => continue,
-            };
-            let id = self.place.hazards.platform_id(entity.id);
-            let Some(platform) = id.and_then(|id| self.place.solids.platform(id)).filter(|it| it.collidable) else {
+        for (at, crystal, sprite) in quarters {
+            for ((x, y), grows) in hazards::QUARTERS.into_iter().zip(crystal.quarters) {
+                if !grows {
+                    continue;
+                }
+                // Quarters of 14 pixels, which overlap in the middle.
+                let from = |side: i32| if side < 0 { 0 } else { 10 };
+                let origin = |side: i32| if side < 0 { 12.0 } else { 2.0 };
+                let brush = Brush {
+                    at: (at.x, at.y),
+                    origin: (origin(x), origin(y)),
+                    tint: tint(at),
+                    ..Brush::default()
+                };
+                let quarter = piece(sprite, (from(x), from(y)), (14, 14));
+                self.paint(&mut layer, &quarter, brush);
+            }
+        }
+        // One outline around them all looks the same as one around each, as they
+        // all lie behind all of the crystals.
+        let covers = |index: usize| layer.pixels[index][3] > 0;
+        for (index, &pixel) in layer.pixels.iter().enumerate() {
+            let (x, y) = (index % WIDTH, index / WIDTH);
+            if pixel[3] == 255 {
+                frame.pixels[index] = pixel;
+                continue;
+            }
+            if x > 0 && covers(index - 1)
+                || x + 1 < WIDTH && covers(index + 1)
+                || y > 0 && covers(index - WIDTH)
+                || y + 1 < HEIGHT && covers(index + WIDTH)
+            {
+                frame.pixels[index] = [0, 0, 0, 255];
+            }
+            runtime::blend(&mut frame.pixels[index], pixel);
+        }
+    }
+
+    fn draw_hazard_blocks(
+        &self,
+        frame: &mut Frame,
+        hazards: &Hazards,
+        platforms: &[solids::Platform],
+        is_here: bool,
+    ) {
+        let (left, top) = self.view();
+        for (kind, id) in hazards.blocks() {
+            let platform = platforms.iter().find(|it| it.id == id);
+            let Some(platform) = platform.filter(|it| it.collidable) else {
                 continue;
             };
             let rect = platform.rect;
-            if entity.name == "crushBlock" {
-                let [r, g, b, _] = look;
-                let inside = solids::Rect::new(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4);
-                self.fill_world(frame, inside, [r, g, b], 1.0);
-                self.draw_crush_block(frame, platform);
-                continue;
-            }
+            let look = match kind {
+                HazardKind::CrushBlock => {
+                    if let Some(art) = hazards.crush_art(id) {
+                        self.draw_crush_block(frame, rect, &art, is_here);
+                    }
+                    continue;
+                }
+                HazardKind::IceBlock => [0x3a, 0x7d, 0xa8, 200],
+                _ => [0xc2, 0x32, 0x1d, 200],
+            };
             for y in rect.y..rect.bottom() {
                 for x in rect.x..rect.right() {
                     frame.blend(x - left, y - top, look);
@@ -12227,41 +12352,85 @@ impl Level {
         }
     }
 
-    /// Eight pixels of the image's rim at each side, over a plain middle.
-    fn draw_crush_block(&self, frame: &mut Frame, platform: &solids::Platform) {
-        let rect = platform.rect;
-        let Some((rim, face, image)) = self.place.hazards.crush_art(platform.id) else {
+    /// A plain middle with a face on it, and around that a rim of tiles with a
+    /// black outline. The side that the block goes towards is lit.
+    fn draw_crush_block(
+        &self,
+        frame: &mut Frame,
+        rect: solids::Rect,
+        art: &hazards::CrushArt,
+        is_here: bool,
+    ) {
+        let inside = solids::Rect::new(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4);
+        self.fill_world(frame, inside, [0x62, 0x22, 0x2b], 1.0);
+        // At rest, the face leans towards a player who touches the block.
+        let player = to_solids(self.player.hitbox());
+        let leans = |x, y| is_here && self.is_up() && rect.offset(x, y).overlaps(player);
+        let lean = match art.lit {
+            None if leans(-1, 0) => (-1.0, 0.0),
+            None if leans(1, 0) => (1.0, 0.0),
+            None if leans(0, -1) => (0.0, -1.0),
+            _ => (0.0, 0.0),
+        };
+        let center = (
+            rect.x as f32 + rect.width as f32 / 2.0 + lean.0,
+            rect.y as f32 + rect.height as f32 / 2.0 + lean.1,
+        );
+        let face = format!("objects/crushblock/{}", art.face.0);
+        self.draw_centered(frame, (&face, art.face.1), center, 0.0, [1.0; 4]);
+        let Some(sprite) = self.atlas.frame("objects/crushblock/block", art.look) else {
             return;
         };
-        let center = ((rect.x + rect.width / 2) as f32, (rect.y + rect.height / 2) as f32);
-        let face = format!("objects/crushblock/{face}");
-        self.draw_centered(frame, (&face, image), center, 0.0, [1.0; 4]);
-        let Some(sprite) = self.atlas.frame("objects/crushblock/block", rim) else {
-            return;
-        };
-        let part = |at: i32, length: i32| match at {
-            0 => 0,
-            _ if at == length / TILE_SIZE - 1 => 3,
-            _ => 1 + at % 2,
-        };
-        for row in 0..rect.height / TILE_SIZE {
-            for column in 0..rect.width / TILE_SIZE {
-                if row > 0 && row + 1 < rect.height / TILE_SIZE
-                    && column > 0 && column + 1 < rect.width / TILE_SIZE
-                {
-                    continue;
+        let (last_column, last_row) = (rect.width / TILE_SIZE - 1, rect.height / TILE_SIZE - 1);
+        let mut put = |(column, row): (i32, i32), part: (i32, i32)| {
+            let from = (part.0 * TILE_SIZE, part.1 * TILE_SIZE);
+            let tile = piece(sprite, from, (TILE_SIZE, TILE_SIZE));
+            let at = (
+                (rect.x + column * TILE_SIZE) as f32,
+                (rect.y + row * TILE_SIZE) as f32,
+            );
+            let side = |at: i32, last: i32| match at {
+                0 => -1.0,
+                _ if at == last => 1.0,
+                _ => 0.0,
+            };
+            let (x, y) = (side(column, last_column), side(row, last_row));
+            for (x, y, tint) in [(x, 0.0, BLACK), (0.0, y, BLACK), (0.0, 0.0, [1.0; 4])] {
+                if tint != BLACK || (x, y) != (0.0, 0.0) {
+                    let brush = Brush {
+                        at: (at.0 + x, at.1 + y),
+                        tint,
+                        ..Brush::default()
+                    };
+                    self.paint(frame, &tile, brush);
                 }
-                let from = (
-                    part(column, rect.width) * TILE_SIZE,
-                    part(row, rect.height) * TILE_SIZE,
-                );
-                let piece = piece(sprite, from, (TILE_SIZE, TILE_SIZE));
-                let at = Point {
-                    x: (rect.x + column * TILE_SIZE) as f32,
-                    y: (rect.y + row * TILE_SIZE) as f32,
-                };
-                self.draw_sprite(frame, &piece, at, (0.0, 0.0), ONE, 0);
             }
+            use hazards::Direction as Side;
+            let light = match art.lit {
+                Some(Side::Left) if x < 0.0 => ("left", (0, part.1)),
+                Some(Side::Right) if x > 0.0 => ("right", (0, part.1)),
+                Some(Side::Up) if y < 0.0 => ("top", (part.0, 0)),
+                Some(Side::Down) if y > 0.0 => ("bottom", (part.0, 0)),
+                _ => return,
+            };
+            let name = format!("objects/crushblock/lit_{}", light.0);
+            self.draw_part(frame, &name, light.1, at, [1.0; 4]);
+        };
+        for (column, x) in [(0, 0), (last_column, 3)] {
+            for (row, y) in [(0, 0), (last_row, 3)] {
+                put((column, row), (x, y));
+            }
+        }
+        // The same order in which the tiles were chosen.
+        let mut rim = art.rim.iter().copied();
+        let mut next = || rim.next().unwrap_or(1);
+        for column in 1..last_column {
+            put((column, 0), (next(), 0));
+            put((column, last_row), (next(), 3));
+        }
+        for row in 1..last_row {
+            put((0, row), (0, next()));
+            put((last_column, row), (3, next()));
         }
     }
 
@@ -15531,6 +15700,13 @@ impl Game for Level {
             self.screen_wipe.update();
         }
         self.step(input);
+        if let Some(Story::Epilogue(story)) = &self.place.story
+            && story.is_wiping()
+        {
+            // Whoever is quick reaches the cabin's door before the circle that
+            // the level opens with has let go of the screen.
+            self.screen_wipe.cancel();
+        }
         self.climb.sky.show_dust(self.place.hazards.has_dust());
         // Shapes are taken as the room is about to be drawn.
         self.update_badelines();
@@ -15852,6 +16028,11 @@ impl Game for Level {
         // mirror and OpenFromWhite and before credits, pause background and HUD.
         self.color_grade
             .render(&mut frame.pixels, self.save.session().color_grade.as_deref());
+        // `HudRenderer`: the shade behind the pause menu comes before all of the
+        // interface, and must not wipe out what a scene has drawn on it.
+        if let Some(menu) = &self.pause {
+            menu.draw_background(frame);
+        }
         if let Some(credits) = &self.credits {
             // CS07_Credits.Render: the black fill, the centre row of the GUI
             // gradient, the scene fade and the roll. A pause hides the
@@ -15866,9 +16047,6 @@ impl Game for Level {
                 self.pause.is_some(),
             );
         }
-        if let Some(menu) = &self.pause {
-            menu.draw_background(frame);
-        }
         for lookout in &self.place.lookouts {
             if let Some(hud) = &lookout.hud {
                 hud.draw(self, lookout, frame);
@@ -15878,6 +16056,8 @@ impl Game for Level {
         // would show again.
         if let Some(Story::Epilogue(story)) = &self.place.story {
             story.draw_with(|cast| self.interface.draw_party_end(frame, &cast));
+            self.art
+                .draw_version(frame.hud(), &self.save, story.version_alpha());
         }
         self.draw_cafe_hud(frame);
         let ending = match &self.place.story {
@@ -15902,6 +16082,10 @@ impl Game for Level {
             self.live_hud.draw(frame, &self.art, &self.save);
         }
         match &self.pause {
+            // The credits open it amid their own update, too late for the scene
+            // to take it in. It shows from the next tick on, and that one can
+            // already skip the credits.
+            Some(menu) if self.credits.is_some() && menu.is_new() => {}
             // Words and prompts hide behind it, as in the original.
             Some(menu) => menu.draw_with_shade(frame, if ending.is_some() { 0.5 } else { 0.0 }),
             // The credits hide the ordinary HUD.
@@ -16004,6 +16188,14 @@ fn grip(player: &Player) -> Grip {
     } else {
         Grip::Feet
     }
+}
+
+/// What still shows of a room as the view moves out of it. None of it does
+/// anything any more: the original does not update it either.
+struct Leaving {
+    hazards: Hazards,
+    entities: Entities,
+    platforms: Vec<solids::Platform>,
 }
 
 /// How the player comes into a room.
@@ -16605,6 +16797,8 @@ struct Place {
     flock: Flutterbirds,
     /// Farewell's story of that room, until the player has arrived.
     leaving_story: Option<Farewell>,
+    /// The spinners, blocks and spikes of the room before, for the same time.
+    leaving: Option<Leaving>,
     /// How far the player's image lowers their hands.
     hands_offset: f32,
     wind: Vec2,
@@ -16759,7 +16953,7 @@ impl Place {
         let flock = Flutterbirds::load(room, &mut sample(&mut visual));
         let mut birds = FlingBirds::load(room, visitor.place().x);
         birds.trails = company.trails;
-        let entities = Entities::load(room, save, &mut solids, company.train);
+        let mut entities = Entities::load(room, save, &mut solids, company.train);
         let setup = puffers::Setup {
             walks_in: company.is_transition,
             lightning_off,
@@ -16771,8 +16965,7 @@ impl Place {
                 resort::place_solid_decal(decal, room.bounds, &mut solids);
             }
         }
-        // After all other platforms, which spinners fix themselves to. Spikes
-        // on a crush block or a barrier of the core therefore stay behind.
+        // After all other platforms, which spinners fix themselves to.
         let hazards = Hazards::load(
             room,
             session.area.id,
@@ -16783,14 +16976,16 @@ impl Place {
             lightning_off,
         )
         .map_err(|e| format!("room {}: {e}", room.name))?;
-        // Last, as nothing can be fixed to a wall that is not up yet.
-        let walks_in = company.is_transition;
         // Reflection's story has its own copy of the only others, and takes
         // them away in a scene.
         let stars = match session.area.id {
             6 => StarJump::default(),
             _ => StarJump::load(room, &mut solids),
         };
+        // Now that every platform that can move is there.
+        entities.attach(&solids);
+        // Last, as nothing can be fixed to a wall that is not up yet.
+        let walks_in = company.is_transition;
         let boundaries = Boundaries::load(room, walks_in, &mut solids);
         let actors =
             actors::Actors::load(room, session, &solids, &boundaries, visitor.place(), visual);
@@ -16832,6 +17027,7 @@ impl Place {
             flock,
             leaving_birds: FlingBirds::default(),
             leaving_story: None,
+            leaving: None,
             bounds: room.bounds,
             is_space: room.space,
             torches,
@@ -16848,9 +17044,9 @@ impl Place {
         visitor: &Player,
         company: Company,
     ) -> Result<(), String> {
-        let old: Vec<PlatformId> = self.solids.platforms().iter().map(|it| it.id).collect();
-        for id in old {
-            self.solids.remove(id);
+        let platforms = self.solids.platforms().to_vec();
+        for platform in &platforms {
+            self.solids.remove(platform.id);
         }
         let empty = solids::World::new(solids::TileMap::new(&[], &[]));
         let solids = std::mem::replace(&mut self.solids, empty);
@@ -16860,6 +17056,11 @@ impl Place {
         if is_transition {
             self.hazards.bring_sandwich_lava(&before.hazards);
             self.actors.leaving = Some(before.actors.props);
+            self.leaving = Some(Leaving {
+                hazards: before.hazards,
+                entities: before.entities,
+                platforms,
+            });
         }
         Ok(())
     }
@@ -24899,6 +25100,138 @@ mod tests {
         level.respawn();
         assert_eq!(singing(&level), 6);
         assert!(start("1-ForsakenCity", None, None).place.flock.birds().is_empty());
+    }
+
+    /// Everything that a frame shows, at the size of the interface.
+    fn screen(level: &Level) -> Vec<[u8; 4]> {
+        let mut frame = Frame::default();
+        level.draw(&mut frame);
+        frame.hud();
+        frame.with_hud().unwrap().rgba.as_chunks::<4>().0.to_vec()
+    }
+
+    /// Dashes into the crush block of Reflection's B-Side that has spikes on
+    /// top, as the player does there.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn spikes_move_with_a_real_kevin() {
+        let mut level = start("6H-Reflection", Some("a-03"), None);
+        let spikes = |level: &Level| {
+            let fixtures = level.place.entities.spikes().map(|(_, rect)| rect);
+            fixtures.min_by_key(|it| (it.x - 400).abs() + (it.y + 859).abs()).unwrap()
+        };
+        let at_home = |id: &PlatformId| {
+            let rect = level.place.solids.platform(*id).unwrap().rect;
+            (rect.x, rect.y) == (400, -856)
+        };
+        let id = level.place.hazards.blocks().map(|(_, id)| id).find(at_home).unwrap();
+        let block = |level: &Level| level.place.solids.platform(id).unwrap().rect;
+        let home = block(&level);
+        assert_eq!((spikes(&level).x, spikes(&level).bottom()), (400, -856));
+        level.player.set_position((394, -820));
+        level.player.refill_dash();
+        let mut moved = 0;
+        play(&mut level, "1 right dash\n70\n", |level| {
+            let (block, spikes) = (block(level), spikes(level));
+            assert_eq!((spikes.x, spikes.bottom()), (block.x, block.y));
+            moved = moved.max((block.x - home.x).abs() + (block.y - home.y).abs());
+        });
+        assert!(moved >= 16, "the block only moved {moved} pixels");
+    }
+
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn all_spikes_of_the_game_have_art() {
+        let (_, content) = content();
+        let atlas = Atlas::load(&content.atlases().join("Gameplay.meta"), AtlasFormat::Packed).unwrap();
+        let mut styles = std::collections::BTreeSet::new();
+        for (area, map) in [(1, "1-ForsakenCity"), (4, "4-GoldenRidge"), (5, "5-MirrorTemple"), (6, "6H-Reflection"), (7, "7-Summit")] {
+            let level = start(map, None, None);
+            for room in &level.map.rooms {
+                let mut world = collision(&level.map);
+                let entities = Entities::load(room, &level.save, &mut world, Train::default());
+                for object in entities.objects() {
+                    if let Object::Fixture(Fixture { kind: FixtureKind::Spikes { art }, direction, .. }) = object
+                        && let SpikeArt::Tiles { style, .. } = art
+                    {
+                        let side = format!("{direction:?}").to_lowercase();
+                        let images = atlas.frames(&format!("danger/spikes/{style}_{side}")).count();
+                        assert!(images > 0, "{map} {}: {style} {side}", room.name);
+                        styles.insert((area, style.clone()));
+                    }
+                }
+            }
+        }
+        assert!(styles.contains(&(4, "cliffside".into())));
+        assert!(styles.contains(&(6, "reflection".into())) && !styles.contains(&(6, "default".into())));
+        assert!(styles.contains(&(7, "outline".into())));
+    }
+
+    /// The view scrolls past what the old room had. It must not vanish before.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn crystals_of_the_old_room_stay_while_the_view_leaves_it() {
+        let mut level = start("6H-Reflection", Some("a-06"), None);
+        play(&mut level, "30\n", |_| {});
+        // Back to the room on the left.
+        let edge = level.place.bounds.x;
+        let next = level.map.rooms.iter().position(|room| room.name == "a-05").unwrap();
+        assert_eq!(level.camera.x, edge as f32);
+        let y = level.player.position().1;
+        level.player.set_position((edge + 4, y));
+        let near = |level: &Level| {
+            let left = level.camera.x;
+            let crystals = level.place.hazards.crystals();
+            crystals.filter(|(at, _)| at.x > left && at.x < left + 300.0).count()
+        };
+        assert!(near(&level) > 5, "the test needs crystals at the edge");
+        let random = level.climb.sky.random.clone().next();
+        level.enter(next, body(level.player.hitbox()), (edge - 8, y));
+        assert_eq!(level.climb.sky.random.clone().next(), random);
+        assert!(level.leaving().is_some());
+        let kept = screen(&level);
+        let leaving = level.place.leaving.take();
+        let gone = screen(&level);
+        level.place.leaving = leaving;
+        let differs = kept.iter().zip(&gone).filter(|(a, b)| a != b).count();
+        assert!(differs > 20_000, "the old room only covers {differs} pixels");
+        for _ in 0..200 {
+            if !matches!(level.transition, Some(Transition::Moving(_))) {
+                break;
+            }
+            level.tick(&Input::default());
+        }
+        assert!(level.place.leaving.is_none() && level.transition.is_none());
+    }
+
+    /// A level draws only its newest wipe, and that from the tick it is made.
+    #[test]
+    #[ignore = "needs a Celeste install"]
+    fn the_cabin_door_takes_the_place_of_the_circle_and_never_uncovers_the_cabin() {
+        let mut level = open("8-Epilogue", None, None);
+        play(&mut level, "60\n", |_| {});
+        let is_black = |pixel: &[u8; 4]| pixel[..3] == [0; 3];
+        let black = |level: &Level| screen(level).iter().filter(|it| is_black(it)).count();
+        let total = 1920 * 1080;
+        assert!(black(&level) > total / 2, "the circle is still small");
+        let Some(Story::Epilogue(story)) = &mut level.place.story else {
+            panic!("the Epilogue has a story");
+        };
+        assert!(story.begin(triggers::Event::EpilogueDoor, 100.0));
+        level.tick(&Input::default());
+        level.tick(&Input::default());
+        assert!(black(&level) < total / 2, "the circle still covers the cabin");
+        let mut ticks = 0;
+        while room_name(&level) == "outside" {
+            level.tick(&Input::default());
+            ticks += 1;
+            assert!(ticks < 200, "the door never led anywhere");
+        }
+        // The fade has ended, and the next one starts from black.
+        for tick in 0..3 {
+            assert_eq!(black(&level), total, "the cabin shows on tick {tick}");
+            level.tick(&Input::default());
+        }
     }
 
     /// The Epilogue has one way in, the player's own walk, and only at its true start. After it nobody walks the player

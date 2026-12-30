@@ -394,10 +394,43 @@ impl Dust {
     }
 }
 
+/// How a crush block looks now.
+pub(crate) struct CrushArt<'a> {
+    /// Its number in `objects/crushblock/block`.
+    pub look: usize,
+    /// See [`CrushBlock::rim`].
+    pub rim: &'a [i32],
+    /// Atlas image and frame of the face.
+    pub face: (&'static str, usize),
+    /// The side that glows, which is the one it goes towards.
+    pub lit: Option<Direction>,
+}
+
+/// What a crystal is made of. It draws its images from a random seed of its own,
+/// so that it always grows back the same.
+#[derive(Clone, Debug)]
+pub struct Crystal {
+    pub seed: i32,
+    /// Whether it has its top left, top right, bottom right and bottom left
+    /// quarter. Those inside the terrain do not grow.
+    pub quarters: [bool; 4],
+    /// Where it grows together with others close by, from its own middle. Of two
+    /// crystals the one on the left holds the join.
+    pub joins: Vec<Point>,
+}
+
+/// The corner that the images of a crystal's quarters lie in, in the order that
+/// [`Crystal::quarters`] has.
+pub const QUARTERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
+
 #[derive(Clone, Debug)]
 struct StaticSpinner {
     id: i32,
     position: Point,
+    /// None for a dust creature.
+    crystal: Option<Crystal>,
+    /// The map has it fixed to a block, whether or not there is one.
+    attaches: bool,
     style: SpinnerStyle,
     color: CrystalColor,
     attachment: Option<Attachment>,
@@ -469,6 +502,9 @@ struct CrushBlock {
     axes: CrushAxes,
     chill_out: bool,
     giant: bool,
+    /// Which of two images each tile between its corners shows: those of the top
+    /// and bottom by turns from the left, then of both sides from the top.
+    rim: Vec<i32>,
     can_activate: bool,
     direction: Vec2,
     phase: CrushPhase,
@@ -689,6 +725,18 @@ impl Hazards {
                     let style = if result.dust_style() { SpinnerStyle::Dust } else { SpinnerStyle::Crystal };
                     let interval_offset = random.unit();
                     let has_eyes = style == SpinnerStyle::Dust && draws_eyes(&mut random);
+                    let attaches = flag("attachToSolid");
+                    let crystal = (style == SpinnerStyle::Crystal).then(|| {
+                        let tile = |(x, y): (i32, i32)| {
+                            let at = |middle: f32, side: i32| (middle + side as f32 * 4.0).floor() as i32;
+                            rect(at(position.x, x), at(position.y, y), 1, 1)
+                        };
+                        Crystal {
+                            seed: random.next(),
+                            quarters: QUARTERS.map(|side| attaches || !world.terrain().overlaps(tile(side))),
+                            joins: Vec::new(),
+                        }
+                    });
                     let mut color = match area_id {
                         5 => CrystalColor::Red,
                         6 => CrystalColor::Purple,
@@ -698,17 +746,14 @@ impl Hazards {
                     if area_id == 9 {
                         color = if core_mode == CoreMode::Cold { CrystalColor::Blue } else { CrystalColor::Red };
                     }
-                    let attachment = if flag("attachToSolid") {
-                        Attachment::find(world, &[PlatformKind::Solid], position, |at, platform| spinner_collider(at).overlaps_float(FRect::from_rect(platform)), position, false, false)
-                    } else {
-                        None
-                    };
                     Hazard::Static(StaticSpinner {
                         id,
                         position,
+                        crystal,
+                        attaches,
                         style,
                         color,
-                        attachment,
+                        attachment: None,
                         mover_enabled: true,
                         visible: false,
                         dust: Dust::new(has_eyes),
@@ -726,7 +771,6 @@ impl Hazards {
                     let rotation = percent(angle, -std::f32::consts::FRAC_PI_2, 4.712_389);
                     let length = distance(position, center);
                     let position = add(center, angle_vector(spinner_angle(rotation), length));
-                    let attachment = Attachment::find(world, BOTH, center, |at, platform| point_in_rect(at, platform), center, false, false);
                     Hazard::Rotate(RotateSpinner {
                         id,
                         style: result.spinner_style(),
@@ -738,7 +782,7 @@ impl Hazards {
                         dust: Dust::new(true),
                         moving: true,
                         falling: false,
-                        attachment,
+                        attachment: None,
                         mover_enabled: true,
                         removed: false,
                     })
@@ -778,12 +822,14 @@ impl Hazards {
                     let area = rect(position.x as i32, position.y as i32, entity.width, entity.height);
                     let platform = world.add_solid(area);
                     let chill_out = flag("chillout");
+                    let inner = (entity.width / 8 - 2).max(0) + (entity.height / 8 - 2).max(0);
                     Hazard::Crush(CrushBlock {
                         id,
                         platform,
                         axes: CrushAxes::parse(entity.attributes.text("axes")),
                         chill_out,
                         giant: chill_out && entity.width >= 48 && entity.height >= 48,
+                        rim: (0..2 * inner).map(|_| 1 + random.below(2) as i32).collect(),
                         can_activate: true,
                         direction: Vec2::ZERO,
                         phase: CrushPhase::Idle,
@@ -854,15 +900,6 @@ impl Hazards {
                     if size <= 0 || size % 4 != 0 {
                         return Err(error("trigger spikes need a positive size divisible by four"));
                     }
-                    let attachment = Attachment::find(
-                        world,
-                        BOTH,
-                        position,
-                        |at, platform| trigger_area_float(at, direction, size).overlaps(FRect::from_rect(platform)),
-                        direction.attachment_probe(position),
-                        direction == Direction::Up,
-                        true,
-                    );
                     let spikes = (0..size / 4)
                         .map(|_| {
                             random.unit();
@@ -880,12 +917,14 @@ impl Hazards {
                             }
                         })
                         .collect();
-                    Hazard::Trigger(TriggerSpikes { id, position, direction, size, spikes, attachment, mover_enabled: true, removed: false })
+                    Hazard::Trigger(TriggerSpikes { id, position, direction, size, spikes, attachment: None, mover_enabled: true, removed: false })
                 }
                 _ => continue,
             };
             result.hazards.push(hazard);
         }
+        result.attach(world);
+        result.join_crystals();
         // TrackSpinner.Awake calls OnTrackStart before the first update. Blade
         // and star variants only announce subsequent starts, so no effects are
         // lost by doing this during load.
@@ -899,6 +938,87 @@ impl Hazards {
             }
         }
         Ok(result)
+    }
+
+    /// Fixes what can be fixed to a platform. As in the original, all of the
+    /// room's platforms are there by then, whichever the map names first.
+    fn attach(&mut self, world: &World) {
+        for hazard in &mut self.hazards {
+            match hazard {
+                Hazard::Static(it) if it.attaches => {
+                    let touches = |at, platform| {
+                        spinner_collider(at).overlaps_float(FRect::from_rect(platform))
+                    };
+                    let at = it.position;
+                    it.attachment =
+                        Attachment::find(world, &[PlatformKind::Solid], at, touches, at, false, false);
+                }
+                Hazard::Rotate(it) => {
+                    it.attachment =
+                        Attachment::find(world, BOTH, it.center, point_in_rect, it.center, false, false);
+                }
+                Hazard::Trigger(it) => {
+                    let (direction, size) = (it.direction, it.size);
+                    let touches = |at, platform| {
+                        trigger_area_float(at, direction, size).overlaps(FRect::from_rect(platform))
+                    };
+                    it.attachment = Attachment::find(
+                        world,
+                        BOTH,
+                        it.position,
+                        touches,
+                        direction.attachment_probe(it.position),
+                        direction == Direction::Up,
+                        true,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn join_crystals(&mut self) {
+        let statics = self.hazards.iter().enumerate();
+        let all: Vec<(usize, Point, bool)> = statics
+            .filter_map(|(index, hazard)| match hazard {
+                Hazard::Static(it) if it.crystal.is_some() => Some((index, it.position, it.attaches)),
+                _ => None,
+            })
+            .collect();
+        for (index, hazard) in self.hazards.iter_mut().enumerate() {
+            if let Hazard::Static(it) = hazard
+                && let Some(crystal) = &mut it.crystal
+            {
+                let at = it.position;
+                crystal.joins = all
+                    .iter()
+                    .filter(|&&(other, place, attaches)| {
+                        other != index
+                            && attaches == it.attaches
+                            && place.x >= at.x
+                            && distance(place, at) < 24.0
+                    })
+                    .map(|&(_, place, _)| pt((place.x - at.x) / 2.0, (place.y - at.y) / 2.0))
+                    .collect();
+            }
+        }
+    }
+
+    /// The crystals that show, with their places, in map order.
+    pub fn crystals(&self) -> impl Iterator<Item = (Point, &Crystal)> {
+        self.hazards.iter().filter_map(|hazard| match hazard {
+            Hazard::Static(it) if it.mover_enabled => Some((it.position, it.crystal.as_ref()?)),
+            _ => None,
+        })
+    }
+
+    /// The crush blocks and the barriers of the core, in map order.
+    pub fn blocks(&self) -> impl Iterator<Item = (HazardKind, PlatformId)> + '_ {
+        self.hazards.iter().filter_map(|hazard| match hazard {
+            Hazard::Crush(it) => Some((HazardKind::CrushBlock, it.platform)),
+            Hazard::Barrier(it) => Some((it.kind, it.platform)),
+            _ => None,
+        })
     }
 
     fn dust_style(&self) -> bool {
@@ -990,12 +1110,12 @@ impl Hazards {
         }
     }
 
-    pub(crate) fn crush_art(&self, platform: PlatformId) -> Option<(usize, &'static str, usize)> {
+    pub(crate) fn crush_art(&self, platform: PlatformId) -> Option<CrushArt<'_>> {
         let block = self.hazards.iter().find_map(|hazard| match hazard {
             Hazard::Crush(block) if block.platform == platform => Some(block),
             _ => None,
         })?;
-        let rim = match block.axes {
+        let look = match block.axes {
             CrushAxes::Horizontal => 1,
             CrushAxes::Vertical => 2,
             CrushAxes::Both => 3,
@@ -1026,7 +1146,14 @@ impl Hazards {
         } else {
             ("idle_face", 0)
         };
-        Some((rim, name, image))
+        let lit = match block.direction {
+            _ if !attacking => None,
+            d if d.x < 0.0 => Some(Direction::Left),
+            d if d.x > 0.0 => Some(Direction::Right),
+            d if d.y < 0.0 => Some(Direction::Up),
+            _ => Some(Direction::Down),
+        };
+        Some(CrushArt { look, rim: &block.rim, face: (name, image), lit })
     }
 
     pub fn platform_id(&self, entity_id: i32) -> Option<PlatformId> {
@@ -2586,6 +2713,43 @@ mod tests {
             hazards.spinner_positions().collect::<Vec<_>>(),
             effects,
         );
+    }
+
+    /// Crystals grow from numbers of the room's own sequence, join their
+    /// neighbours to the right, and leave out what lies in the terrain. Those on
+    /// a crush block go with it, even if the map names it after them.
+    #[test]
+    fn crystals_join_and_ride_the_same_way_every_time() {
+        let load = |world: &mut World| {
+            let mut entities = vec![
+                entity("spinner", 1, 32.0, 32.0, 0, 0),
+                entity("spinner", 2, 48.0, 32.0, 0, 0),
+                entity("spinner", 3, 96.0, 32.0, 0, 0),
+                entity("spinner", 4, 104.0, 64.0, 0, 0),
+                entity("crushBlock", 5, 96.0, 64.0, 32, 32),
+            ];
+            entities[3].attributes.push(("attachToSolid", Value::Bool(true)));
+            Hazards::load(&room(entities), 6, CoreMode::None, world, None, false, false).unwrap()
+        };
+        let mut world = world();
+        let mut hazards = load(&mut world);
+        let looks = |hazards: &Hazards| -> Vec<(i32, Vec<(f32, f32)>)> {
+            let crystals = hazards.crystals();
+            crystals.map(|(_, it)| (it.seed, it.joins.iter().map(|at| (at.x, at.y)).collect())).collect()
+        };
+        let first = looks(&hazards);
+        let joins: Vec<usize> = first.iter().map(|(_, joins)| joins.len()).collect();
+        assert_eq!(joins, [1, 0, 0, 0]);
+        assert_eq!(first[0].1, [(8.0, 0.0)]);
+        assert!(first.iter().all(|(seed, _)| first.iter().filter(|it| it.0 == *seed).count() == 1));
+        assert_eq!(first, looks(&load(&mut self::world())));
+
+        let (_, block) = hazards.blocks().next().unwrap();
+        world.platform_mut(block).unwrap().rect.x += 10;
+        let mut clock = 0.0;
+        hazards.update(&mut world, None, camera(), tick(&mut clock), &[], &mut Random::new(0), &mut Vec::new());
+        let places: Vec<f32> = hazards.crystals().map(|(at, _)| at.x).collect();
+        assert_eq!(places, [32.0, 48.0, 96.0, 114.0]);
     }
 
     /// Crystals go on in a room change, so whoever comes in can die on one on the first

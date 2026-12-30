@@ -450,6 +450,7 @@ pub struct Audio {
     is_underwater: bool,
     /// Unlike the other snapshots, made anew for each pause, as in the game.
     pause_mix: Option<Sound>,
+    updates: u64,
 }
 
 impl Audio {
@@ -485,6 +486,7 @@ impl Audio {
             underwater: None,
             is_underwater: false,
             pause_mix: None,
+            updates: 0,
         };
         audio.initialize(output, &libraries)?;
         for bank in BANKS {
@@ -561,10 +563,17 @@ impl Audio {
 
     /// Sends this tick's changes to the mixer. Call once per tick.
     pub fn update(&mut self) -> Result<()> {
+        self.updates += 1;
         // SAFETY: `self.system` is live.
         check(unsafe { (self.fmod.system_update)(self.system) }, || {
             "update".to_owned()
         })
+    }
+
+    /// How often [`Audio::update`] ran. A tick of the game adds exactly one, or
+    /// sound and picture drift apart.
+    pub fn updates(&self) -> u64 {
+        self.updates
     }
 
     /// Sets the view's top left corner, which places sounds from now on.

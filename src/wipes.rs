@@ -1,7 +1,8 @@
 //! The black shapes that close the screen over a death and open it on a room.
 //!
 //! Every chapter has a shape of its own. A chapter that begins opens with a
-//! circle around the player instead. All of this is visual: a wipe is never
+//! circle around the player instead. The map closes with the shape of the chapter
+//! that it leads to. All of this is visual: a wipe is never
 //! waited for here, and the shapes that chance picks have a random stream of
 //! their own, so that the level's stream does not depend on them.
 
@@ -25,7 +26,7 @@ const BLACK: [u8; 4] = [0, 0, 0, 255];
 
 type Corner = (f32, f32);
 
-/// The level's one wipe. Starting another replaces it.
+/// The one wipe of a level or the map. Starting another replaces it.
 pub(crate) struct LevelWipe {
     random: Random,
     current: Option<Wipe>,
@@ -152,6 +153,14 @@ impl LevelWipe {
             spotlight(frame, light);
         } else {
             wipe.draw(frame.hud());
+        }
+    }
+
+    /// Draws a chapter's own shape on a picture of the interface. A circle is
+    /// left out, as only a level has one.
+    pub(crate) fn draw_shape(&self, screen: &mut Image) {
+        if let Some(wipe) = &self.current {
+            wipe.draw(screen);
         }
     }
 }

@@ -360,22 +360,20 @@ fn fill_textured_triangle(
     }
 }
 
+/// `GaussianBlur5` downwards, with its taps drawn together to a quarter. They
+/// then lie a pixel and half a pixel away, and as the game does not smooth
+/// between pixels here, each takes the whole pixel that it falls on.
 fn blur_vertical(buffer: &[[u8; 4]]) -> Vec<[u8; 4]> {
-    const WEIGHTS: [f32; 5] = [0.06136, 0.24477, 0.38774, 0.24477, 0.06136];
+    // Above, here and below. The tap half a pixel up still falls on this one.
+    const WEIGHTS: [(i32, f32); 3] = [(-1, 0.15), (0, 0.2 + 0.3), (1, 0.2 + 0.15)];
     let mut out = vec![[0u8; 4]; WIDTH * HEIGHT];
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
             let mut sum = [0.0f32; 4];
-            for (tap, weight) in WEIGHTS.iter().enumerate() {
-                let offset = (tap as f32 - 2.0) * 0.25;
-                let sy = (y as f32 + offset).clamp(0.0, HEIGHT as f32 - 1.0);
-                let y0 = sy.floor() as usize;
-                let y1 = (y0 + 1).min(HEIGHT - 1);
-                let fy = sy - y0 as f32;
+            for (down, weight) in WEIGHTS {
+                let row = (y as i32 + down).clamp(0, HEIGHT as i32 - 1) as usize;
                 for channel in 0..4 {
-                    let top = f32::from(buffer[y0 * WIDTH + x][channel]);
-                    let bottom = f32::from(buffer[y1 * WIDTH + x][channel]);
-                    sum[channel] += (top + (bottom - top) * fy) * weight;
+                    sum[channel] += f32::from(buffer[row * WIDTH + x][channel]) * weight;
                 }
             }
             out[y * WIDTH + x] = sum.map(|value| value.round().clamp(0.0, 255.0) as u8);
@@ -1174,6 +1172,11 @@ struct StrandNode {
 }
 
 struct Strand {
+    /// Moves its colours on in the list of four. The original's stream differs in
+    /// every run, but this one always starts the same, and would give all three
+    /// strands one colour. The stream itself has to stay as it is, because the
+    /// level's own numbers go by how long the flecks that share it last.
+    shift: usize,
     nodes: Vec<StrandNode>,
     duration: f32,
     percent: f32,
@@ -1190,13 +1193,15 @@ fn reset_strand(strand: &mut Strand, start_percent: f32, colors: &[Color; 4], ra
         40.0 + random.below(50) as f32,
     );
     let mut texture_offset = random.next_f32();
-    let base_color = colors[random.below(4)];
+    let shift = strand.shift;
+    let pick = |random: &mut Random| colors[(random.below(4) + shift) % 4];
+    let base_color = pick(random);
     for _ in 0..40 {
         let height = 10.0 + random.below(70) as f32;
         let top_alpha = random.range_f32(0.3, 0.8);
         let bottom_alpha = random.range_f32(0.5, 1.0);
         let sine_offset = random.next_f32() * (PI * 2.0);
-        let blend_color = colors[random.below(4)];
+        let blend_color = pick(random);
         let blend_amount = random.range_f32(0.0, 0.3);
         let color = mixed(base_color, blend_color, blend_amount);
         strand.nodes.push(StrandNode {
@@ -1249,9 +1254,10 @@ impl NorthernLights {
     fn init(&mut self, random: &mut Random) {
         let colors = self.colors;
         self.strands.clear();
-        for _ in 0..3 {
+        for shift in 0..3 {
             let start = random.next_f32();
             let mut strand = Strand {
+                shift,
                 nodes: Vec::with_capacity(40),
                 duration: 0.0,
                 percent: 0.0,

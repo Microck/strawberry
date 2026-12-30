@@ -341,6 +341,7 @@ impl<'a> Application<'a> {
                 menu::Action::Pico8 => self.start_pico8(),
                 menu::Action::Quit => {
                     self.stop_ending_sounds();
+                    self.sound(Audio::update);
                     return Flow::Quit;
                 }
                 menu::Action::Error(error) => eprintln!("strawberry: {error}"),
@@ -579,8 +580,9 @@ impl<'a> Application<'a> {
                 return;
             }
             let steps = menu.take_ending_steps();
+            // The caller's tick has already advanced the mixer. What these
+            // steps start is heard from the next update.
             self.apply_ending_steps(steps);
-            self.sound(Audio::update);
             return;
         }
         self.show_ordinary_ending(slot, exit, ending.save);
@@ -616,6 +618,8 @@ impl<'a> Application<'a> {
 }
 
 impl Game for Application<'_> {
+    /// Every path through a tick updates the audio exactly once. One update mixes
+    /// one tick of sound, so a missing or extra one moves all later sound.
     fn tick(&mut self, input: &Input) -> Flow {
         if self.pico8.is_some() {
             self.tick_pico8(input);
@@ -646,8 +650,10 @@ impl Game for Application<'_> {
             let finished = !hold && between.passage.update(DELTA);
             if between.entry.is_some() {
                 self.apply_ending_steps(steps);
-                self.sound(Audio::update);
             }
+            // The mixer's clock runs on behind black screens too. Before the
+            // next scene starts, whose own updates begin with its first tick.
+            self.sound(Audio::update);
             if finished {
                 let between = self.between.take().expect("the passage is running");
                 match between.next {
@@ -1825,6 +1831,18 @@ mod tests {
                     Input::default()
                 };
                 assert_eq!(game.tick(&input), Flow::Continue);
+                if skip && !skipped && (1..=2).contains(&pause_step) {
+                    // The credits are still black. The menu does not uncover
+                    // them, and itself shows from its second tick on.
+                    let mut frame = Frame::default();
+                    game.draw(&mut frame);
+                    let screen = frame.with_hud().expect("the credits have an overlay");
+                    let is_black = |pixel: &[u8; 4]| pixel[..3] == [0; 3];
+                    let lit = screen.rgba.as_chunks::<4>().0.iter().filter(|it| !is_black(it));
+                    let lit = lit.count();
+                    let (least, most) = [(0, 0), (1, 200_000)][pause_step - 1];
+                    assert!((least..=most).contains(&lit), "{lit} pixels at step {pause_step}");
+                }
                 ticks += 1;
                 assert!(ticks < 40000, "the credits did not end: {line}");
             }
@@ -1867,6 +1885,124 @@ mod tests {
             assert!(save.areas[7].modes[0].completed);
             assert_eq!(save.unlocked_areas, 8);
             assert_eq!(level.area(), AreaKey::new(8, AreaMode::Normal));
+        }
+    }
+
+    /// Runs a tick, which has to mix exactly one tick of sound.
+    #[track_caller]
+    fn mixed_tick(game: &mut Application, input: &Input) -> Flow {
+        let updates = |game: &mut Application| {
+            let mut updates = None;
+            game.sound(|audio| {
+                updates = Some(audio.updates());
+                Ok(())
+            });
+            updates.expect("the sound is on")
+        };
+        let before = updates(game);
+        let at = state(game);
+        let flow = game.tick(input);
+        assert_eq!(updates(game) - before, 1, "from {at:?} to {:?}", state(game));
+        flow
+    }
+
+    /// Runs a replay through [`mixed_tick`].
+    #[track_caller]
+    fn mixed(game: &mut Application, replay: &str) {
+        for input in &Replay::parse(replay).unwrap().0 {
+            assert_eq!(mixed_tick(game, input), Flow::Continue);
+        }
+    }
+
+    /// Presses Confirm every 25 ticks until `done`, and counts the ticks.
+    #[track_caller]
+    fn mixed_until(game: &mut Application, done: impl Fn(&Application) -> bool) -> usize {
+        let mut ticks = 0;
+        while !done(game) {
+            mixed(game, if ticks % 25 == 24 { "1 confirm\n" } else { "1\n" });
+            ticks += 1;
+            assert!(ticks < 3000, "still at {}", state(game));
+        }
+        ticks
+    }
+
+    /// The mixer's clock is the game's: it neither stops behind black screens
+    /// nor runs twice when one tick ends a scene and begins another.
+    #[test]
+    #[ignore = "needs a Celeste install and its sound banks in CELESTE_GAME"]
+    fn every_tick_mixes_one_tick_of_sound() {
+        let folder = TestFolder::new("one-update");
+        let content = std::env::var_os("CELESTE_GAME").unwrap();
+        let args = [content, "--save".into(), folder.path().into()];
+        let options = Options::parse(args.into_iter()).unwrap();
+        let setup = Setup::new(&options, NO_LIMIT).unwrap();
+        let open = || Audio::open(&options.content, audio::Output::Silent).unwrap();
+        let mut game = Application::new(&setup, Some(open())).unwrap();
+
+        // Into the City, behind its postcard and a black screen.
+        mixed(&mut game, "60\n");
+        game.set_out(Launch {
+            slot: Slot::First,
+            save: SaveData::new("Madeline", NAMES),
+            start: Start::Chapter {
+                area: AreaKey::new(1, AreaMode::Normal),
+                checkpoint: None,
+            },
+        });
+        assert!(game.between.as_ref().unwrap().entry.is_some());
+        mixed_until(&mut game, |game| game.level.is_some());
+
+        // Out of it by the pause menu. Nothing shows on that way, and nothing
+        // but the clock runs.
+        mixed(&mut game, "60\n1 pause\n9\n1 menu-down\n9\n1 menu-down\n19\n1 confirm\n");
+        mixed_until(&mut game, |game| game.level.is_none());
+        let between = game.between.as_ref().expect("the level has just ended");
+        assert!(between.entry.is_none());
+        let waits = |game: &Application| game.between.is_none();
+        assert_eq!(mixed_until(&mut game, waits), 52);
+        assert_eq!(state(&game), "Menu\tMain\t0");
+
+        game.start_pico8();
+        assert!(game.pico8.is_some());
+        mixed(&mut game, "60\n");
+        game.pico8 = None;
+
+        // A finished level hands over within its own last tick, so showing the
+        // results must not add to the clock.
+        let updates = |game: &Application| game.audio.as_ref().unwrap().updates();
+        let before = updates(&game);
+        let ending = Ending {
+            exit: Exit::Completed,
+            save: summit_a_completed_save(),
+            saved: Ok(()),
+            audio: None,
+            presentation: None,
+            presentation_seed: 7,
+        };
+        game.show_ending(Slot::First, ending);
+        assert_eq!(updates(&game), before);
+
+        // The picture, the credits and their skip, and the way to the Epilogue.
+        mixed_until(&mut game, |game| game.level.is_some());
+        mixed(&mut game, "60\n1 pause\n1 menu-down\n1 confirm\n");
+        mixed_until(&mut game, |game| state(game).starts_with("outside\t"));
+        mixed(&mut game, "60\n");
+
+        // Leaving the game counts too.
+        let mut game = Application::new(&setup, Some(open())).unwrap();
+        mixed(&mut game, "30\n1 confirm\n150\n");
+        for _ in 0..3 {
+            mixed(&mut game, "1 menu-down\n10\n");
+        }
+        assert_eq!(state(&game), "Menu\tMain\t3");
+        let mut input = Input::default();
+        input.held.insert(strawberry::runtime::Button::Confirm);
+        input.pressed.insert(strawberry::runtime::Button::Confirm);
+        let mut ticks = 0;
+        while mixed_tick(&mut game, &input) == Flow::Continue {
+            input = Input::default();
+            ticks += 1;
+            assert!(ticks < 120, "the game never ended");
         }
     }
 

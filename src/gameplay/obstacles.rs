@@ -225,7 +225,13 @@ fn composite_dust(frame: &mut Frame, dust: &Frame, time: f32) {
 }
 
 impl Level {
-    pub(super) fn draw_dust(&self, frame: &mut Frame, spinners: &[(i32, HazardKind, Point, bool)]) {
+    /// `is_here`: these are of the current room, whose story may move them.
+    pub(super) fn draw_dust(
+        &self,
+        frame: &mut Frame,
+        spinners: &[(i32, HazardKind, Point, bool)],
+        is_here: bool,
+    ) {
         let frames = |name| [0, 1, 2].map(|i| self.atlas.frame(name, i));
         let bases = frames("danger/dustcreature/base");
         let overlays = frames("danger/dustcreature/overlay");
@@ -253,7 +259,7 @@ impl Level {
         for &(id, kind, at, _) in spinners {
             let fixed = kind == HazardKind::Spinner;
             let moved = match &self.place.story {
-                Some(Story::Resort(story)) if fixed => story.draw_with(|cast| {
+                Some(Story::Resort(story)) if fixed && is_here => story.draw_with(|cast| {
                     let it = cast.creatures.iter().find(|it| it.id == id)?;
                     Some((it.position, it.visible, it.scale))
                 }),

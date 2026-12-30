@@ -12,13 +12,15 @@
 //!
 //! Platforms live in the shared [`World`]. Falling blocks add themselves to it.
 //! Spikes and springs follow whichever platform they are fixed to, and go away
-//! with it, so add every other platform before calling [`Entities::load`].
+//! with it. Add every platform that can hold them, then call
+//! [`Entities::attach`].
 //!
 //! Positions are world pixels, with y pointing down.
 
 use crate::maps::{self, Point, Room};
-use crate::runtime::calc;
-use crate::save::{EntityId, SaveData};
+use crate::movers::{Making, pass_over};
+use crate::runtime::{Random, calc};
+use crate::save::{EntityId, SaveData, Session};
 use crate::solids::{Axis, Grip, PlatformId, PlatformKind, Rect, Surface, World};
 use crate::weather::Wave;
 
@@ -283,13 +285,81 @@ impl Direction {
     }
 }
 
+/// How spikes look. Chance decides, but none of it matters to the game.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpikeArt {
+    Tiles {
+        /// The art's name in `danger/spikes/`.
+        style: String,
+        /// For each tile along the row, how far into the list of images its own
+        /// is, from 0 to 1.
+        picks: Vec<f64>,
+    },
+    Tentacles(Vec<Tentacle>),
+}
+
+/// Two tiles of moving spikes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tentacle {
+    /// Pixels from the start of the row to its middle.
+    pub along: f32,
+    /// Which of [`TENTACLE_CLIPS`] it plays.
+    pub clip: usize,
+    /// The frame that it starts from.
+    pub frame: usize,
+    pub flipped: bool,
+}
+
+/// First image and length of each clip of `danger/tentacles`.
+pub const TENTACLE_CLIPS: [(usize, usize); 3] = [(0, 6), (6, 5), (11, 6)];
+
+impl SpikeArt {
+    /// The spikes of a map that names no style of its own.
+    fn area_style(area: usize) -> &'static str {
+        match area {
+            4 => "cliffside",
+            6 => "reflection",
+            7 => "outline",
+            _ => "default",
+        }
+    }
+
+    /// Takes the numbers that the original does as spikes join their room.
+    fn pick(&mut self, size: i32, random: &mut Random) {
+        match self {
+            SpikeArt::Tiles { picks, .. } => {
+                *picks = (0..size / 8).map(|_| random.next_f64()).collect();
+            }
+            SpikeArt::Tentacles(tentacles) => {
+                let whole = size / 16;
+                let half = (size / 8 % 2 == 1).then_some(whole as f32 - 0.5);
+                let places = (0..whole).map(|index| index as f32).chain(half);
+                *tentacles = places
+                    .map(|place| {
+                        let clip = random.below(3);
+                        let frames = TENTACLE_CLIPS[clip].1;
+                        // The timer and the frame that it plays from, which the
+                        // last number replaces.
+                        random.next();
+                        random.next();
+                        let flipped = random.below(2) == 0;
+                        Tentacle {
+                            along: (place + 0.5) * 16.0,
+                            clip,
+                            frame: random.below(frames),
+                            flipped,
+                        }
+                    })
+                    .collect();
+            }
+        }
+    }
+}
+
 /// What makes a [`Fixture`] different from others.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FixtureKind {
-    Spikes {
-        /// The art's name, or `default` for the chapter's own.
-        style: String,
-    },
+    Spikes { art: SpikeArt },
     Spring {
         /// A few springs only work on things the player throws.
         player_can_use: bool,
@@ -1632,6 +1702,7 @@ pub struct Entities {
 
 impl Entities {
     /// Creates a room's entities and adds its falling blocks to `world`.
+    /// [`Entities::attach`] has to follow before the first tick.
     ///
     /// `train` comes from [`Entities::into_train`] of the room the player left.
     /// Pass an empty one after a death.
@@ -1669,13 +1740,48 @@ impl Entities {
                 entities.add(room, entity, id, save, world);
             }
         }
-        // Falling blocks may come after what is fixed to them.
-        for object in &mut entities.objects {
+        entities.pick_spikes(room, save.session());
+        entities
+    }
+
+    /// Chooses the images of all spikes. The original makes every entity of a
+    /// room on one random sequence, which starts from the room's name, and then
+    /// goes on with it as they join the room. This is a copy of that sequence:
+    /// the level's own stream must not depend on looks.
+    fn pick_spikes(&mut self, room: &Room, session: &Session) {
+        let making = Making {
+            area: session.area.id,
+            room: &room.name,
+            lightning_off: session.flag(crate::lightning::FLAG),
+        };
+        let mut sequence = Random::new(room.name.encode_utf16().map(i32::from).sum());
+        for entity in &room.entities {
+            pass_over(entity, making, &mut sequence);
+        }
+        for object in &mut self.objects {
+            if let Object::Fixture(fixture) = object
+                && let FixtureKind::Spikes { art } = &mut fixture.kind
+            {
+                let size = match fixture.direction {
+                    Direction::Up | Direction::Down => fixture.rect.width,
+                    Direction::Left | Direction::Right => fixture.rect.height,
+                };
+                art.pick(size, &mut sequence);
+            }
+        }
+    }
+
+    /// Fixes spikes, springs and seeds to the platforms next to them. Call it
+    /// once, when all of the room's platforms are in `world`: in the original,
+    /// platforms take hold of these after everything has joined the room, so it
+    /// does not matter which of them the map names first.
+    pub fn attach(&mut self, world: &World) {
+        for object in &mut self.objects {
             if let Object::Fixture(fixture) = object {
                 fixture.attach(world);
             }
         }
-        for seed in entities
+        for seed in self
             .berries
             .iter_mut()
             .flat_map(|berry| &mut berry.seeds)
@@ -1691,7 +1797,6 @@ impl Entities {
                 seed.home.y -= holder.rect.y as f32;
             }
         }
-        entities
     }
 
     fn add(
@@ -1719,11 +1824,19 @@ impl Entities {
         };
 
         let spikes = |direction, rect| {
-            let style = text("type");
-            Object::Fixture(Fixture {
-                kind: FixtureKind::Spikes {
-                    style: if style.is_empty() { "default" } else { &style }.to_owned(),
+            let style = match text("type").as_ref() {
+                "" | "default" => SpikeArt::area_style(save.session().area.id).to_owned(),
+                style => style.to_owned(),
+            };
+            let art = match style.as_str() {
+                "tentacles" => SpikeArt::Tentacles(Vec::new()),
+                _ => SpikeArt::Tiles {
+                    style,
+                    picks: Vec::new(),
                 },
+            };
+            Object::Fixture(Fixture {
+                kind: FixtureKind::Spikes { art },
                 direction,
                 rect,
                 shown: true,
@@ -2378,7 +2491,10 @@ impl Entities {
         }
     }
 
-    fn follow_platforms(&mut self, world: &World) {
+    /// Catches up with platforms that have moved. The original moves both at
+    /// once, so call it after whatever moves platforms later than
+    /// [`Entities::update`].
+    pub(crate) fn follow_platforms(&mut self, world: &World) {
         self.objects.retain_mut(|object| match object {
             Object::Fixture(fixture) => fixture.follow(world),
             Object::Refill(_) => true,
@@ -2807,8 +2923,15 @@ mod tests {
         World::new(TileMap::new(&[tiles], &[]))
     }
 
+    /// A room whose platforms are all there.
+    fn settled(room: &Room, save: &SaveData, world: &mut World, train: Train) -> Entities {
+        let mut entities = Entities::load(room, save, world, train);
+        entities.attach(world);
+        entities
+    }
+
     fn load(entities: &[Placed], world: &mut World) -> Entities {
-        Entities::load(&room(entities, &[]), &save(), world, Train::default())
+        settled(&room(entities, &[]), &save(), world, Train::default())
     }
 
     /// A player with their feet here, relative to the room, falling slowly.
@@ -3130,6 +3253,71 @@ mod tests {
         assert_eq!(spikes, [50, 48]);
     }
 
+    /// The map may name spikes before the crush block under them, which other
+    /// code adds to the world later than this module's own blocks.
+    #[test]
+    fn spikes_ride_on_a_crush_block_wherever_the_map_names_it() {
+        let kevin = || placed("crushBlock", 40, 60).size(24, 40);
+        let spikes = || placed("spikesUp", 40, 60).size(24, 8);
+        for list in [[kevin(), spikes()], [spikes(), kevin()]] {
+            let room = room(&list, &[]);
+            let mut world = world(None);
+            let mut entities = Entities::load(&room, &save(), &mut world, Train::default());
+            let hazards = crate::hazards::Hazards::load(
+                &room,
+                6,
+                crate::save::CoreMode::None,
+                &mut world,
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+            entities.attach(&world);
+            let (_, id) = hazards.blocks().next().unwrap();
+            let _ = world.move_platform_exact(id, Axis::X, 9, &mut []);
+            entities.follow_platforms(&world);
+            let places: Vec<_> = entities.spikes().map(|(_, rect)| (rect.x - ROOM.x, rect.y)).collect();
+            assert_eq!(places, [(49, 57)]);
+        }
+    }
+
+    #[test]
+    fn spikes_take_the_style_of_their_chapter_unless_the_map_names_one() {
+        let list = [
+            placed("spikesUp", 40, 60).size(24, 8),
+            placed("spikesLeft", 40, 60).size(8, 40).with("type", Value::Text("outline".into())),
+            placed("spikesDown", 80, 60).size(40, 8).with("type", Value::Text("tentacles".into())),
+        ];
+        for (area, style) in [(1, "default"), (4, "cliffside"), (6, "reflection"), (7, "outline")] {
+            let mut save = save();
+            save.session_mut().area.id = area;
+            let entities = settled(&room(&list, &[]), &save, &mut world(None), Train::default());
+            let arts: Vec<_> = entities
+                .objects()
+                .iter()
+                .map(|object| match object {
+                    Object::Fixture(Fixture { kind: FixtureKind::Spikes { art }, .. }) => art,
+                    _ => panic!("only spikes were placed"),
+                })
+                .collect();
+            let [
+                SpikeArt::Tiles { style: first, picks },
+                SpikeArt::Tiles { style: second, picks: more },
+                SpikeArt::Tentacles(tentacles),
+            ] = arts[..]
+            else {
+                panic!("{arts:?}")
+            };
+            assert_eq!((first.as_str(), second.as_str()), (style, "outline"));
+            assert_eq!((picks.len(), more.len()), (3, 5));
+            // They do not all look the same.
+            assert!(picks.iter().any(|pick| *pick != picks[0]));
+            let places: Vec<f32> = tentacles.iter().map(|it| it.along).collect();
+            assert_eq!(places, [8.0, 24.0, 32.0]);
+        }
+    }
+
     #[test]
     fn hidden_fixtures_do_nothing_but_stay_with_their_platform() {
         let list = [
@@ -3140,7 +3328,7 @@ mod tests {
         let room = room(&list, &[]);
         let mut world = world(None);
         let id = world.add_solid(Rect::new(ROOM.x + 40, 60, 56, 16));
-        let mut entities = Entities::load(&room, &save(), &mut world, Train::default());
+        let mut entities = settled(&room, &save(), &mut world, Train::default());
         let [on_spikes, on_spring] = [(44, 61), (80, 58)].map(|(x, y)| visitor(x, y));
 
         entities.show_fixtures(id, false);
@@ -3267,7 +3455,7 @@ mod tests {
                     .map(|rect| world.add_solid(rect))
                     .collect();
                 blocks += ids.len();
-                let mut entities = Entities::load(room, &save(), &mut world, Train::default());
+                let mut entities = settled(room, &save(), &mut world, Train::default());
                 let all_spikes = entities.spikes().count();
                 for id in ids {
                     let fixtures: Vec<Fixture> = entities
@@ -3325,7 +3513,7 @@ mod tests {
         wait_for(&mut entities, &mut first, &grounded(50, 160), is_collected);
         let mut next = world(None);
         let mut entities =
-            Entities::load(&room(&[], &[]), &save(), &mut next, entities.into_train());
+            settled(&room(&[], &[]), &save(), &mut next, entities.into_train());
         let camera = point(320.0, 0.0);
         let mut clock = 0.0;
         for turn in 1..=21 {
@@ -3339,7 +3527,7 @@ mod tests {
         assert!(glow(&entities).is_some_and(|glow| glow > 0.9));
         entities.finish_transition();
         let mut entities =
-            Entities::load(&room(&[], &[]), &save(), &mut next, entities.into_train());
+            settled(&room(&[], &[]), &save(), &mut next, entities.into_train());
         let mut emissions = Vec::new();
         for turn in 1..=87 {
             clock += DELTA;
@@ -3480,7 +3668,7 @@ mod tests {
         let mut first = world(Some(160));
         let list = [placed("strawberry", 50, 100), placed("strawberry", 60, 100)];
         let room = room(&list, &[]);
-        let mut entities = Entities::load(&room, &save(), &mut first, Train::default());
+        let mut entities = settled(&room, &save(), &mut first, Train::default());
         for step in 0..100 {
             tick(&mut entities, &mut first, &visitor(50 + step, 105));
         }
@@ -3492,7 +3680,7 @@ mod tests {
         assert!(x[1] < x[0] && x[0] < (ROOM.x + 149) as f32, "{x:?}");
 
         let mut next = world(Some(160));
-        let mut entities = Entities::load(&room, &save(), &mut next, entities.into_train());
+        let mut entities = settled(&room, &save(), &mut next, entities.into_train());
         // The room must not make new copies of berries that are being carried.
         assert_eq!(entities.strawberries().count(), 2);
         let player = grounded(150, 160);
@@ -3549,7 +3737,7 @@ mod tests {
         let mut world = world(Some(160));
         let mut save = save();
         let count = |save: &SaveData, world: &mut World| {
-            Entities::load(&room, save, world, Train::default())
+            settled(&room, save, world, Train::default())
                 .strawberries()
                 .count()
         };
@@ -3560,7 +3748,7 @@ mod tests {
         assert_eq!(count(&save, &mut world), 0);
         save.session_mut().deaths = 0;
 
-        let mut entities = Entities::load(&room, &save, &mut world, Train::default());
+        let mut entities = settled(&room, &save, &mut world, Train::default());
         tick(&mut entities, &mut world, &visitor(50, 105));
         assert_eq!(entities.golden_berry(), Some(&EntityId::new("a", 0)));
         for _ in 0..100 {
@@ -3653,7 +3841,7 @@ mod tests {
         let mut save = save();
 
         let open = room(&list, &[]);
-        let mut entities = Entities::load(&open, &save, &mut world, Train::default());
+        let mut entities = settled(&open, &save, &mut world, Train::default());
         assert_eq!(entities.checkpoints()[0].start, point(380.0, 90.0));
         let player = visitor(50, 100);
         assert_eq!(
@@ -3663,11 +3851,11 @@ mod tests {
         assert_eq!(tick(&mut entities, &mut world, &player), []);
 
         let blocked = room(&list, &blocker);
-        let mut entities = Entities::load(&blocked, &save, &mut world, Train::default());
+        let mut entities = settled(&blocked, &save, &mut world, Train::default());
         assert_eq!(tick(&mut entities, &mut world, &player), []);
 
         assert!(save.reach_checkpoint());
-        let mut entities = Entities::load(&open, &save, &mut world, Train::default());
+        let mut entities = settled(&open, &save, &mut world, Train::default());
         assert!(entities.checkpoints()[0].lit);
         assert_eq!(tick(&mut entities, &mut world, &player), []);
     }
@@ -3751,7 +3939,7 @@ mod tests {
                         );
                     }
                 }
-                let mut entities = Entities::load(room, &save, &mut world, Train::default());
+                let mut entities = settled(room, &save, &mut world, Train::default());
                 loaded += entities.objects.len()
                     + entities.blocks.len()
                     + entities.berries.len()
@@ -3828,7 +4016,7 @@ mod tests {
         assert!((middle.x - (ROOM.x + 100) as f32).abs() < 0.01);
         assert!((middle.y - 68.0).abs() < 0.01);
         let room = room(&berries, &[]);
-        let mut next = Entities::load(&room, &save(), &mut solids, entities.into_train());
+        let mut next = settled(&room, &save(), &mut solids, entities.into_train());
         assert!(next.links.is_empty());
         for _ in 0..30 {
             next.update(&mut solids, None);

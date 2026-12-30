@@ -65,6 +65,7 @@ use crate::settings::{
     SpeedrunClock, WINDOW_SCALES, step_variant_speed,
 };
 use crate::text_render::{Font, TextStyle, draw_text};
+use crate::wipes::LevelWipe;
 
 mod ending;
 mod hud;
@@ -2099,6 +2100,13 @@ enum Screen {
     Panel,
 }
 
+/// The original's screens come and go in nested coroutines, and each step in
+/// and out of one takes a tick. The title takes this much longer to go than its
+/// fades do.
+const FROM_TITLE: f32 = 6.0 * DELTA;
+/// And this long after a screen is in does the overworld take note of it.
+const SETTLE: f32 = 6.0 * DELTA;
+
 /// A move between screens: the old one leaves, then the new one enters.
 struct Turn {
     to: Screen,
@@ -2106,7 +2114,7 @@ struct Turn {
     wait: f32,
 }
 
-/// A fade from or to black.
+/// The way from or to black.
 struct Wipe {
     /// Seconds before it starts to show.
     wait: f32,
@@ -2114,15 +2122,37 @@ struct Wipe {
     progress: f32,
     /// What to do once black. `None` fades in instead.
     then: Option<Action>,
+    /// The shape that closes for the chapter ahead. Without one, a plain fade.
+    shape: Option<LevelWipe>,
+    /// Whether the snow goes on falling in front of the black.
+    behind_snow: bool,
 }
 
 impl Wipe {
     const LENGTH: f32 = 0.5;
 
-    fn alpha(&self) -> f32 {
-        match self.then {
-            Some(_) => cube_out(self.progress),
-            None => 1.0 - cube_in(self.progress),
+    /// The overworld fades in from black, behind its snow.
+    fn fade_in(progress: f32) -> Self {
+        Self {
+            wait: 0.0,
+            progress,
+            then: None,
+            shape: None,
+            behind_snow: true,
+        }
+    }
+
+    /// Covers what is on the canvas. A shape needs the sharper pixels of the
+    /// interface, so the canvas goes to `frame` first and starts over.
+    fn draw(&self, canvas: &mut Canvas<'_>, frame: &mut Frame) {
+        match &self.shape {
+            Some(shape) => {
+                canvas.put(frame);
+                canvas.image = blank();
+                shape.draw_shape(frame.hud());
+            }
+            None if self.then.is_some() => canvas.cover(BLACK, cube_out(self.progress)),
+            None => canvas.cover(BLACK, 1.0 - cube_in(self.progress)),
         }
     }
 }
@@ -2149,6 +2179,8 @@ pub struct Menu {
 
     /// How far the button hints are in.
     hints: f32,
+    /// Seconds until the hints may come in, once a screen has been entered.
+    hints_wait: f32,
     title: Title,
     main: MainMenu,
     /// There from opening until they have slid out.
@@ -2157,6 +2189,8 @@ pub struct Menu {
     /// There from opening until they have slid out.
     credits: Option<Credits>,
     files: Files,
+    /// Since the menu opened or came back from a chapter.
+    has_read_files: bool,
     naming: Naming,
     assist: AssistIntro,
     chapters: Chapters,
@@ -2194,13 +2228,10 @@ impl Menu {
             screen: Screen::Title,
             turn: None,
             busy: 0.0,
-            wipe: Some(Wipe {
-                wait: 0.0,
-                progress: 0.0,
-                then: None,
-            }),
+            wipe: Some(Wipe::fade_in(0.0)),
             away: false,
             hints: 0.0,
+            hints_wait: 0.0,
             title: Title {
                 shown: true,
                 wait: 0.0,
@@ -2212,6 +2243,7 @@ impl Menu {
             options_drawer: Drawer::default(),
             credits: None,
             files: Files::default(),
+            has_read_files: false,
             assist: AssistIntro::default(),
             chapters: Chapters::default(),
             journal: None,
@@ -2316,11 +2348,8 @@ impl Menu {
         self.turn = None;
         self.busy = 0.0;
         self.hints = 0.0;
-        self.wipe = Some(Wipe {
-            wait: 0.0,
-            progress: 0.0,
-            then: None,
-        });
+        self.hints_wait = 0.0;
+        self.wipe = Some(Wipe::fade_in(0.0));
         self.title = Title {
             shown: false,
             wait: 0.0,
@@ -2333,6 +2362,7 @@ impl Menu {
         self.main.drawer = Drawer::default();
         self.panel.drawer = Drawer::default();
         self.files = Files::default();
+        self.has_read_files = false;
         self.chapters = Chapters::default();
         self.ending = None;
         self.ending_steps.clear();
@@ -2452,6 +2482,7 @@ impl Menu {
             journal.update();
         }
         self.assist.update();
+        self.announce_files();
         self.files.update(self.screen, self.busy <= 0.0);
         self.naming.update();
         let has_focus = focused && self.screen == Screen::Chapters;
@@ -2465,6 +2496,7 @@ impl Menu {
             }
         }
         self.panel.update(&self.file);
+        self.hints_wait -= DELTA;
         if self.turn.is_none() {
             let options = self.options.as_ref();
             let has_none = matches!(
@@ -2473,9 +2505,14 @@ impl Menu {
             );
             let shown = !has_none
                 && !options.is_some_and(OptionsScreen::hides_hints)
-                && !self.is_leaving()
+                // A file that starts takes them along. The map's stay in view
+                // until the chapter's wipe covers them.
+                && !(self.is_leaving() && self.screen == Screen::Files)
                 && self.chapters.advance.is_none();
-            approach(&mut self.hints, flag(shown), DELTA * 4.0);
+            // They go at once, but only come in once a screen is all there.
+            if !shown || self.hints_wait <= 0.0 {
+                approach(&mut self.hints, flag(shown), DELTA * 4.0);
+            }
         }
         std::mem::take(&mut self.actions)
     }
@@ -2553,6 +2590,11 @@ impl Menu {
                 ending::draw_title(&mut canvas, title, below, 1.0);
             }
         }
+        let wipe = self.wipe.as_ref();
+        let behind_snow = |wipe: &&Wipe| wipe.behind_snow && !presenting;
+        if let Some(wipe) = wipe.filter(behind_snow) {
+            wipe.draw(&mut canvas, frame);
+        }
         if presenting
             && let (Some(ending), Some((_, save))) = (&self.ending, &self.file)
         {
@@ -2563,8 +2605,8 @@ impl Menu {
         if self.ending.is_none() {
             self.mountain.draw_snow(&mut canvas);
         }
-        if let Some(wipe) = &self.wipe {
-            canvas.cover(BLACK, wipe.alpha());
+        if let Some(wipe) = wipe.filter(|wipe| !behind_snow(wipe)) {
+            wipe.draw(&mut canvas, frame);
         }
         canvas.put(frame);
     }
@@ -2629,21 +2671,41 @@ impl Menu {
         self.wipe.as_ref().is_some_and(|wipe| wipe.then.is_some())
     }
 
-    /// Fades to black after `wait` seconds, then acts.
-    fn leave_with(&mut self, action: Action, wait: f32) {
+    /// Fades to black, then acts.
+    fn leave_with(&mut self, action: Action) {
         self.wipe = Some(Wipe {
-            wait,
-            progress: 0.0,
             then: Some(action),
+            behind_snow: false,
+            ..Wipe::fade_in(0.0)
         });
     }
 
+    /// Goes black after `wait` seconds, then plays. A chapter closes the screen
+    /// with its own shape, but going on with a saved session is a plain fade.
     fn launch(&mut self, start: Start, wait: f32) {
         self.actions.push(Action::StopMusic);
         // The panel is still on its way out and draws from the save, so the
         // launch gets a copy. `update_wipe` drops the original.
         let (slot, save) = self.file.clone().expect("a file was chosen");
-        self.leave_with(Action::Play(Box::new(Launch { slot, save, start })), wait);
+        let (shape, behind_snow) = match &start {
+            Start::Resume => (None, false),
+            Start::Chapter { area, checkpoint } => {
+                let mut shape = LevelWipe::default();
+                shape.close(area.id);
+                // The two that open with words in front of the same snow.
+                let has_vignette = matches!(area.id, 0 | 9)
+                    && area.mode == AreaMode::Normal
+                    && checkpoint.is_none();
+                (Some(shape), has_vignette)
+            }
+        };
+        self.wipe = Some(Wipe {
+            wait,
+            progress: 0.0,
+            then: Some(Action::Play(Box::new(Launch { slot, save, start }))),
+            shape,
+            behind_snow,
+        });
     }
 
     fn update_wipe(&mut self) {
@@ -2653,6 +2715,9 @@ impl Menu {
             return;
         }
         wipe.progress += DELTA / Wipe::LENGTH;
+        if let Some(shape) = &mut wipe.shape {
+            shape.update();
+        }
         if wipe.progress >= 1.0
             && let Some(done) = self.wipe.take()
             && let Some(action) = done.then
@@ -2675,6 +2740,7 @@ impl Menu {
             }
             Screen::Main => {
                 self.main.drawer.open = false;
+                self.main.wait = 0.0;
                 0.2
             }
             Screen::Options => self.leave_options(),
@@ -2727,9 +2793,11 @@ impl Menu {
             Screen::Main => {
                 self.sound("event:/ui/main/whoosh_list_in");
                 self.file = None;
-                self.main.drawer.open = true;
                 if from == Screen::Title {
                     self.main.selected = 0;
+                    self.main.wait = FROM_TITLE + 0.1;
+                } else {
+                    self.main.drawer.open = true;
                 }
                 self.mountain.main(false);
                 0.3
@@ -2760,6 +2828,10 @@ impl Menu {
                 0.25
             }
         };
+        self.hints_wait = self.busy + SETTLE;
+        if from == Screen::Title {
+            self.hints_wait += FROM_TITLE;
+        }
     }
 
     fn draw_hints(&self, canvas: &mut Canvas<'_>) {
@@ -2872,6 +2944,8 @@ impl Title {
 
 struct MainMenu {
     drawer: Drawer,
+    /// Seconds until the drawer opens, if it is about to.
+    wait: f32,
     /// From top to bottom, of which the first is large.
     entries: Vec<MainEntry>,
     selected: usize,
@@ -2899,6 +2973,7 @@ impl MainMenu {
         entries.retain(|&entry| console.has_host || entry != Options);
         Self {
             drawer: Drawer::default(),
+            wait: 0.0,
             selected: 0,
             bounce: Wiggler::new(0.25, 4.0),
             eases: vec![0.0; entries.len()],
@@ -2907,6 +2982,10 @@ impl MainMenu {
     }
 
     fn update(&mut self) {
+        if self.wait > 0.0 {
+            self.wait -= DELTA;
+            self.drawer.open = self.wait <= 0.0;
+        }
         self.drawer.update(0.2);
         self.bounce.update();
         for (index, ease) in self.eases.iter_mut().enumerate() {
@@ -2972,7 +3051,7 @@ impl Menu {
                 }
                 MainEntry::Pico8 => {
                     self.sound("event:/ui/main/button_select");
-                    self.leave_with(Action::Pico8, 0.0);
+                    self.leave_with(Action::Pico8);
                 }
                 MainEntry::Options => {
                     self.sound("event:/ui/main/button_select");
@@ -2986,7 +3065,7 @@ impl Menu {
                 }
                 MainEntry::Exit => {
                     self.sound("event:/ui/main/button_select");
-                    self.leave_with(Action::Quit, 0.0);
+                    self.leave_with(Action::Quit);
                 }
             }
         } else if press.cancel {
@@ -3086,6 +3165,8 @@ struct FileSlot {
     highlight: f32,
     /// Seconds until `highlight` may grow.
     highlight_wait: f32,
+    /// Seconds until it moves or changes at all.
+    wait: f32,
     /// How far the buttons are out.
     selected: f32,
 }
@@ -3103,6 +3184,7 @@ impl Default for FileSlot {
             progress: 1.0,
             highlight: 0.0,
             highlight_wait: 0.0,
+            wait: 0.0,
             selected: 0.0,
         }
     }
@@ -3123,6 +3205,7 @@ impl FileSlot {
         self.from = self.position();
         self.to = to;
         self.progress = 0.0;
+        self.wait = 0.0;
     }
 
     fn show(&mut self, index: usize) {
@@ -3169,6 +3252,8 @@ struct Files {
     /// Whether any file existed on entering. Without one there is no list to go
     /// back to.
     any_exist: bool,
+    /// Seconds until they come in, and below zero those since.
+    arrival: Option<f32>,
     button: usize,
     /// The answer selected in "are you sure?": 0 deletes.
     deleting: Option<usize>,
@@ -3186,6 +3271,7 @@ impl Default for Files {
             index: 0,
             is_open: false,
             any_exist: false,
+            arrival: None,
             button: 0,
             deleting: None,
             delete_ease: 0.0,
@@ -3199,6 +3285,10 @@ impl Default for Files {
 impl Files {
     fn update(&mut self, screen: Screen, is_ready: bool) {
         for (index, slot) in self.slots.iter_mut().enumerate() {
+            if slot.wait > 0.0 {
+                slot.wait -= DELTA;
+                continue;
+            }
             slot.progress = (slot.progress + DELTA / 0.25).min(1.0);
             let is_open = self.is_open && index == self.index;
             let has_buttons = is_open && screen == Screen::Files;
@@ -3534,21 +3624,45 @@ impl Menu {
         }
         let exists = |slot: &FileSlot| !matches!(slot.contents, Contents::Empty);
         self.files.any_exist = self.files.slots.iter().any(exists);
-        self.sound("event:/ui/main/whoosh_savefile_in");
+        // The original reads the files on a thread, for half a second at least.
+        // Until it comes back from a chapter it keeps them, and only pauses.
+        let wait = match std::mem::replace(&mut self.has_read_files, true) {
+            false => 36.0 * DELTA,
+            true => 18.0 * DELTA,
+        };
+        self.files.arrival = Some(wait);
         let right = SCREEN.x * 1.5;
         if self.files.any_exist {
-            self.sound("event:/ui/main/savefile_rollover_first");
             for (index, slot) in self.files.slots.iter_mut().enumerate() {
                 slot.from = vec2(right, FileSlot::idle(index).y);
                 slot.to = slot.from;
                 slot.show(index);
+                // One after the other.
+                slot.wait = wait + index as f32 * 3.0 * DELTA;
             }
         } else {
             self.files.index = 0;
             self.files.slots[0].to = vec2(right, FileSlot::SELECTED.y);
             self.open_file();
+            self.files.slots[0].wait = wait;
         }
-        0.25
+        wait.max(0.25)
+    }
+
+    /// The sounds of the files as they come in.
+    fn announce_files(&mut self) {
+        const FIRST_ROLLOVER: f32 = 0.4;
+        let Some(before) = self.files.arrival else {
+            return;
+        };
+        let after = before - DELTA;
+        self.files.arrival = Some(after).filter(|left| *left > -FIRST_ROLLOVER);
+        if before > 0.0 && after <= 0.0 {
+            self.sound("event:/ui/main/whoosh_savefile_in");
+        }
+        if self.files.arrival.is_none() && self.files.any_exist {
+            self.sound("event:/ui/main/savefile_rollover_first");
+        }
     }
 
     /// Opens the chosen slot. A new file starts from the defaults each time.
@@ -8063,6 +8177,11 @@ impl PauseMenu {
         menu
     }
 
+    /// Whether it opened in this tick.
+    pub(crate) fn is_new(&self) -> bool {
+        self.clock == 0
+    }
+
     /// Adds a button, which is dim without a choice.
     fn button(&mut self, key: &str, choice: Option<Choice>) -> &mut Row<Choice> {
         self.list.add(self.art.words(key), Look::BUTTON, choice)
@@ -8769,6 +8888,120 @@ mod mountain_render_tests {
         )
         .unwrap();
         save
+    }
+
+    fn screen(menu: &Menu) -> Vec<[u8; 4]> {
+        let mut frame = Frame::default();
+        menu.draw(&mut frame);
+        frame.hud().rgba.as_chunks::<4>().0.to_vec()
+    }
+
+    fn wait(menu: &mut Menu, ticks: usize) {
+        for _ in 0..ticks {
+            menu.tick(&Input::default());
+        }
+    }
+
+    /// A chapter closes the map with its own shape: black where it is, and
+    /// nothing dimmed around it.
+    #[test]
+    #[ignore = "needs a Celeste install in CELESTE_GAME"]
+    fn a_chapter_closes_the_map_with_its_own_shape() {
+        let folder = TestFolder::new("wipes");
+        for area in [1, 2, 4, 5, 7] {
+            let mut menu = menu(content(), SaveStore::new(&folder.0));
+            menu.return_to_map(Slot::First, save_in(AreaKey::new(area, AreaMode::Normal)), false);
+            wait(&mut menu, 200);
+            menu.start_chapter(None);
+            // Its wait, and then about half of the way that it takes.
+            wait(&mut menu, 12 + 14);
+            let covered = screen(&menu);
+            assert!(menu.hints > 0.9, "the hints stay until they are covered");
+            menu.wipe = None;
+            let open = screen(&menu);
+            let mut black = 0;
+            for (covered, open) in covered.iter().zip(&open) {
+                black += usize::from(*covered == [0, 0, 0, 255]);
+                assert!(covered == open || *covered == [0, 0, 0, 255], "area {area} dims the map");
+            }
+            let share = black * 100 / open.len();
+            assert!((3..98).contains(&share), "area {area} covers {share}%");
+        }
+    }
+
+    /// The lists wait for as long as the original's do, and the hints for the
+    /// list.
+    #[test]
+    #[ignore = "needs a Celeste install in CELESTE_GAME"]
+    fn the_main_menu_its_hints_and_the_files_come_in_one_after_the_other() {
+        let folder = TestFolder::new("order");
+        let store = SaveStore::new(&folder.0);
+        store
+            .save(Slot::First, &mut save_in(AreaKey::new(1, AreaMode::Normal)))
+            .unwrap();
+        let mut menu = menu(content(), store);
+        let mut confirm = Input::default();
+        confirm.pressed.insert(Button::Confirm);
+        confirm.held.insert(Button::Confirm);
+        wait(&mut menu, 60);
+        menu.tick(&confirm);
+        while menu.screen != Screen::Main {
+            wait(&mut menu, 1);
+        }
+        let since = |menu: &mut Menu, came: &dyn Fn(&Menu) -> bool| {
+            (0..100).find(|_| {
+                let is_there = came(menu);
+                if !is_there {
+                    wait(menu, 1);
+                }
+                is_there
+            })
+        };
+        let main = since(&mut menu, &|menu| menu.main.drawer.progress > 0.0).unwrap();
+        let hints = since(&mut menu, &|menu| menu.hints > 0.0).unwrap();
+        // The recording of the original has 14 and 30, give or take the tick
+        // that this menu arrives in.
+        assert!((11..=14).contains(&main), "{main}");
+        assert!((28..=31).contains(&(main + hints)), "{main} + {hints}");
+
+        wait(&mut menu, 30);
+        menu.tick(&confirm);
+        while menu.screen != Screen::Files {
+            wait(&mut menu, 1);
+        }
+        assert_eq!(menu.hints, 1.0);
+        let is_in = |menu: &Menu| menu.files.slots[0].position().x < SCREEN.x * 1.5;
+        let files = since(&mut menu, &is_in).unwrap();
+        assert!((35..=38).contains(&files), "{files}");
+        assert!(menu.files.slots[2].wait > 0.0, "they come one after the other");
+        // Coming back within the menu does not read them again.
+        wait(&mut menu, 60);
+        menu.go(Screen::Main);
+        wait(&mut menu, 60);
+        menu.go(Screen::Files);
+        while menu.screen != Screen::Files {
+            wait(&mut menu, 1);
+        }
+        let files = since(&mut menu, &is_in).unwrap();
+        assert!((17..=20).contains(&files), "{files}");
+    }
+
+    /// The results open from black over their snow, not with it on the black.
+    #[test]
+    #[ignore = "needs a Celeste install in CELESTE_GAME"]
+    fn the_snow_of_the_results_fades_in() {
+        let folder = TestFolder::new("snow");
+        let mut menu = menu(content(), SaveStore::new(&folder.0));
+        let save = save_in(AreaKey::new(1, AreaMode::Normal));
+        assert!(menu.show_ending(Slot::First, save, crate::sides::Outcome::Completed, 7).is_ok());
+        wait(&mut menu, 1);
+        let light = |menu: &Menu| -> usize {
+            screen(menu).iter().map(|pixel| usize::from(pixel[1])).sum()
+        };
+        let first = light(&menu);
+        wait(&mut menu, 40);
+        let last = light(&menu);
+        assert!(first * 50 < last, "{first} at first, {last} at last");
     }
 
     #[test]
