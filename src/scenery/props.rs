@@ -28,6 +28,7 @@ enum Landing {
     Bottom,
 }
 
+#[derive(Clone)]
 struct Fall {
     at: Vec2,
     height: i32,
@@ -69,6 +70,7 @@ impl Fall {
     }
 }
 
+#[derive(Clone)]
 struct Column {
     at: Vec2,
     size: Vec2,
@@ -81,6 +83,7 @@ impl Column {
     }
 }
 
+#[derive(Clone)]
 enum Fixture {
     Hanging {
         length: i32,
@@ -103,6 +106,7 @@ fn reach(player: &Player) -> (Rect, Rect) {
     }
 }
 
+#[derive(Clone)]
 struct Lamp {
     at: Vec2,
     angle: f32,
@@ -205,6 +209,7 @@ impl Lamp {
     }
 }
 
+#[derive(Clone)]
 struct Web {
     a: Vec2,
     b: Vec2,
@@ -213,12 +218,14 @@ struct Web {
     color: [u8; 4],
     anchored: bool,
 }
+#[derive(Clone)]
 struct Cloth {
     color: [u8; 4],
     width: usize,
     height: f32,
     gap: f32,
 }
+#[derive(Clone)]
 struct Line {
     a: Vec2,
     b: Vec2,
@@ -226,6 +233,7 @@ struct Line {
     phase: f32,
     droop: f32,
 }
+#[derive(Clone)]
 struct Beam {
     at: Vec2,
     width: i32,
@@ -235,6 +243,7 @@ struct Beam {
     alpha: f32,
     phase: f32,
 }
+#[derive(Clone)]
 struct Rock {
     home: Vec2,
     at: Vec2,
@@ -244,12 +253,14 @@ struct Rock {
     spin: f32,
     tile: usize,
 }
+#[derive(Clone)]
 struct Foreground {
     at: Vec2,
     name: &'static str,
     parallax: f32,
     phase: f32,
 }
+#[derive(Clone)]
 struct Cloud {
     at: Vec2,
     parallax: f32,
@@ -258,12 +269,14 @@ struct Cloud {
     frame: usize,
     flip: f32,
 }
+#[derive(Clone)]
 struct Number {
     at: Vec2,
     collected: bool,
     timer: f32,
 }
 
+#[derive(Clone)]
 struct Creature {
     home: Vec2,
     at: Vec2,
@@ -349,7 +362,7 @@ impl Creature {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Props {
     bounds: maps::Rect,
     time: f32,

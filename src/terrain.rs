@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 
 use crate::atlas::{Atlas, Image, Sprite};
 use crate::maps::{AIR, Entity, Map, Rect, Room, TILE_SIZE, TileGrid};
@@ -388,10 +389,11 @@ fn untrimmed(sprite: &Sprite, textures: &[Image]) -> Result<Image, String> {
         .ok_or_else(|| error("its texture is not loaded"))?
         .region(sprite.clip)
         .map_err(|e| error(&e.to_string()))?;
+    let size = sprite.width as usize * sprite.height as usize * 4;
     let mut full = Image {
         width: sprite.width,
         height: sprite.height,
-        rgba: vec![0; sprite.width as usize * sprite.height as usize * 4],
+        rgba: vec![0; if stored.rgba.is_empty() { 0 } else { size }],
     };
     let (Ok(left), Ok(top)) = (
         usize::try_from(sprite.draw_offset.0),
@@ -496,6 +498,7 @@ const BLOCK: usize = 50;
 /// Cells over an area of the world, addressed by world tile. Only blocks with
 /// something in them take memory, since maps are mostly empty space: Farewell
 /// spans 45 million tiles.
+#[derive(Clone)]
 struct Grid<T> {
     area: Rect,
     /// Row by row, as are the cells of each block.
@@ -612,6 +615,7 @@ fn rows(rect: &Rect) -> Range<i32> {
 
 /// One depth of terrain over the whole map. Positions are world tiles: world
 /// pixels divided by [`TILE_SIZE`], rounded down.
+#[derive(Clone)]
 pub struct Layer {
     ids: Grid<char>,
     tiles: Grid<Option<Tile>>,
@@ -653,6 +657,7 @@ impl Layer {
 }
 
 /// An animation on one tile.
+#[derive(Clone)]
 struct Overlay {
     x: i32,
     y: i32,
@@ -662,10 +667,11 @@ struct Overlay {
 }
 
 /// The finished terrain of one map.
+#[derive(Clone)]
 pub struct Terrain {
     /// Solid ground. Its IDs are also the map's collision.
-    pub foreground: Layer,
-    pub background: Layer,
+    pub foreground: Rc<Layer>,
+    pub background: Rc<Layer>,
     /// Foreground only, by column and then row, which is the game's draw order.
     overlays: Vec<Overlay>,
     /// Bounds in world tiles.
@@ -698,32 +704,31 @@ impl Terrain {
                 .map_err(|e| format!("foreground: {e}"))?;
         overlays.sort_by_key(|overlay| (overlay.x, overlay.y));
 
-        let mut terrain = Terrain {
-            foreground: Layer {
-                ids: foreground,
-                tiles: foreground_tiles,
-            },
-            background: Layer {
-                ids: background,
-                tiles: background_tiles,
-            },
+        let mut foreground = Layer {
+            ids: foreground,
+            tiles: foreground_tiles,
+        };
+        let mut background = Layer {
+            ids: background,
+            tiles: background_tiles,
+        };
+        for (room, bounds) in map.rooms.iter().zip(&rooms) {
+            let in_room = |error| format!("room {:?}: {error}", room.name);
+            background
+                .place_scenery(bounds, &room.background_tiles, art)
+                .map_err(in_room)?;
+            foreground
+                .place_scenery(bounds, &room.foreground_tiles, art)
+                .map_err(in_room)?;
+        }
+        Ok(Terrain {
+            foreground: Rc::new(foreground),
+            background: Rc::new(background),
             overlays,
             rooms,
             has_ice: area_number(&map.package)? == "9",
             ice: 0.0,
-        };
-        for (room, bounds) in map.rooms.iter().zip(&terrain.rooms) {
-            let in_room = |error| format!("room {:?}: {error}", room.name);
-            terrain
-                .background
-                .place_scenery(bounds, &room.background_tiles, art)
-                .map_err(in_room)?;
-            terrain
-                .foreground
-                .place_scenery(bounds, &room.foreground_tiles, art)
-                .map_err(in_room)?;
-        }
-        Ok(terrain)
+        })
     }
 
     /// Advances the animated tiles. Like the game, this leaves those out of
@@ -975,6 +980,7 @@ pub struct Block {
 }
 
 /// A rectangle of tiles that is free to move.
+#[derive(Clone)]
 pub struct BlockTiles(Grid<Option<Tile>>);
 
 impl BlockTiles {
@@ -1508,8 +1514,8 @@ mod tests {
             tiles: Grid::new(AREA, None),
         };
         Terrain {
-            foreground: layer(ids),
-            background: layer(grid(&[])),
+            foreground: Rc::new(layer(ids)),
+            background: Rc::new(layer(grid(&[]))),
             overlays: Vec::new(),
             rooms,
             has_ice: true,
@@ -1538,9 +1544,10 @@ mod tests {
         let ground = grid(&["aaaaaaaaa", "aaaaaaaaa", "aa"]);
         let room = Rect { width: 8, ..AREA };
         let mut ground = terrain(ground, vec![room]);
+        let foreground = Rc::get_mut(&mut ground.foreground).unwrap();
         for x in columns(&AREA) {
-            ground.foreground.ids.set(x, 1, 'a');
-            ground.foreground.ids.set(x, 2, 'a');
+            foreground.ids.set(x, 1, 'a');
+            foreground.ids.set(x, 2, 'a');
         }
         let overlay = |x| {
             shown(

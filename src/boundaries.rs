@@ -552,6 +552,7 @@ impl Killbox {
 }
 
 /// The water, invisible walls and killboxes of one room.
+#[derive(Clone)]
 pub struct Boundaries {
     waters: Vec<Water>,
     barriers: Vec<Barrier>,

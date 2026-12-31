@@ -43,6 +43,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::atlas::Atlas;
 use crate::dialog::{
     self, Color, Host, Language, Layout, Metrics, Portrait, SaveField, Text, Textbox,
@@ -51,7 +52,7 @@ use crate::entities::Effect;
 use crate::maps::{self, Decal, Entity, Point, Room};
 use crate::player::{DashCollision, Facing, Player, State, Vec2, vec2};
 use crate::prologue::{Portraits, Zoom};
-use crate::runtime::{DELTA, calc};
+use crate::runtime::{Routine, DELTA, calc};
 use crate::save::{AreaMode, SaveData};
 use crate::solids::{Axis, PlatformId, Rect, World};
 use crate::traversal::{Object, Traversal};
@@ -240,6 +241,7 @@ impl Texts {
 }
 
 /// The sizes of the clutter's images, in whole tiles.
+#[derive(Clone)]
 pub struct ClutterArt {
     /// For each colour, for each frame of its image: columns and rows.
     sizes: [Vec<(i32, i32)>; 3],
@@ -434,7 +436,7 @@ pub enum Cutscene {
 // Coroutines
 // ---------------------------------------------------------------------------
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 /// Runs a script up to its next [`frame`]. Returns true once it has ended.
 /// Nothing ever wakes a script; being stepped each tick is all it waits for.
@@ -558,6 +560,7 @@ fn facing(side: i32) -> Facing {
 
 /// Everything left to chance, which the original draws from generators seeded
 /// by the clock. A fixed seed keeps replays exact. This is xorshift.
+#[derive(Clone)]
 struct Random(u32);
 
 impl Random {
@@ -725,6 +728,7 @@ clips! {
 }
 
 /// A [`Clip`] being played.
+#[derive(Clone)]
 struct Animation {
     clip: &'static Clip,
     frame: usize,
@@ -861,6 +865,7 @@ fn pixels(x: f32, y: f32, width: f32, height: f32) -> Rect {
 // ---------------------------------------------------------------------------
 
 /// Oshiro as he usually is. For the one who chases, see [`Boss`].
+#[derive(Clone)]
 pub struct Oshiro {
     /// The middle of his feet.
     pub position: Point,
@@ -1040,6 +1045,7 @@ impl Moves {
 
 /// Badeline where a scene places her. She gives off a pale violet red light 8
 /// pixels above her feet, which fades from 20 to 60.
+#[derive(Clone)]
 pub struct Double {
     /// The middle of her feet.
     pub position: Point,
@@ -1127,6 +1133,7 @@ impl Double {
     }
 }
 
+#[derive(Clone)]
 pub struct Theo {
     pub position: Point,
     pub visible: bool,
@@ -1195,6 +1202,7 @@ impl Theo {
 
 /// The cover of a vent, `scenery/grate`. The middle of its top edge goes on
 /// `position`.
+#[derive(Clone)]
 pub struct Grate {
     pub position: Point,
     pub rotation: f32,
@@ -1280,6 +1288,7 @@ enum Listener {
 }
 
 /// Where the player can talk to someone. No room has two at once.
+#[derive(Clone)]
 struct Talker {
     listener: Listener,
     /// The listener's feet, which the rest is measured from.
@@ -1408,6 +1417,7 @@ impl Clutter {
 ///
 /// Draw it black: 0.7 opaque and 2 pixels taller while it is solid, which also
 /// blocks light, and 0.3 once it is not.
+#[derive(Clone)]
 pub struct ClutterBase {
     pub area: Rect,
     pub color: Clutter,
@@ -1422,6 +1432,7 @@ impl ClutterBase {
 
 /// One piece of clutter, only for show. It floats unless it, or what is under
 /// it, stands on the ground.
+#[derive(Clone)]
 pub struct ClutterPiece {
     /// Its top left corner.
     pub position: Point,
@@ -1607,6 +1618,7 @@ fn lay_clutter(
 }
 
 /// A piece of clutter on its way to a cabinet, in front of everything.
+#[derive(Clone)]
 pub struct Flyer {
     /// Its middle.
     pub position: Point,
@@ -1617,6 +1629,7 @@ pub struct Flyer {
 
 /// Its image's middle is 8 pixels right of and below `position`. It goes in
 /// front of everything but each [`Flyer`].
+#[derive(Clone)]
 pub struct Cabinet {
     pub position: Point,
     animation: Animation,
@@ -1630,6 +1643,7 @@ impl Cabinet {
 }
 
 /// The large button that has one kind of clutter tidied away.
+#[derive(Clone)]
 pub struct Switch {
     /// Its solid's top left corner. The image's bottom centre goes 16 pixels to
     /// the right and [`Switch::image_y`] below.
@@ -1679,6 +1693,7 @@ impl Switch {
 }
 
 /// A door that Oshiro's ghostly power holds shut.
+#[derive(Clone)]
 pub struct GhostDoor {
     /// Its image's middle goes on the middle of this.
     pub area: Rect,
@@ -1722,6 +1737,7 @@ impl GhostDoor {
 
 /// A door that swings open for whoever walks through it. The bottom centre of
 /// its image goes on `position`.
+#[derive(Clone)]
 pub struct Door {
     pub position: Point,
     /// Whether to mirror it: it opened for someone on its left.
@@ -1798,6 +1814,7 @@ impl Door {
 
 /// A flap in the floor, open for good once someone has been through it. The
 /// top left of its image goes 6 pixels below `position`.
+#[derive(Clone)]
 pub struct Trapdoor {
     pub position: Point,
     /// Someone pushes it up from below, so its image is upside down.
@@ -1855,7 +1872,7 @@ fn touch_doors(
 }
 
 /// Rooms without a Resort stage still use the same contacts, clips and sounds.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Doors {
     pub(crate) doors: Vec<Door>,
     pub(crate) trapdoors: Vec<Trapdoor>,
@@ -1931,6 +1948,7 @@ impl Doors {
 /// That image goes over `glassbg` at `alpha`, and `resortframe` over all of it.
 /// Every glass is cut to the same size. Once `smashed`, only `glassbreak09` shows. With `shards`, each `mirrormask`
 /// also reflects the room.
+#[derive(Clone)]
 pub struct Mirror {
     pub position: Point,
     pub badeline: Option<Double>,
@@ -1972,6 +1990,7 @@ impl Mirror {
 }
 
 /// The end of the roof. Its solid is as wide as the tiles and 2 pixels tall.
+#[derive(Clone)]
 pub struct Roof {
     /// Its top left corner.
     pub position: Point,
@@ -1987,6 +2006,7 @@ pub struct Roof {
     falling: bool,
 }
 
+#[derive(Clone)]
 pub struct RoofTile {
     /// Its atlas image.
     pub image: &'static str,
@@ -1997,6 +2017,7 @@ pub struct RoofTile {
 
 /// A dust creature of the room, `spinner` in the map, that comes out of Oshiro.
 /// While the scene shows these, draw and move the room's own to match.
+#[derive(Clone)]
 pub struct Creature {
     /// Its ID in the map.
     pub id: i32,
@@ -2008,7 +2029,7 @@ pub struct Creature {
 
 /// Oshiro's memo on the 1920x1080 screen that text is laid out on. The middle
 /// of the page's top edge goes on `position`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Memo {
     pub position: Point,
     pub rotation: f32,
@@ -2036,6 +2057,7 @@ impl Memo {
 
 /// The bolt that strikes angry Oshiro at the end. The middle of its image's
 /// left edge goes on `position`.
+#[derive(Clone)]
 pub struct Bolt {
     pub position: Point,
     pub rotation: f32,
@@ -2128,6 +2150,7 @@ enum Mode {
 
 /// Oshiro turned into an angry ghost. He flies across the view at the player,
 /// kills on touch, and falls when jumped on from above.
+#[derive(Clone)]
 pub struct Boss {
     /// The middle of his image, which `scale`, `rotation` and `shake` go about.
     pub position: Point,
@@ -2557,6 +2580,7 @@ enum Cue {
 }
 
 /// How the suite's ceiling goes.
+#[derive(Clone)]
 enum Opening {
     /// Badeline breaks through it.
     Smashed,
@@ -2565,6 +2589,7 @@ enum Opening {
 }
 
 /// Everything the scripts share.
+#[derive(Clone)]
 struct Stage {
     texts: Rc<Texts>,
     room: String,
@@ -2699,6 +2724,11 @@ pub struct Limelight {
 struct Shared(Rc<RefCell<Stage>>);
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn get(&self) -> RefMut<'_, Stage> {
         self.0.borrow_mut()
     }
@@ -5452,6 +5482,32 @@ pub struct Resort {
 }
 
 impl Resort {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        tour.all("oshiro", stage.oshiro.iter_mut().map(|it| &mut it.position));
+        tour.all("angry oshiro", stage.boss.iter_mut().map(|it| &mut it.position));
+        tour.all("resort badeline", stage.badeline.iter_mut().map(|it| &mut it.position));
+        tour.all("resort theo", stage.theo.iter_mut().map(|it| &mut it.position));
+        tour.all("creature", stage.creatures.iter_mut().map(|it| &mut it.position));
+        tour.all("clutter", stage.flyers.iter_mut().flatten().map(|it| &mut it.position));
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> Resort {
+        Resort {
+            stage: self.stage.copy(),
+            early: self.early.clone(),
+            late: self.late.clone(),
+            leads: self.leads.clone(),
+            sways: self.sways.clone(),
+            pacing: self.pacing.clone(),
+            cue: self.cue.clone(),
+            skip: self.skip.clone(),
+        }
+    }
+
     /// Sets up a room. `player` is the hitbox of a player who walks in from
     /// another room, and none when the level loads or they respawn.
     pub fn load(

@@ -44,6 +44,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::dialog::{
     self, Color, Host, Language, Layout, Metrics, Portrait, SaveField, Text, Textbox,
 };
@@ -52,7 +53,7 @@ use crate::maps::{Point, Room};
 use crate::player::{Event, Facing, MotionParticle, Player, State, Vec2};
 use crate::prologue::{Portraits, Pose, Zoom};
 use crate::runtime::calc::scene_interval;
-use crate::runtime::{DELTA, Random, calc, ease};
+use crate::runtime::{Routine, DELTA, Random, calc, ease};
 use crate::save::Session;
 use crate::settings::ScreenShake;
 use crate::solids::{Actor, Axis, Rect, World};
@@ -315,7 +316,7 @@ pub struct Cast<'a> {
 // Coroutines
 // ---------------------------------------------------------------------------
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 /// Runs a script up to its next [`frame`]. Returns true once it has ended.
 /// Nothing ever wakes a script; being stepped each tick is all it waits for.
@@ -442,6 +443,7 @@ fn facing(side: i32) -> Facing {
 
 /// The launch particles and their shared random stream belong to the level.
 /// Room loading has its own random state. A transition keeps this stream.
+#[derive(Clone)]
 pub struct Sky {
     /// Farewell's last scene also draws its particles from this stream.
     pub(crate) random: Random,
@@ -464,6 +466,7 @@ pub struct Sky {
     pub clouds: Vec<SkyParticle>,
 }
 
+#[derive(Clone)]
 pub struct SkyParticle {
     pub at: Point,
     speed: f32,
@@ -846,6 +849,7 @@ impl Body {
 }
 
 /// The player while a scene moves them.
+#[derive(Clone)]
 struct Puppet {
     actor: Actor,
     speed: Vec2,
@@ -948,6 +952,7 @@ fn touches(orb: Point, rect: Rect) -> bool {
 type Id = u32;
 
 /// The original's `BadelineDummy`.
+#[derive(Clone)]
 struct Double {
     id: Id,
     view: Badeline,
@@ -1015,7 +1020,7 @@ fn mood(speaker: &Portrait) -> Option<&'static str> {
 
 /// Sprites.xml, badelineBoost. Sprite.Update keeps running even while
 /// hidden. Flash and blink return to idle without another random choice.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct BoostSprite {
     elapsed: f32,
     frame: u8,
@@ -1045,6 +1050,7 @@ impl BoostSprite {
     }
 }
 
+#[derive(Clone)]
 struct Orb {
     sprite: BoostSprite,
     nodes: Vec<Point>,
@@ -1055,6 +1061,7 @@ struct Orb {
     gone: bool,
 }
 
+#[derive(Clone)]
 struct Manager {
     view: Ascent,
     is_intro: bool,
@@ -1122,6 +1129,7 @@ impl Wipe {
 /// What a page of the ending's dialog waits for.
 type Cue = usize;
 
+#[derive(Clone)]
 struct Speech {
     textbox: Textbox,
     cues: usize,
@@ -1138,6 +1146,7 @@ enum Owner {
     Boosts,
 }
 
+#[derive(Clone)]
 struct Stage {
     texts: Rc<Texts>,
     input: Input,
@@ -1233,6 +1242,11 @@ impl Stage {
 struct Shared(Rc<RefCell<Stage>>);
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn get(&self) -> RefMut<'_, Stage> {
         self.0.borrow_mut()
     }
@@ -2155,12 +2169,29 @@ impl Host for Talk<'_> {
 // ---------------------------------------------------------------------------
 
 /// The Summit's story in one room. See the module's documentation.
+#[derive(Clone)]
 pub struct Summit {
     stage: Shared,
     skip: Option<Script>,
 }
 
 impl Summit {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        tour.all("summit orb", stage.orbs.iter_mut().map(|it| &mut it.view.position));
+        tour.all("summit badeline", stage.doubles.iter_mut().map(|it| &mut it.view.position));
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> Summit {
+        Summit {
+            stage: self.stage.copy(),
+            skip: self.skip.clone(),
+        }
+    }
+
     pub fn load(room: &Room, session: &Session, texts: Rc<Texts>) -> Result<Summit, String> {
         let bounds = Rect::new(
             room.bounds.x,
@@ -2657,6 +2688,7 @@ pub struct Arrival {
 /// fifth of the pulse. The box and the words are as tall, and the words as
 /// opaque, as the sine ease of `ease`. Without a number there is nothing to
 /// draw.
+#[derive(Clone)]
 pub struct HeightDisplay {
     index: i32,
     height: f32,

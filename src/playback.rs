@@ -24,6 +24,7 @@ const CAFE_SIGN: &str = "event:/new_content/env/local/cafe_sign";
 const INSIDE_CAFE: &str = "snapshot:/game_10_inside_cafe";
 const PRESENTATION_MUSIC: &str = "event:/new_content/music/lvl10/intermission_powerpoint";
 
+#[derive(Clone)]
 pub(super) struct Cafe {
     at: Vec2,
     roof: PlatformId,
@@ -43,7 +44,7 @@ pub(super) struct Cafe {
     wipe: Option<CafeWipe>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Loop {
     index: usize,
     time: f32,
@@ -68,6 +69,7 @@ enum CafeWipe {
     Finish,
 }
 
+#[derive(Clone)]
 enum Lesson {
     Lock,
     Pan(Point, f32),
@@ -325,6 +327,17 @@ impl Cafe {
 }
 
 impl Level {
+    /// Loads the presentation's pictures, as its first draw would.
+    pub(super) fn load_slides(&self) {
+        let cafe = self.place.cafe.as_ref();
+        if let Some(Lesson::Present(show)) = cafe.and_then(|cafe| cafe.lesson.as_ref())
+            && show.open > 0.0
+            && show.deck.atlas.has_pixels()
+        {
+            show.textures();
+        }
+    }
+
     pub(super) fn update_cafe(&mut self, confirm: bool) {
         if let Some(mut old) = self.tutorials.leaving_cafe.take() {
             old.animate(self);
@@ -591,7 +604,7 @@ fn timeline(mut bytes: &[u8]) -> io::Result<Timeline> {
     Ok(samples.into())
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Tutorials {
     clips: HashMap<String, Timeline>,
     deck: Option<Rc<Deck>>,
@@ -664,6 +677,7 @@ impl Tutorials {
     }
 }
 
+#[derive(Clone)]
 struct Actor {
     clip: Timeline,
     sprite: PlayerRenderer,
@@ -796,6 +810,7 @@ impl Sample {
 
 /// A trail keeps the silhouette captured at emission, independent of later
 /// changes to the actor's hair, direction or animation.
+#[derive(Clone)]
 struct Trail {
     at: Vec2,
     shape: Snapshot,
@@ -828,7 +843,7 @@ impl Trail {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Screens {
     actors: Vec<Actor>,
     boards: Vec<Rect>,
@@ -836,6 +851,7 @@ struct Screens {
     seed: u32,
 }
 
+#[derive(Clone)]
 struct Border {
     at: (i32, i32),
     tile: (i32, i32),
@@ -1135,11 +1151,7 @@ impl Tutorials {
                 return Err(format!("the café presentation has no recording {name:?}"));
             }
         }
-        let atlas = Atlas::load(
-            &content.atlases().join("WaveDashing.meta"),
-            AtlasFormat::Packed,
-        )
-        .map_err(|error| error.to_string())?;
+        let atlas = content.atlas("WaveDashing", AtlasFormat::Packed)?;
         for key in [
             "desktop/cursor",
             "desktop/startberry",
@@ -1379,6 +1391,7 @@ fn sequence(page: Page, deck: &Deck) -> Vec<Cue> {
     steps
 }
 
+#[derive(Clone)]
 struct Slide {
     page: Page,
     cursor: Vec2,
@@ -1462,10 +1475,12 @@ enum Presenting {
     Close,
 }
 
+#[derive(Clone)]
 struct Presentation {
     deck: Rc<Deck>,
-    textures: std::cell::OnceCell<Vec<Image>>,
-    buffer: std::cell::RefCell<Image>,
+    textures: std::cell::OnceCell<Rc<Vec<Image>>>,
+    /// Room to draw in, which holds nothing from one frame to the next.
+    buffer: Rc<std::cell::RefCell<Image>>,
     clock: String,
     phase: Presenting,
     open: f32,
@@ -1497,7 +1512,7 @@ impl Presentation {
         Self {
             deck,
             textures: std::cell::OnceCell::new(),
-            buffer: std::cell::RefCell::new(blank(1920, 1080)),
+            buffer: Rc::new(std::cell::RefCell::new(blank(1920, 1080))),
             clock,
             phase: Presenting::Open,
             open: 0.0,
@@ -1551,7 +1566,10 @@ impl Presentation {
             }
             // The desktop cannot start until the renderer has loaded its atlas.
             // A burst of updates before the first frame must not run the lesson.
-            Presenting::Open if self.textures.get().is_none() => return false,
+            // A run without art has nothing to wait for.
+            Presenting::Open if self.deck.atlas.has_pixels() && self.textures.get().is_none() => {
+                return false;
+            }
             Presenting::Turning if self.wait > 0.0 => self.wait -= step,
             Presenting::Open | Presenting::Turning => self.phase = Presenting::Running,
             Presenting::Running => {
@@ -1654,7 +1672,7 @@ impl Presentation {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Mistake {
     odd: bool,
     clock: f32,
@@ -1717,12 +1735,14 @@ impl Mistake {
     }
 }
 
+#[derive(Clone)]
 struct Burst {
     at: Vec2,
     direction: Vec2,
     age: f32,
 }
 
+#[derive(Clone)]
 struct Demo {
     actor: Actor,
     mistake: Option<Mistake>,
@@ -2382,16 +2402,18 @@ fn dissolve(screen: &mut Image, source: &Image, turn: f32) {
 }
 
 impl Presentation {
+    fn textures(&self) -> &[Image] {
+        self.textures.get_or_init(|| {
+            let textures = self.deck.atlas.load_textures();
+            Rc::new(textures.expect("WaveDashing presentation art"))
+        })
+    }
+
     fn draw(&self, level: &Level, screen: &mut Image) {
         if self.open <= 0.0 {
             return;
         }
-        let textures = self.textures.get_or_init(|| {
-            self.deck
-                .atlas
-                .load_textures()
-                .expect("WaveDashing presentation art")
-        });
+        let textures = self.textures();
         let draw = |screen: &mut Image, slide: &Slide| {
             Canvas {
                 screen,

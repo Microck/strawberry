@@ -21,6 +21,7 @@ enum Phase {
     Gone,
 }
 
+#[derive(Clone)]
 pub(crate) struct Bird {
     mode: Mode,
     phase: Phase,

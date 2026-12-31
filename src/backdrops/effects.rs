@@ -383,10 +383,12 @@ fn blur_vertical(buffer: &[[u8; 4]]) -> Vec<[u8; 4]> {
 }
 
 /// One of the authored procedural backdrop styles.
+#[derive(Clone)]
 pub(super) struct Effect {
     kind: EffectKind,
 }
 
+#[derive(Clone)]
 enum EffectKind {
     Stars(Stars),
     DreamStars(DreamStars),
@@ -592,6 +594,7 @@ impl Effect {
 
 // StarsBG
 
+#[derive(Clone)]
 struct Star {
     position: Vec2,
     timer: f32,
@@ -599,6 +602,7 @@ struct Star {
     texture_set: usize,
 }
 
+#[derive(Clone)]
 struct Stars {
     sets: Vec<Vec<TextureRef>>,
     center: Vec2,
@@ -722,12 +726,14 @@ impl Stars {
 
 // DreamStars
 
+#[derive(Clone)]
 struct DreamStar {
     position: Vec2,
     speed: f32,
     size: f32,
 }
 
+#[derive(Clone)]
 struct DreamStars {
     stars: Vec<DreamStar>,
     angle: Vec2,
@@ -861,6 +867,7 @@ fn draw_fleck(frame: &mut Frame, fleck: &Fleck, color: Color, fade: f32, camera:
     frame.blend(position.x as i32, position.y as i32, color);
 }
 
+#[derive(Clone)]
 struct Sparkles {
     flecks: Vec<Fleck>,
     color: Color,
@@ -905,6 +912,7 @@ impl Sparkles {
     }
 }
 
+#[derive(Clone)]
 struct CoreStars {
     flecks: Vec<Fleck>,
     colors: [Color; 2],
@@ -953,6 +961,7 @@ impl CoreStars {
 
 const PETAL_COLOR: Color = [255, 58, 163, 255];
 
+#[derive(Clone)]
 struct Petal {
     position: Vec2,
     speed: f32,
@@ -962,6 +971,7 @@ struct Petal {
     rotation_counter: f32,
 }
 
+#[derive(Clone)]
 struct Petals {
     texture: TextureRef,
     particles: Vec<Petal>,
@@ -1071,6 +1081,7 @@ impl Ray {
     }
 }
 
+#[derive(Clone)]
 struct Godrays {
     rays: [Ray; 6],
     color: Color,
@@ -1161,6 +1172,7 @@ impl Godrays {
 
 // NorthernLights
 
+#[derive(Clone)]
 struct StrandNode {
     position: Vec2,
     texture_offset: f32,
@@ -1171,6 +1183,7 @@ struct StrandNode {
     color: Color,
 }
 
+#[derive(Clone)]
 struct Strand {
     /// Moves its colours on in the list of four. The original's stream differs in
     /// every run, but this one always starts the same, and would give all three
@@ -1221,12 +1234,14 @@ fn reset_strand(strand: &mut Strand, start_percent: f32, colors: &[Color; 4], ra
     }
 }
 
+#[derive(Clone)]
 struct LightParticle {
     position: Vec2,
     speed: f32,
     color: Color,
 }
 
+#[derive(Clone)]
 struct NorthernLights {
     texture: TextureRef,
     strands: Vec<Strand>,
@@ -1397,6 +1412,7 @@ impl NorthernLights {
 
 // FinalBossStarfield
 
+#[derive(Clone)]
 struct BossParticle {
     position: Vec2,
     direction: Vec2,
@@ -1405,6 +1421,7 @@ struct BossParticle {
     direction_approach: f32,
 }
 
+#[derive(Clone)]
 struct BossStarField {
     particles: Vec<BossParticle>,
     colors: [Color; 4],
@@ -1492,6 +1509,7 @@ impl BossStarField {
 
 // Starfield
 
+#[derive(Clone)]
 struct FieldStar {
     texture: usize,
     position: Vec2,
@@ -1502,6 +1520,7 @@ struct FieldStar {
     sine: f32,
 }
 
+#[derive(Clone)]
 struct Starfield {
     textures: Vec<TextureRef>,
     y_nodes: Vec<f32>,
@@ -1651,11 +1670,13 @@ impl Starfield {
 
 // Planets
 
+#[derive(Clone)]
 struct Planet {
     texture: TextureRef,
     position: Vec2,
 }
 
+#[derive(Clone)]
 struct Planets {
     textures: Vec<TextureRef>,
     planets: Vec<Planet>,
@@ -1732,6 +1753,7 @@ impl Planets {
 
 // RainFG
 
+#[derive(Clone)]
 struct RainParticle {
     position: Vec2,
     speed: Vec2,
@@ -1739,6 +1761,7 @@ struct RainParticle {
     scale: Vec2,
 }
 
+#[derive(Clone)]
 struct Rain {
     particles: Vec<RainParticle>,
     alpha: f32,
@@ -1823,6 +1846,7 @@ impl Rain {
 
 // HeatWave
 
+#[derive(Clone)]
 struct Mist {
     texture: TextureRef,
     position: Vec2,
@@ -1925,6 +1949,7 @@ fn draw_mist_tile(frame: &mut Frame, image: &Image, sprite: &Sprite, x: f32, y: 
     }
 }
 
+#[derive(Clone)]
 struct HeatWave {
     hot_colors: [Color; 2],
     cold_colors: [Color; 2],

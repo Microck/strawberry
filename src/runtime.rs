@@ -4,13 +4,15 @@
 //! never sees wall-clock time, so the same inputs give the same run in a
 //! window ([`Window`]) and without one ([`run_headless`]).
 
+use std::cell::Cell;
 use std::fmt::{self, Write as _};
+use std::future::Future;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::task::Poll;
 use std::time::Duration;
 
-use crate::atlas::Image;
+use crate::atlas::{Atlas, AtlasFormat, Image};
 use crate::menu::Change;
 
 pub mod calc;
@@ -31,6 +33,7 @@ pub const DELTA: f32 = 0.016_666_7;
 
 /// A screen wipe without an end hold. The owner steps it after the scene's
 /// scripts and receives the requested action once, on removal.
+#[derive(Clone)]
 pub(crate) struct ScreenWipe<A> {
     pub(crate) percent: f32,
     duration: f32,
@@ -39,12 +42,14 @@ pub(crate) struct ScreenWipe<A> {
     on_complete: Option<A>,
 }
 
+#[derive(Clone)]
 enum WipeKind {
     FadeOut,
     FadeIn,
     Spotlight,
 }
 
+#[derive(Clone)]
 enum WipePhase {
     Queued,
     Running,
@@ -120,6 +125,45 @@ impl<A> ScreenWipe<A> {
         }
         None
     }
+}
+
+/// A scene's running script. The compiler keeps what it has yet to do in a
+/// form that nothing can copy, so its copy stands in for it and does nothing.
+/// [`copy_whole`] finds out about that.
+pub(crate) trait Routine: Future<Output = ()> {}
+
+impl<T: Future<Output = ()>> Routine for T {}
+
+impl Clone for Box<dyn Routine> {
+    fn clone(&self) -> Self {
+        MISSED.set(true);
+        Box::new(std::future::pending())
+    }
+}
+
+/// What cannot be copied but is run only once. As with a [`Routine`], its copy
+/// is empty and [`copy_whole`] knows.
+pub(crate) struct Once<T>(pub(crate) Option<T>);
+
+impl<T> Clone for Once<T> {
+    fn clone(&self) -> Self {
+        if self.0.is_some() {
+            MISSED.set(true);
+        }
+        Once(None)
+    }
+}
+
+thread_local! {
+    /// Whether something that cannot be copied was met since the last look.
+    static MISSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The result of `copy`, or `None` if a script runs in what it copied.
+pub(crate) fn copy_whole<T>(copy: impl FnOnce() -> T) -> Option<T> {
+    MISSED.set(false);
+    let copied = copy();
+    (!MISSED.get()).then_some(copied)
 }
 
 /// Most ticks to run between two presents. After a long stall (a suspended
@@ -369,6 +413,22 @@ pub trait Game {
     /// clear it first. Not called for every tick when the display lags.
     fn draw(&self, frame: &mut Frame);
 
+    /// Notes where things are, for [`Game::draw_interpolated`]. Only called
+    /// before a tick, and only if pictures between ticks are wanted.
+    fn mark_motion(&mut self) {}
+
+    /// Draws what moves `alpha` of the way from where it was at the mark, at 0,
+    /// to where it is now, at 1. What went to another room, came back from a
+    /// death or was put elsewhere is drawn where it is. The next tick must not
+    /// be able to tell that this was called.
+    fn draw_interpolated(&mut self, _alpha: f32, frame: &mut Frame) {
+        self.draw(frame);
+    }
+
+    /// Stands in for [`Game::draw`] after a tick that nobody will see. Does what
+    /// a draw does to the game's own state, if anything.
+    fn skip_draw(&self) {}
+
     /// Appends tab-separated state (position, speed, room...) to a trace line.
     fn trace(&self, _line: &mut String) {}
 }
@@ -453,7 +513,13 @@ impl Frame {
         let rows = full.rgba.as_chunks_mut::<4>().0;
         for (y, row) in rows.chunks_exact_mut(WIDTH * HUD_SCALE).enumerate() {
             let below = &self.pixels[y / HUD_SCALE * WIDTH..][..WIDTH];
-            for (over, below) in row.chunks_exact_mut(HUD_SCALE).zip(below) {
+            let cells = row.as_chunks_mut::<HUD_SCALE>().0;
+            for (over, below) in cells.iter_mut().zip(below) {
+                // Most of the interface is clear, and shows what is below as is.
+                if *over == [[0; 4]; HUD_SCALE] {
+                    *over = [*below; HUD_SCALE];
+                    continue;
+                }
                 for over in over {
                     let mut pixel = *below;
                     blend(&mut pixel, *over);
@@ -501,6 +567,28 @@ impl Frame {
     }
 }
 
+/// How a window shows the game. The default is as the original does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Presentation {
+    /// Puts the interface over the picture, and scales both, on the graphics
+    /// card. The picture itself is always drawn by the processor.
+    pub gpu: bool,
+    pub rate: Rate,
+}
+
+/// How often to draw. The game itself always runs at 60 ticks a second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rate {
+    /// Once for each tick.
+    #[default]
+    Tick,
+    /// As often as the display shows a picture, with those between ticks.
+    Display,
+    /// This many times a second.
+    Limit(u32),
+    Unlimited,
+}
+
 /// Finds `Content` in the game folder or in the macOS app. A path with neither
 /// comes back as it is, since it should be `Content` itself.
 pub(crate) fn content_root(path: &Path) -> PathBuf {
@@ -519,6 +607,7 @@ pub(crate) fn content_root(path: &Path) -> PathBuf {
 #[derive(Clone, Debug)]
 pub struct Content {
     root: PathBuf,
+    has_pixels: bool,
 }
 
 impl Content {
@@ -537,7 +626,26 @@ impl Content {
                 ));
             }
         }
-        Ok(Content { root })
+        Ok(Content {
+            root,
+            has_pixels: true,
+        })
+    }
+
+    /// For a run that never draws. Art keeps its names, frames and sizes, which
+    /// play goes by, and its pixels stay on disk.
+    pub fn without_pixels(self) -> Content {
+        Content {
+            has_pixels: false,
+            ..self
+        }
+    }
+
+    /// Opens the atlas of this name, with or without its pixels.
+    pub fn atlas(&self, name: &str, format: AtlasFormat) -> Result<Atlas, String> {
+        let path = self.atlases().join(format!("{name}.meta"));
+        let atlas = Atlas::load(&path, format).map_err(|e| e.to_string())?;
+        Ok(atlas.with_pixels(self.has_pixels))
     }
 
     /// `name` is a map file without its extension, such as `1-ForsakenCity`.
@@ -656,12 +764,33 @@ pub fn run_headless(
     trace: &mut dyn Write,
 ) -> io::Result<Frame> {
     let mut frame = Frame::default();
+    replay_ticks(game, replay, trace, Some(&mut frame))?;
+    Ok(frame)
+}
+
+/// As [`run_headless`], but never draws. The trace has zeros for the hash.
+pub fn run_undrawn(game: &mut dyn Game, replay: &Replay, trace: &mut dyn Write) -> io::Result<()> {
+    replay_ticks(game, replay, trace, None)
+}
+
+fn replay_ticks(
+    game: &mut dyn Game,
+    replay: &Replay,
+    trace: &mut dyn Write,
+    mut frame: Option<&mut Frame>,
+) -> io::Result<()> {
     let mut line = String::new();
     for (index, input) in replay.0.iter().enumerate() {
         let flow = game.tick(input);
-        game.draw(&mut frame);
+        let hash = if let Some(frame) = &mut frame {
+            game.draw(frame);
+            frame.hash()
+        } else {
+            game.skip_draw();
+            0
+        };
         line.clear();
-        let _ = write!(line, "{}\t{:016x}", index + 1, frame.hash());
+        let _ = write!(line, "{}\t{hash:016x}", index + 1);
         let start = line.len();
         game.trace(&mut line);
         if line.len() > start {
@@ -672,8 +801,7 @@ pub fn run_headless(
             break;
         }
     }
-    trace.flush()?;
-    Ok(frame)
+    trace.flush()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -684,7 +812,7 @@ pub enum RandomError {
 
 /// .NET's `System.Random`, including the subtractive generator and the
 /// separate large-range path used by `Next(min, max)`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Random {
     state: [i32; 55],
     index: usize,
@@ -812,8 +940,9 @@ mod display {
     use sdl2::keyboard::Scancode;
     use sdl2::pixels::{Color, PixelFormatEnum};
     use sdl2::rect::Rect;
-    use sdl2::render::WindowCanvas;
-    use sdl2::video::{FullscreenType, WindowPos};
+    use sdl2::render::{Texture, TextureCreator, WindowCanvas};
+    use sdl2::video::{FullscreenType, WindowContext, WindowPos};
+    use std::ops::Range;
     use std::time::Instant;
 
     use crate::menu::{Console, Pad as Make};
@@ -1169,8 +1298,9 @@ mod display {
             game: &mut dyn Game,
             title: &str,
             console: &Console,
+            presentation: Presentation,
         ) -> Result<Replay, String> {
-            run(&self.sdl, game, title, console)
+            run(&self.sdl, game, title, console, presentation)
         }
     }
 
@@ -1223,11 +1353,134 @@ mod display {
         Ok(())
     }
 
+    /// What `--gpu` keeps on the graphics card.
+    pub(super) struct Card<'a> {
+        picture: Texture<'a>,
+        interface: Texture<'a>,
+        /// Both together, at the interface's size.
+        both: Texture<'a>,
+        /// The rows of `interface` that are not clear.
+        used: Range<usize>,
+    }
+
+    // SDL gives composed blend modes numbers of their own, which its Rust enum
+    // for them cannot hold.
+    unsafe extern "C" {
+        fn SDL_ComposeCustomBlendMode(
+            from: u32,
+            to: u32,
+            how: u32,
+            alpha_from: u32,
+            alpha_to: u32,
+            alpha_how: u32,
+        ) -> u32;
+        fn SDL_SetTextureBlendMode(texture: *mut sdl2::sys::SDL_Texture, mode: u32) -> i32;
+    }
+
+    impl<'a> Card<'a> {
+        pub(super) fn new(
+            canvas: &WindowCanvas,
+            textures: &'a TextureCreator<WindowContext>,
+        ) -> Result<Card<'a>, String> {
+            use sdl2::sys::{SDL_BlendFactor as Factor, SDL_BlendOperation as How};
+            let info = canvas.info();
+            let software = sdl2::sys::SDL_RendererFlags::SDL_RENDERER_SOFTWARE as u32;
+            if info.flags & software != 0 || !canvas.render_target_supported() {
+                return Err(format!("the {} renderer has no graphics card", info.name));
+            }
+            let format = PixelFormatEnum::RGBA32;
+            let (width, height) = (WIDTH as u32, HEIGHT as u32);
+            let (wide, high) = (width * HUD_SCALE as u32, height * HUD_SCALE as u32);
+            let failed = |e: sdl2::render::TextureValueError| e.to_string();
+            let picture = textures
+                .create_texture_streaming(format, width, height)
+                .map_err(failed)?;
+            let mut interface = textures
+                .create_texture_streaming(format, wide, high)
+                .map_err(failed)?;
+            let mut both = textures
+                .create_texture_target(format, wide, high)
+                .map_err(failed)?;
+            both.set_scale_mode(sdl2::render::ScaleMode::Linear);
+            // As `blend`: colours are premultiplied.
+            let one = Factor::SDL_BLENDFACTOR_ONE as u32;
+            let rest = Factor::SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA as u32;
+            let add = How::SDL_BLENDOPERATION_ADD as u32;
+            // SAFETY: plain numbers, and a texture that outlives the call.
+            let is_set = unsafe {
+                let over = SDL_ComposeCustomBlendMode(one, rest, add, one, rest, add);
+                SDL_SetTextureBlendMode(interface.raw(), over) == 0
+            };
+            if !is_set {
+                return Err(format!("the {} renderer cannot blend the interface", info.name));
+            }
+            let clear = vec![0; (wide * high * 4) as usize];
+            interface
+                .update(None, &clear, wide as usize * 4)
+                .map_err(|e| e.to_string())?;
+            eprintln!("strawberry: --gpu uses the {} renderer", info.name);
+            Ok(Card {
+                picture,
+                interface,
+                both,
+                used: 0..0,
+            })
+        }
+
+        /// Puts a frame with an interface on the canvas.
+        pub(super) fn show(
+            &mut self,
+            canvas: &mut WindowCanvas,
+            frame: &Frame,
+            place: Rect,
+        ) -> Result<(), String> {
+            let failed = |e: sdl2::render::UpdateTextureError| e.to_string();
+            self.picture
+                .update(None, frame.bytes(), WIDTH * 4)
+                .map_err(failed)?;
+            // Only the rows in use now, or in the last frame, have to go there.
+            const ROW: usize = WIDTH * HUD_SCALE * 4;
+            let rows = || frame.hud.rgba.chunks_exact(ROW);
+            let is_used = |row: &[u8]| row.as_chunks::<8>().0.iter().any(|it| *it != [0; 8]);
+            let used = match rows().position(is_used) {
+                Some(first) => first..rows().rposition(is_used).unwrap_or(first) + 1,
+                None => 0..0,
+            };
+            let changed = match (used.is_empty(), self.used.is_empty()) {
+                (_, true) => used.clone(),
+                (true, _) => self.used.clone(),
+                _ => used.start.min(self.used.start)..used.end.max(self.used.end),
+            };
+            if !changed.is_empty() {
+                let (top, high) = (changed.start as i32, changed.len() as u32);
+                let area = Rect::new(0, top, (WIDTH * HUD_SCALE) as u32, high);
+                self.interface
+                    .update(area, &frame.hud.rgba[changed.start * ROW..], ROW)
+                    .map_err(failed)?;
+            }
+            self.used = used;
+
+            let (picture, interface) = (&self.picture, &self.interface);
+            let mut result = Ok(());
+            canvas
+                .with_texture_canvas(&mut self.both, |canvas| {
+                    result = canvas
+                        .copy(picture, None, None)
+                        .and_then(|()| canvas.copy(interface, None, None));
+                })
+                .map_err(|e| e.to_string())?;
+            result?;
+            canvas.clear();
+            canvas.copy(&self.both, None, place)
+        }
+    }
+
     fn run(
         sdl: &sdl2::Sdl,
         game: &mut dyn Game,
         title: &str,
         console: &Console,
+        presentation: Presentation,
     ) -> Result<Replay, String> {
         let mut controls = Controls::new(&console.settings.borrow());
         let video = sdl.video()?;
@@ -1257,6 +1510,22 @@ mod display {
             &mut controls,
             &mut canvas,
         )?;
+        let between_ticks = presentation.rate != Rate::Tick;
+        // How long a picture stays, if it is not the display that decides.
+        let mut period = None;
+        if between_ticks {
+            let vsync = presentation.rate == Rate::Display && console.settings.borrow().vsync;
+            // SAFETY: the canvas owns the renderer and outlives the call.
+            let is_set = unsafe { sdl2::sys::SDL_RenderSetVSync(canvas.raw(), vsync.into()) } == 0;
+            period = match presentation.rate {
+                Rate::Limit(rate) => Some(rate),
+                Rate::Display if !(vsync && is_set) => {
+                    Some(canvas.window().display_mode()?.refresh_rate.max(60) as u32)
+                }
+                _ => None,
+            }
+            .map(|rate| Duration::from_secs(1) / rate);
+        }
         canvas.set_draw_color(Color::BLACK);
         let textures = canvas.texture_creator();
         let mut screen = textures
@@ -1269,14 +1538,27 @@ mod display {
         // Text suffers from being shrunk by dropping pixels.
         full_screen.set_scale_mode(sdl2::render::ScaleMode::Linear);
 
+        let mut card = match presentation.gpu {
+            true => Card::new(&canvas, &textures)
+                .inspect_err(|e| eprintln!("strawberry: {e}. Going on without --gpu"))
+                .ok(),
+            false => None,
+        };
+
         let mut events = sdl.event_pump()?;
         let mut frame = Frame::default();
         let mut replay = Replay::default();
         let mut due = Instant::now();
+        let mut next_picture = due;
         loop {
             // Sleep first: input is then read as late as possible before the
             // tick, and the loop idles on displays with no working vsync.
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            let wake = if between_ticks { next_picture } else { due };
+            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+            if let Some(period) = period {
+                // After a delay, go on from now instead of catching up.
+                next_picture = (next_picture + period).max(Instant::now());
+            }
             for event in events.poll_iter() {
                 if let Event::Quit { .. } = event {
                     return Ok(replay);
@@ -1292,6 +1574,9 @@ mod display {
                 }
                 let input = controls.take();
                 replay.0.push(input);
+                if between_ticks {
+                    game.mark_motion();
+                }
                 if game.tick(&input) == Flow::Quit {
                     return Ok(replay);
                 }
@@ -1304,6 +1589,10 @@ mod display {
                     controls.rumble(strength, millis);
                 }
                 for change in game.take_changes() {
+                    if between_ticks && matches!(change, Change::Vsync) {
+                        // The rate has settled that until the next start.
+                        continue;
+                    }
                     apply(
                         &change,
                         &console.settings.borrow(),
@@ -1315,18 +1604,30 @@ mod display {
                 ran += 1;
             }
 
-            game.draw(&mut frame);
-            let full = frame.with_hud();
-            let (texture, bytes, width) = match &full {
-                Some(full) => (&mut full_screen, &full.rgba[..], WIDTH * HUD_SCALE),
-                None => (&mut screen, frame.bytes(), WIDTH),
-            };
-            texture
-                .update(None, bytes, width * 4)
-                .map_err(|e| e.to_string())?;
-            canvas.clear();
+            if between_ticks {
+                // The last tick was that long before the next one is due.
+                let left = due.saturating_duration_since(Instant::now());
+                let alpha = 1.0 - left.as_secs_f32() / TICK.as_secs_f32();
+                game.draw_interpolated(alpha.clamp(0.0, 1.0), &mut frame);
+            } else {
+                game.draw(&mut frame);
+            }
             let padding = console.settings.borrow().view_padding();
-            canvas.copy(texture, None, picture(canvas.output_size()?, padding))?;
+            let place = picture(canvas.output_size()?, padding);
+            if let Some(card) = card.as_mut().filter(|_| frame.has_hud) {
+                card.show(&mut canvas, &frame, place)?;
+            } else {
+                let full = frame.with_hud();
+                let (texture, bytes, width) = match &full {
+                    Some(full) => (&mut full_screen, &full.rgba[..], WIDTH * HUD_SCALE),
+                    None => (&mut screen, frame.bytes(), WIDTH),
+                };
+                texture
+                    .update(None, bytes, width * 4)
+                    .map_err(|e| e.to_string())?;
+                canvas.clear();
+                canvas.copy(texture, None, place)?;
+            }
             canvas.present();
         }
     }
@@ -1368,6 +1669,50 @@ mod tests {
         let (x, y) = at(30000, -10919);
         let degrees = (-y).atan2(x).to_degrees();
         assert!((degrees - 7.9).abs() < 0.1, "{degrees}");
+    }
+
+    #[test]
+    fn a_copy_with_a_running_script_does_not_count() {
+        let script = || -> std::pin::Pin<Box<dyn Routine>> { Box::pin(std::future::ready(())) };
+        assert!(copy_whole(|| vec![script(), script()].len()).is_some());
+        let scripts = vec![script()];
+        assert!(copy_whole(|| scripts.clone()).is_none());
+        assert!(copy_whole(|| vec![1].clone()).is_some());
+        assert!(copy_whole(|| Once(Some(1)).clone()).is_none());
+        assert!(copy_whole(|| Once::<i32>(None).clone()).is_some());
+    }
+
+    #[test]
+    fn an_undrawn_run_has_the_same_trace_but_for_the_hash() {
+        let replay = Replay::parse("30 right\n5 right jump\n9").unwrap();
+        let (mut drawn, mut undrawn) = (Vec::new(), Vec::new());
+        run_headless(&mut Dot::default(), &replay, &mut drawn).unwrap();
+        run_undrawn(&mut Dot::default(), &replay, &mut undrawn).unwrap();
+        let (drawn, undrawn) = (
+            String::from_utf8(drawn).unwrap(),
+            String::from_utf8(undrawn).unwrap(),
+        );
+        assert_eq!(drawn.lines().count(), 44);
+        for (drawn, undrawn) in drawn.lines().zip(undrawn.lines()) {
+            let mut drawn: Vec<_> = drawn.split('\t').collect();
+            assert_ne!(drawn[1], "0000000000000000");
+            drawn[1] = "0000000000000000";
+            assert_eq!(undrawn, drawn.join("\t"));
+        }
+    }
+
+    #[test]
+    fn the_interface_lies_over_the_enlarged_picture() {
+        let mut frame = Frame::default();
+        frame.clear([100, 50, 10, 255]);
+        assert!(frame.with_hud().is_none());
+        // One solid pixel, one half clear, and the rest clear.
+        frame.hud().rgba[..8].copy_from_slice(&[9, 8, 7, 255, 40, 0, 0, 128]);
+        let full = frame.with_hud().unwrap();
+        let pixels = full.rgba.as_chunks::<4>().0;
+        assert_eq!(pixels[0], [9, 8, 7, 255]);
+        assert_eq!(pixels[1], [89, 24, 4, 255]);
+        assert!(pixels[2..].iter().all(|pixel| *pixel == [100, 50, 10, 255]));
     }
 
     /// Moves a dot, so that both the frame and the trace depend on every input.

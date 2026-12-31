@@ -28,6 +28,7 @@
 //! Positions are world pixels, with y pointing down. A thing's position is the
 //! middle of its bottom edge. It can lie between pixels, because hands can.
 
+use crate::motion::Tour;
 use crate::entities::Direction;
 use crate::maps::{self, Room};
 use crate::player::{DELTA, DashCollision, Facing, Vec2, vec2};
@@ -1698,6 +1699,11 @@ enum Turn {
 }
 
 impl Holdables {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.all("held", self.things.iter_mut().map(|thing| &mut thing.body.position));
+    }
+
     /// Loads `room` and adds its pedestal to `world`, where nothing touches it
     /// yet. `found_theo` is the session's `foundTheoInCrystal` flag. `luggage`
     /// comes from [`Holdables::into_luggage`] of the room the player left. Pass

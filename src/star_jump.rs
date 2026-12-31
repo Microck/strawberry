@@ -390,6 +390,7 @@ const RAY_ANGLE: f32 = -1.670_796_4;
 /// The light that shines inside the platforms of Reflection's dream, the
 /// original's `StarJumpController`. Make one when the dream starts, and drop it
 /// when the scene at the top does.
+#[derive(Clone)]
 pub struct Sky {
     random: Random,
     rays: Vec<Ray>,

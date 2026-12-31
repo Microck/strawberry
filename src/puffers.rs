@@ -20,6 +20,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use crate::motion::Tour;
 use crate::entities::Direction;
 use crate::geometry::solid_between;
 use crate::maps::Room;
@@ -940,6 +941,7 @@ pub struct Setup {
 }
 
 /// One room's pufferfish.
+#[derive(Clone)]
 pub struct Puffers {
     fish: Vec<Puffer>,
     /// They share the player's depth, and there the original moves whoever got
@@ -962,6 +964,11 @@ impl Default for Puffers {
 }
 
 impl Puffers {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.all("puffer", self.fish.iter_mut().map(|puffer| &mut puffer.position));
+    }
+
     pub fn load(room: &Room, setup: Setup) -> Puffers {
         let mut puffers = Puffers {
             player_leads: setup.walks_in,

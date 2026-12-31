@@ -20,11 +20,12 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::dialog::{self, Color, Host, Language, Layout, Metrics, SaveField, Text, Textbox};
 use crate::entities::Effect;
 use crate::maps::{Entity, Point, Room};
 use crate::player::{Facing, Player, State};
-use crate::runtime::{DELTA, ScreenWipe};
+use crate::runtime::{Routine, DELTA, ScreenWipe};
 use crate::save::{AreaKey, AreaMode, Session};
 use crate::solids::{Rect, World};
 
@@ -232,7 +233,7 @@ impl Inscription {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Campsite {
     pub(crate) bonfires: Vec<Bonfire>,
     pub(crate) memorial: Option<Memorial>,
@@ -401,7 +402,7 @@ pub struct Cast<'a> {
     pub textbox: Option<&'a Textbox>,
 }
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 fn resume(script: &mut Script) -> bool {
     let mut context = Context::from_waker(Waker::noop());
@@ -517,6 +518,7 @@ enum DialogEvent {
     EndingBird,
 }
 
+#[derive(Clone)]
 struct Stage {
     texts: Rc<Texts>,
     dreaming: bool,
@@ -538,6 +540,11 @@ struct Stage {
 struct Shared(Rc<RefCell<Stage>>);
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn get(&self) -> RefMut<'_, Stage> {
         self.0.borrow_mut()
     }
@@ -969,6 +976,24 @@ pub struct ForsakenCity {
 }
 
 impl ForsakenCity {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        tour.all("city theo", stage.theo.iter_mut().map(|it| &mut it.position));
+        tour.all("city bird", stage.bird.iter_mut().map(|it| &mut it.position));
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> ForsakenCity {
+        ForsakenCity {
+            stage: self.stage.copy(),
+            script: self.script.clone(),
+            event: self.event.clone(),
+            skip: self.skip.clone(),
+        }
+    }
+
     /// Loads chapter-specific entities. The level handles map triggers.
     pub fn load(room: &Room, session: &Session, texts: Rc<Texts>) -> Result<ForsakenCity, String> {
         let mut actions = Vec::new();

@@ -33,6 +33,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use crate::motion::Tour;
 use crate::atlas::{self, Atlas, Image, Sprite};
 use crate::maps::{Backdrop, Decal, Map, Point, Rect, Room};
 use crate::player::{Vec2, vec2};
@@ -146,6 +147,7 @@ pub enum Layer {
     Foreground,
 }
 
+#[derive(Clone)]
 pub struct Weather {
     /// Speed of the wind, in pixels a second. Cutscenes may set it.
     pub wind: Vec2,
@@ -164,6 +166,21 @@ pub struct Weather {
 }
 
 impl Weather {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.all("snowball", self.snowball.iter_mut().map(|ball| &mut ball.position));
+        for (id, fall) in self.falls.iter_mut().enumerate() {
+            let flakes: Vec<_> = match &mut fall.kind {
+                FallKind::Snow(snow) => snow.flakes.iter_mut().collect(),
+                FallKind::Dust(dust) => dust.specks.iter_mut().map(|it| &mut it.position).collect(),
+            };
+            let first = id * 10_000;
+            for (index, flake) in flakes.into_iter().enumerate() {
+                tour.with_id("weather", first + index, flake);
+            }
+        }
+    }
+
     /// Sets up the snow and dust of a map. They live as long as the level.
     pub fn new(map: &Map, atlas: &Atlas, sample: Sample) -> Result<Weather, String> {
         let mut falls = Vec::new();
@@ -433,7 +450,7 @@ impl Weather {
 
 // The wind itself
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Controller {
     /// `None` until the room has set one.
     pattern: Option<WindPattern>,
@@ -442,6 +459,7 @@ struct Controller {
 }
 
 /// A wind that comes and goes.
+#[derive(Clone)]
 struct Gusts {
     /// Target speed sideways and seconds to keep it, over and over.
     steps: &'static [(f32, f32)],
@@ -655,7 +673,7 @@ impl Snowball {
 
 // Flags and flowers
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scenery {
     flags: Vec<WindFlag>,
     flowers: Vec<WindFlower>,
@@ -864,6 +882,7 @@ impl WindFlower {
 // Snow and dust
 
 /// A backdrop that the wind drives.
+#[derive(Clone)]
 struct Fall {
     layer: Layer,
     rooms: RoomFilter,
@@ -874,6 +893,7 @@ struct Fall {
     kind: FallKind,
 }
 
+#[derive(Clone)]
 enum FallKind {
     Snow(WindSnow),
     Dust(Stardust),
@@ -905,6 +925,7 @@ impl Fall {
 }
 
 /// Lists of room names, split by commas. A `*` stands for any text.
+#[derive(Clone)]
 struct RoomFilter {
     only: Option<String>,
     exclude: Option<String>,

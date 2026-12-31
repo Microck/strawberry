@@ -32,6 +32,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::dialog::{
     self, Color, Host, Language, Layout, Metrics, Portrait, SaveField, Text, Textbox,
 };
@@ -39,7 +40,7 @@ use crate::entities::Effect;
 use crate::maps::{self, Entity, Point, Room};
 use crate::player::{Facing, Player, State, Vec2, vec2};
 use crate::prologue::{Portraits, Zoom};
-use crate::runtime::{DELTA, calc};
+use crate::runtime::{Once, Routine, DELTA, calc};
 use crate::save::{EntityId, Session};
 use crate::solids::{Axis, PlatformId, Rect, World};
 use crate::triggers::Prompt;
@@ -237,7 +238,7 @@ pub enum Cutscene {
 // Coroutines
 // ---------------------------------------------------------------------------
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 /// Runs a script up to its next [`frame`]. Returns true once it has ended.
 /// Nothing ever wakes a script; being stepped each tick is all it waits for.
@@ -392,6 +393,7 @@ fn facing(side: i32) -> Facing {
 
 /// Everything left to chance, which the original draws from generators seeded
 /// by the clock. A fixed seed keeps replays exact. This is xorshift.
+#[derive(Clone)]
 struct Random(u32);
 
 impl Random {
@@ -486,6 +488,7 @@ clips! {
 }
 
 /// A [`Clip`] being played.
+#[derive(Clone)]
 struct Animation {
     clip: &'static Clip,
     frame: usize,
@@ -584,6 +587,7 @@ impl Body {
 // The cast
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct Granny {
     pub position: Point,
     pub facing: Facing,
@@ -655,7 +659,7 @@ impl Granny {
 }
 
 /// Granny's laughter, floating up as letters.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Laughter {
     enabled: bool,
     timer: f32,
@@ -693,6 +697,7 @@ impl Laughter {
     }
 }
 
+#[derive(Clone)]
 pub struct Theo {
     pub position: Point,
     pub visible: bool,
@@ -1016,6 +1021,7 @@ pub struct Tentacles {
 
 /// A block that shuts a side path once its berries are collected. One that the
 /// player walks in through waits outside the room, and then slides in.
+#[derive(Clone)]
 pub struct Gate {
     /// Top left corner.
     pub position: Point,
@@ -1237,6 +1243,7 @@ fn in_world(at: Point, room: &Room) -> Point {
 /// The feather that the player keeps in the air with their breath. It is over
 /// the whole picture, on the 1920x1080 screen that text is laid out on. The
 /// names are those of Reflection's, which the player cannot win.
+#[derive(Clone)]
 pub struct Breathing {
     /// Opacity of the black behind it all.
     pub darkness: f32,
@@ -1389,6 +1396,11 @@ impl Breathing {
 }
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn breath<T>(&self, change: impl FnOnce(&mut Breathing) -> T) -> T {
         change(self.get().breathing.as_mut().expect("the feather is there"))
     }
@@ -1577,7 +1589,7 @@ const GONDOLA_CUES: [Cue; 18] = [
 ];
 
 /// Where the player can talk to Granny.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Talker {
     enabled: bool,
     hover_time: f32,
@@ -1617,9 +1629,10 @@ impl Talker {
 
 /// A change that the original makes as the next tick starts, when it lets new
 /// things into the level and old ones out.
-type Change = Box<dyn FnOnce(&mut Stage)>;
+type Change = Once<Box<dyn FnOnce(&mut Stage)>>;
 
 /// Everything the scripts share.
+#[derive(Clone)]
 struct Stage {
     texts: Rc<Texts>,
     bounds: maps::Rect,
@@ -1718,9 +1731,9 @@ impl Stage {
             if let Some(talker) = &mut self.talker {
                 talker.enabled = true;
             }
-            self.changes.push(Box::new(|stage| {
+            self.changes.push(Once(Some(Box::new(|stage| {
                 stage.start(Cutscene::Granny);
-            }));
+            }))));
         }
         self.actions.extend(granny.update());
         // The prompt keeps its look while a scene hides it.
@@ -1751,10 +1764,10 @@ impl Stage {
         let edge = gondola.position.x - Gondola::WIDTH as f32 / 2.0 - 16.0;
         if self.theo_waits && body.state != State::Dead && body.x > edge {
             self.theo_waits = false;
-            self.changes.push(Box::new(|stage| {
+            self.changes.push(Once(Some(Box::new(|stage| {
                 stage.start(Cutscene::Gondola);
                 stage.actions.push(Action::CompleteArea);
-            }));
+            }))));
         }
     }
 
@@ -1918,7 +1931,7 @@ impl Shared {
     }
 
     fn next_tick(&self, change: impl FnOnce(&mut Stage) + 'static) {
-        self.get().changes.push(Box::new(change));
+        self.get().changes.push(Once(Some(Box::new(change))));
     }
 
     fn act(&self, action: Action) {
@@ -2813,6 +2826,26 @@ pub struct GoldenRidge {
 }
 
 impl GoldenRidge {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        tour.all("ridge granny", stage.granny.iter_mut().map(|it| &mut it.position));
+        tour.all("ridge theo", stage.theo.iter_mut().map(|it| &mut it.position));
+        tour.all("ridge badeline", stage.badeline.iter_mut().map(|it| &mut it.position));
+        tour.all("gondola", stage.gondola.iter_mut().map(|it| &mut it.position));
+        tour.all("ridge gate", stage.gates.iter_mut().map(|it| &mut it.position));
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> GoldenRidge {
+        GoldenRidge {
+            stage: self.stage.copy(),
+            cue: self.cue.clone(),
+            skip: self.skip.clone(),
+        }
+    }
+
     /// Sets up a room, and adds its gates and the gondola to `world`. `player`
     /// is the hitbox of the player as the room loads, whether they walk in or
     /// come back from a death, because a gate waits for one who stands in it.
@@ -2930,7 +2963,7 @@ impl GoldenRidge {
     #[must_use]
     pub fn begin_tick(&self) -> Vec<Action> {
         let stage = &mut *self.stage.get();
-        for change in std::mem::take(&mut stage.changes) {
+        for change in std::mem::take(&mut stage.changes).into_iter().filter_map(|it| it.0) {
             change(stage);
         }
         std::mem::take(&mut stage.actions)

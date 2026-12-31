@@ -26,13 +26,14 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::dialog::{
     self, Color, Host, Language, Layout, Metrics, Node, Portrait, SaveField, Text, Textbox,
 };
 use crate::entities::Effect;
 use crate::maps::{self, Point, Room};
 use crate::player::{Facing, Player, State, Vec2};
-use crate::runtime::{DELTA, ScreenWipe};
+use crate::runtime::{Routine, DELTA, ScreenWipe};
 use crate::save::Session;
 use crate::solids::{Axis, PlatformId, Rect, World};
 
@@ -187,7 +188,7 @@ pub enum Cutscene {
 // Coroutines
 // ---------------------------------------------------------------------------
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 /// Runs a script up to its next [`frame`]. Returns true once it has ended.
 /// Nothing ever wakes a script; being stepped each tick is all it waits for.
@@ -252,6 +253,7 @@ fn sign(value: f32) -> i32 {
 
 /// Timers that the original draws from a generator seeded by the clock. A fixed
 /// seed keeps replays exact. This is xorshift.
+#[derive(Clone)]
 struct Random(u32);
 
 impl Random {
@@ -335,6 +337,7 @@ clip!(
 );
 
 /// A [`Clip`] being played.
+#[derive(Clone)]
 struct Animation {
     clip: &'static Clip,
     frame: usize,
@@ -415,7 +418,7 @@ impl Body {
 // ---------------------------------------------------------------------------
 
 /// Granny's laughter, floating up as letters.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Laughter {
     origin: Point,
     /// Where this one also sounds, if it does.
@@ -469,6 +472,7 @@ impl Laughter {
     }
 }
 
+#[derive(Clone)]
 pub struct Granny {
     pub position: Point,
     /// Whether to mirror her: she then faces left.
@@ -512,6 +516,7 @@ impl Granny {
     }
 }
 
+#[derive(Clone)]
 pub struct Bird {
     pub position: Point,
     /// Where it lands.
@@ -584,6 +589,7 @@ impl BridgeTile {
 /// choice of images. It decides looks alone.
 const BRIDGE_LOOKS: &[u8; 48] = b"102432250301154313445002414145344054503315422442";
 
+#[derive(Clone)]
 struct Bridge {
     x: f32,
     width: f32,
@@ -741,6 +747,7 @@ impl BridgeTile {
 }
 
 /// The rock that falls behind the player in the first room. It is a solid.
+#[derive(Clone)]
 struct Rock {
     id: PlatformId,
     /// Left and right edges.
@@ -818,6 +825,7 @@ fn in_world(point: Point, room: &Room) -> Point {
 // ---------------------------------------------------------------------------
 
 /// Everything the scripts share.
+#[derive(Clone)]
 struct Stage {
     texts: Rc<Texts>,
     room: String,
@@ -862,6 +870,11 @@ struct Stage {
 struct Shared(Rc<RefCell<Stage>>);
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn get(&self) -> RefMut<'_, Stage> {
         self.0.borrow_mut()
     }
@@ -1590,6 +1603,24 @@ pub struct Prologue {
 }
 
 impl Prologue {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        tour.all("prologue granny", stage.granny.iter_mut().map(|it| &mut it.position));
+        tour.all("prologue bird", stage.bird.iter_mut().map(|it| &mut it.position));
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> Prologue {
+        Prologue {
+            stage: self.stage.copy(),
+            scripts: self.scripts.clone(),
+            event: self.event.clone(),
+            skip: self.skip.clone(),
+        }
+    }
+
     /// Sets up a room of `0-Intro`. `session` must already count the room as
     /// visited. Adds the rock and the bridge to `world`, so call this before
     /// listing the room's platforms.
@@ -2078,6 +2109,7 @@ pub enum VignetteAction {
 
 /// The lines on black before the chapter. Show it when the Prologue starts from
 /// the beginning, but not for a continued save.
+#[derive(Clone)]
 pub struct Vignette {
     stage: Rc<RefCell<Page>>,
     script: Option<Script>,
@@ -2254,7 +2286,7 @@ async fn show_pages(stage: Rc<RefCell<Page>>) {
 }
 /// Only installed on entering the room left of the bridge. The listener has
 /// no timeout and checks the suffix after all presses on the tick.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Unlock {
     recent: [u8; 10],
     stick: [bool; 4],

@@ -109,7 +109,7 @@ impl Rotation {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Camera {
+pub(crate) struct Camera {
     eye: V3,
     target: V3,
     rotation: Rotation,
@@ -218,6 +218,8 @@ impl Light {
 
 pub(crate) struct Mountain {
     camera: Camera,
+    /// The camera before the last tick, if someone draws between ticks.
+    marked: Option<Camera>,
     untilted: Camera,
     journal: Option<Camera>,
     travel: Option<Travel>,
@@ -250,12 +252,41 @@ impl Mountain {
         let flakes = (0..400).map(|_| Flake::new(&mut random, last_view)).collect();
         let lunar = (0..100).map(|index| Lunar::new(&mut random, index)).collect();
         Self {
-            camera, untilted: camera, travel: None, journal: None, orbit: Orbit::Still,
+            camera, marked: None, untilted: camera, travel: None, journal: None, orbit: Orbit::Still,
             angle: 0.0, offset: Vec2::ZERO, area: None, light: Light::new(0, camera.rotation),
             door: 0.0, mist: 0.0, time: 0.0, marker: Marker::new(),
             random, flakes, last_view, lunar, foreground, particle_alpha: 1.0,
             scratch: RefCell::new(render::Scratch::new()),
         }
+    }
+
+    pub(crate) fn mark_motion(&mut self) {
+        self.marked = Some(self.camera);
+    }
+
+    /// Takes the camera `alpha` of the way from the mark to where it is, and
+    /// returns where that is. A cut to another view stays one.
+    pub(crate) fn go_between(&mut self, alpha: f32) -> Camera {
+        /// Further than the camera flies in a tick, in the mountain's units.
+        const CUT: f32 = 2.0;
+        let now = self.camera;
+        if let Some(before) = self.marked
+            && alpha < 1.0
+        {
+            let way = now.eye - before.eye;
+            if way.0.abs().max(way.1.abs()).max(way.2.abs()) < CUT {
+                self.camera = Camera {
+                    eye: before.eye + way * alpha,
+                    target: before.target + (now.target - before.target) * alpha,
+                    rotation: before.rotation.slerp(now.rotation, alpha),
+                };
+            }
+        }
+        now
+    }
+
+    pub(crate) fn put_back(&mut self, camera: Camera) {
+        self.camera = camera;
     }
 
     /// Keeps the runner off the map until it is loaded again.
@@ -573,6 +604,28 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn the_camera_flies_between_ticks_but_not_across_a_cut() {
+        let mut mountain = Mountain::new();
+        let before = mountain.camera;
+        mountain.mark_motion();
+        mountain.camera.eye = before.eye + V3(1.0, 0.0, -0.5);
+        let now = mountain.camera;
+        for (alpha, eye) in [
+            (0.0, before.eye),
+            (0.5, before.eye + V3(0.5, 0.0, -0.25)),
+            (1.0, now.eye),
+        ] {
+            let kept = mountain.go_between(alpha);
+            assert_eq!(mountain.camera.eye, eye, "at {alpha}");
+            mountain.put_back(kept);
+            assert_eq!(mountain.camera.eye, now.eye);
+        }
+        mountain.camera.eye = before.eye + V3(30.0, 0.0, 0.0);
+        mountain.go_between(0.5);
+        assert_eq!(mountain.camera.eye, before.eye + V3(30.0, 0.0, 0.0));
     }
 
     #[test]

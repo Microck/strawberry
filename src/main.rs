@@ -19,7 +19,7 @@ use strawberry::menu::{
 };
 use strawberry::mountain::FallScene;
 use strawberry::sides::{Outcome, Step};
-use strawberry::runtime::{Content, DELTA, Flow, Frame, Game, Input, Replay, run_headless};
+use strawberry::runtime::{Content, DELTA, Flow, Frame, Game, Input, Presentation, Rate, Replay, run_headless, run_undrawn};
 use strawberry::save::{AreaKey, AreaMode, SaveData, SaveStore, Slot, TheoSisterNames};
 use strawberry::scene_flow::{Passage, Scene};
 use strawberry::settings::{self, Action, Key, Settings, SettingsStore};
@@ -40,10 +40,16 @@ inside either.
   --bind <action=key>  add a key to an action, such as Jump=Space. Kept in the
                        settings, with the names their file uses. Can be repeated
   --record <file>      save the window's input as a replay
+  --interpolate        draw as often as the display shows a picture, with those
+                       between two ticks. The game itself stays at 60 a second
+  --fps <n|uncapped>   as --interpolate, but this often. More than 60
+  --gpu                put the interface over the picture on the graphics card
   --headless <replay>  run a replay without a window or sound, then exit
   --trace <file>       with --headless: write one line per tick here
                        (default: standard output)
   --screenshot <file>  with --headless: save the last frame as a PPM image
+  --no-draw            with --headless: do not draw or load art. The trace has
+                       zeros for the frame hash and is otherwise the same
 
 Keyboard: arrows move, C jumps and confirms, X dashes and talks, Z grabs.
 Controller: A jumps and confirms, X dashes, B talks, triggers grab.
@@ -67,6 +73,10 @@ struct Options {
     headless: Option<PathBuf>,
     trace: Option<PathBuf>,
     screenshot: Option<PathBuf>,
+    no_draw: bool,
+    /// Only a window presents.
+    #[cfg_attr(not(feature = "display"), allow(dead_code))]
+    presentation: Presentation,
 }
 
 impl Options {
@@ -77,6 +87,8 @@ impl Options {
         let (mut map, mut room, mut save) = (None, None, None);
         let (mut record, mut headless) = (None, None);
         let (mut trace, mut screenshot) = (None, None);
+        let mut no_draw = false;
+        let mut presentation = Presentation::default();
         while let Some(arg) = args.next() {
             let flag = arg.to_string_lossy().into_owned();
             let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -95,6 +107,12 @@ impl Options {
                 "--headless" => headless = Some(value()?.into()),
                 "--trace" => trace = Some(value()?.into()),
                 "--screenshot" => screenshot = Some(value()?.into()),
+                "--no-draw" => no_draw = true,
+                "--gpu" => presentation.gpu = true,
+                // A rate says more than that there is to be one.
+                "--interpolate" if presentation.rate != Rate::Tick => {}
+                "--interpolate" => presentation.rate = Rate::Display,
+                "--fps" => presentation.rate = parse_rate(&name(value()?)?)?,
                 _ if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
                 _ if content.is_some() => return Err(format!("unexpected argument {flag}")),
                 _ => content = Some(arg.into()),
@@ -108,6 +126,15 @@ impl Options {
         }
         if headless.is_none() && (trace.is_some() || screenshot.is_some()) {
             return Err("--trace and --screenshot need --headless".into());
+        }
+        if headless.is_some() && presentation != Presentation::default() {
+            return Err("--gpu, --fps and --interpolate need a window, so they cannot go with --headless".into());
+        }
+        if no_draw && headless.is_none() {
+            return Err("--no-draw needs --headless".into());
+        }
+        if no_draw && screenshot.is_some() {
+            return Err("--screenshot needs a drawn frame, so it cannot go with --no-draw".into());
         }
         if headless.is_some() && record.is_some() {
             return Err("--record needs a window, so it cannot go with --headless".into());
@@ -124,7 +151,19 @@ impl Options {
             headless,
             trace,
             screenshot,
+            no_draw,
+            presentation,
         })
+    }
+}
+
+fn parse_rate(text: &str) -> Result<Rate, String> {
+    if text == "uncapped" {
+        return Ok(Rate::Unlimited);
+    }
+    match text.parse() {
+        Ok(rate) if (61..=1000).contains(&rate) => Ok(Rate::Limit(rate)),
+        _ => Err(format!("--fps takes a number from 61 to 1000, or uncapped, not {text:?}")),
     }
 }
 
@@ -151,7 +190,10 @@ struct Setup<'a> {
 impl Setup<'_> {
     /// `display` is the size of the screen.
     fn new(options: &Options, display: (i32, i32)) -> Result<Setup<'_>, String> {
-        let content = Content::open(&options.content)?;
+        let mut content = Content::open(&options.content)?;
+        if options.no_draw {
+            content = content.without_pixels();
+        }
         let languages =
             Languages::load(&content.root().join("Dialog")).map_err(|e| e.to_string())?;
         let console = Rc::new(load_settings(options, &languages, display)?);
@@ -626,6 +668,11 @@ impl<'a> Application<'a> {
         }
     }
 
+    /// Whether something shows instead of the level or the menu.
+    fn is_covered(&self) -> bool {
+        self.pico8.is_some() || self.between.is_some() || self.reflection_fall.is_some()
+    }
+
     /// Ends play. A chapter that still runs is saved.
     fn close(self) -> Result<(), String> {
         self.level.map_or(Ok(()), |(_, level)| level.finish().saved)
@@ -800,6 +847,34 @@ impl Game for Application<'_> {
         }
     }
 
+    fn mark_motion(&mut self) {
+        // Both, so that neither has an old mark when its turn comes.
+        if let Some((_, level)) = &mut self.level {
+            level.mark_motion();
+        }
+        if let Some(menu) = &mut self.menu {
+            menu.mark_motion();
+        }
+    }
+
+    fn draw_interpolated(&mut self, alpha: f32, frame: &mut Frame) {
+        if self.is_covered() {
+            self.draw(frame);
+            return;
+        }
+        match (&mut self.level, &mut self.menu) {
+            (Some((_, level)), _) => level.draw_interpolated(alpha, frame),
+            (None, Some(menu)) => menu.draw_interpolated(alpha, frame),
+            (None, None) => {}
+        }
+    }
+
+    fn skip_draw(&self) {
+        if let Some((_, level)) = self.level.as_ref().filter(|_| !self.is_covered()) {
+            level.skip_draw();
+        }
+    }
+
     /// The level's columns, or the menu's after the word `Menu`.
     fn trace(&self, line: &mut String) {
         if let Some(scene) = &self.pico8 {
@@ -882,8 +957,13 @@ fn run_replay(setup: &Setup, replay: &Path) -> Result<(), String> {
         None => Box::new(io::stdout().lock()),
     };
     let mut game = Application::new(setup, None)?;
-    let last = run_headless(&mut game, &replay, &mut BufWriter::new(&mut trace))
-        .map_err(|e| format!("cannot write the trace: {e}"))?;
+    let trace = &mut BufWriter::new(&mut trace);
+    let failed = |e| format!("cannot write the trace: {e}");
+    if setup.options.no_draw {
+        run_undrawn(&mut game, &replay, trace).map_err(failed)?;
+        return game.close();
+    }
+    let last = run_headless(&mut game, &replay, trace).map_err(failed)?;
     if let Some(path) = &setup.options.screenshot {
         File::create(path)
             .and_then(|mut file| last.write_ppm(&mut file))
@@ -898,7 +978,7 @@ fn play(options: &Options) -> Result<(), String> {
     let window = strawberry::runtime::Window::new()?;
     let setup = &Setup::new(options, window.display_size()?)?;
     let mut game = Application::new(setup, open_audio(setup))?;
-    let replay = window.run(&mut game, "Strawberry", &setup.console)?;
+    let replay = window.run(&mut game, "Strawberry", &setup.console, options.presentation)?;
     if let Some(path) = &setup.options.record {
         fs::write(path, replay.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
     }
@@ -959,6 +1039,38 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use strawberry::save::{AreaMode, Resume};
+
+    #[test]
+    fn new_ways_to_show_the_game_are_asked_for() {
+        let parse = |line: &str| {
+            let args = format!("game --map 1-ForsakenCity {line}");
+            Options::parse(args.split_whitespace().map(Into::into))
+        };
+        let shows = |line: &str| parse(line).unwrap().presentation;
+        let original = Presentation::default();
+        assert_eq!(original, Presentation { gpu: false, rate: Rate::Tick });
+        assert_eq!(shows(""), original);
+        assert_eq!(shows("--gpu"), Presentation { gpu: true, ..original });
+        assert_eq!(shows("--interpolate").rate, Rate::Display);
+        for line in ["--fps 144", "--fps 144 --interpolate", "--interpolate --fps 144"] {
+            assert_eq!(shows(line).rate, Rate::Limit(144));
+        }
+        assert_eq!(shows("--fps uncapped").rate, Rate::Unlimited);
+        assert!(!parse("--headless run.txt").unwrap().no_draw);
+        assert!(parse("--headless run.txt --no-draw").unwrap().no_draw);
+        for line in [
+            "--fps 60",
+            "--fps fast",
+            "--fps",
+            "--no-draw",
+            "--headless run.txt --no-draw --screenshot last.ppm",
+            "--headless run.txt --gpu",
+            "--headless run.txt --fps 144",
+            "--headless run.txt --interpolate",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+    }
 
     #[test]
     #[ignore = "needs a Celeste install in CELESTE_GAME"]
@@ -1076,6 +1188,24 @@ mod tests {
             play(game, "1\n");
         }
         panic!("no level, at {}", state(game));
+    }
+
+    /// Its rows are laid out in a tick, around pictures that are not loaded.
+    #[test]
+    #[ignore = "needs a Celeste install in CELESTE_GAME"]
+    fn the_options_open_in_a_run_without_drawing() {
+        let folder = TestFolder::new("undrawn-options");
+        let content = std::env::var_os("CELESTE_GAME").unwrap();
+        let args = [content, "--save".into(), folder.root.clone().into()];
+        let undrawn = ["--headless", "run.txt", "--no-draw"].map(Into::into);
+        let options = Options::parse(args.into_iter().chain(undrawn)).unwrap();
+        let setup = Setup::new(&options, NO_LIMIT).unwrap();
+        let mut game = Application::new(&setup, None).unwrap();
+        choose(&mut game, "Title", "confirm");
+        choose(&mut game, "Main\t0", "menu-down");
+        choose(&mut game, "Main\t1", "confirm");
+        play(&mut game, "60\n1 menu-down\n30\n");
+        assert!(state(&game).starts_with("Menu\tOptions"), "{}", state(&game));
     }
 
     #[test]

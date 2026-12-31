@@ -2083,14 +2083,25 @@ pub struct SaveStore {
     #[cfg(feature = "save-proof")]
     #[doc(hidden)]
     pub save_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Goes through the motions of a write and leaves the files alone.
+    rehearses: bool,
 }
 
 impl SaveStore {
+    /// For ticks that run a second time, whose saves are written already.
+    pub(crate) fn rehearsal(&self) -> Self {
+        SaveStore {
+            rehearses: true,
+            ..self.clone()
+        }
+    }
+
     /// Uses `root`, which need not exist yet. There is no default on purpose:
     /// the original game's folder holds the player's real progress.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         SaveStore {
             root: root.into(),
+            rehearses: false,
             #[cfg(feature = "save-proof")]
             save_calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
@@ -2159,10 +2170,13 @@ impl SaveStore {
             SlotWrite::Prepare => {
                 #[cfg(feature = "save-proof")]
                 self.save_calls
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    .fetch_add((!self.rehearses).into(), std::sync::atomic::Ordering::SeqCst);
                 save.version = Some(GAME_VERSION.to_owned());
                 SlotWrite::Backup(save.encode())
             }
+            SlotWrite::Backup(bytes) if self.rehearses => SlotWrite::Verify(bytes),
+            SlotWrite::Verify(bytes) if self.rehearses => SlotWrite::Publish(bytes),
+            SlotWrite::Publish(_) if self.rehearses => return Ok(None),
             SlotWrite::Backup(bytes) => {
                 fs::create_dir_all(self.root.join("Saves"))?;
                 fs::create_dir_all(self.root.join("Backups"))?;
@@ -2201,6 +2215,7 @@ impl SaveStore {
 }
 
 /// The snapshot belongs to the write, so play can continue without changing it.
+#[derive(Clone)]
 pub(crate) enum SlotWrite {
     Prepare,
     Backup(Vec<u8>),

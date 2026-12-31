@@ -525,6 +525,7 @@ impl Altar {
 pub struct Darkness(f32);
 
 /// The gems and the altar of one room.
+#[derive(Clone)]
 pub struct SummitGems {
     gems: Vec<Gem>,
     altar: Option<Altar>,

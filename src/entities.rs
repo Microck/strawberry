@@ -17,6 +17,7 @@
 //!
 //! Positions are world pixels, with y pointing down.
 
+use crate::motion::Tour;
 use crate::maps::{self, Point, Room};
 use crate::movers::{Making, pass_over};
 use crate::runtime::{Random, calc};
@@ -1755,6 +1756,14 @@ pub struct Entities {
 }
 
 impl Entities {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.all("berry", self.berries.iter_mut().map(|berry| &mut berry.position));
+        let seeds = self.berries.iter_mut().flat_map(|berry| &mut berry.seeds);
+        tour.all("seed", seeds.map(|seed| &mut seed.position));
+        tour.all("points", self.points.iter_mut().map(|points| &mut points.position));
+    }
+
     /// Creates a room's entities and adds its falling blocks to `world`.
     /// [`Entities::attach`] has to follow before the first tick.
     ///

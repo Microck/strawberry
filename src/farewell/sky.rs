@@ -22,6 +22,7 @@ fn mix(from: Color, to: Color, amount: f32) -> Color {
     std::array::from_fn(|i| calc::lerp(from[i] as f32, to[i] as f32, amount) as u8)
 }
 
+#[derive(Clone)]
 pub(crate) struct Blackhole {
     rings: Rings,
     portal: Mask,
@@ -110,24 +111,28 @@ impl Blackhole {
     }
 }
 
+#[derive(Clone)]
 struct Stream {
     image: usize,
     speed: f32,
     star: Star,
 }
 
+#[derive(Clone)]
 struct Star {
     amount: f32,
     normal: Vec2,
     color: usize,
 }
 
+#[derive(Clone)]
 struct Spiral {
     image: usize,
     amount: f32,
     angle: f32,
 }
 
+#[derive(Clone)]
 struct Rings {
     checked: bool,
     strength: f32,
@@ -335,6 +340,7 @@ impl Rings {
 
 /// The portal and all six streaks are white alpha masks. Keep a texel of
 /// atlas padding on each side for linear sampling at the edges of a clip.
+#[derive(Clone)]
 struct Mask {
     width: usize,
     height: usize,
@@ -356,7 +362,9 @@ impl Mask {
         }
         let (width, height) = (rect.width as usize, rect.height as usize);
         let mut alpha = Vec::with_capacity((width + 2) * (height + 2));
-        for y in rect.y - 1..=rect.y + rect.height {
+        // A run without drawing has the clip's size and no pixels.
+        let rows = if image.rgba.is_empty() { 0 } else { rect.height + 2 };
+        for y in (rect.y - 1..).take(rows as usize) {
             let at = (y * image.width + rect.x - 1) as usize;
             let row = &image.rgba.as_chunks::<4>().0[at..at + width + 2];
             alpha.extend(row.iter().map(|pixel| pixel[3]));

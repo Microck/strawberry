@@ -11,6 +11,7 @@
 //! the blurred picture is added through that mask `Strength` times.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -710,25 +711,25 @@ impl BloomRenderer {
                 *slot = blend_over(*slot, base);
             }
         }
-        if mask.iter().all(|&alpha| alpha == 0) {
+        // Only the rows that glow need the blurred picture.
+        let glows = |row: &[u8]| row.iter().any(|&alpha| alpha != 0);
+        let Some(first) = mask.chunks_exact(WIDTH).position(glows) else {
             return;
-        }
-        let blurred = blur9(&frame.pixels);
+        };
+        let last = mask.chunks_exact(WIDTH).rposition(glows).unwrap_or(first);
+        let blurred = blur9_rows(&frame.pixels, first..last + 1);
         let mut remaining = scene.strength;
         while remaining > 0.0 {
             let scale = if remaining > 1.0 { 1.0 } else { remaining };
-            for ((pixel, blurred), &mask) in
-                frame.pixels.iter_mut().zip(blurred.iter()).zip(mask.iter())
-            {
-                if mask == 0 {
-                    continue;
-                }
+            // Where the mask is zero this adds nothing, so it needs no branch.
+            for ((pixel, blurred), &mask) in frame.pixels.iter_mut().zip(&blurred).zip(&mask) {
                 let factor = (f32::from(mask) / 255.0) * scale;
-                for channel in 0..3 {
-                    let add = (f32::from(blurred[channel]) / 255.0) * factor;
-                    let under = f32::from(pixel[channel]) / 255.0;
-                    pixel[channel] = ((under + add).clamp(0.0, 1.0) * 255.0).round() as u8;
-                }
+                let (glow, under) = (blurred.map(f32::from), pixel.map(f32::from));
+                let sum: [i32; 4] = std::array::from_fn(|i| {
+                    let add = (glow[i] / 255.0) * factor;
+                    round_up_from_half((under[i] / 255.0 + add).clamp(0.0, 1.0) * 255.0)
+                });
+                *pixel = [sum[0] as u8, sum[1] as u8, sum[2] as u8, pixel[3]];
             }
             remaining -= 1.0;
         }
@@ -782,39 +783,78 @@ fn draw_point(mask: &mut [u8], gradient: &Gradient, point: &BloomPoint, view: (i
 /// Weights of `GaussianBlur9`, from the first tap to the last.
 pub const BLUR_WEIGHTS: [f32; 9] = [0.05, 0.09, 0.12, 0.15, 0.18, 0.15, 0.12, 0.09, 0.05];
 
+/// The weighted sum of nine rows, for each place in them. Adds in the order of
+/// the shader, as the sum is not the same in another. Written as one plain loop
+/// over whole rows, which the compiler turns into vector code.
+pub(crate) fn nine_taps(taps: [&[f32]; 9], sums: &mut [f32]) {
+    let count = sums.len();
+    let [a, b, c, d, e, f, g, h, i] = taps.map(|tap| &tap[..count]);
+    let w = BLUR_WEIGHTS;
+    for at in 0..count {
+        sums[at] = a[at] * w[0]
+            + b[at] * w[1]
+            + c[at] * w[2]
+            + d[at] * w[3]
+            + e[at] * w[4]
+            + f[at] * w[5]
+            + g[at] * w[6]
+            + h[at] * w[7]
+            + i[at] * w[8];
+    }
+}
+
+/// `f32::round` for values that fit an `i32` and are not negative. The library's
+/// is a call for each value on processors without an instruction for it.
+fn round_up_from_half(value: f32) -> i32 {
+    let whole = value as i32;
+    whole + i32::from(value - whole as f32 >= 0.5)
+}
+
 /// `GaussianBlur.Blur` with the nine-tap technique and no fade.
 /// Returns an empty buffer unless the input is exactly one gameplay frame.
 pub fn blur9(pixels: &[[u8; 4]]) -> Vec<[u8; 4]> {
     if pixels.len() != WIDTH * HEIGHT {
         return Vec::new();
     }
-    let horizontal = blur_pass(pixels, true);
-    blur_pass(&horizontal, false)
+    blur9_rows(pixels, 0..HEIGHT)
 }
 
-fn blur_pass(source: &[[u8; 4]], horizontal: bool) -> Vec<[u8; 4]> {
+/// [`blur9`] for some rows of the frame. The others stay clear.
+fn blur9_rows(pixels: &[[u8; 4]], rows: Range<usize>) -> Vec<[u8; 4]> {
+    const ROW: usize = WIDTH * 4;
+    // Four pixels more on each side, which repeat the one at the edge.
+    const PAD: usize = 4 * 4;
+    let mut across = vec![0.0f32; ROW * HEIGHT];
+    let mut padded = [0.0f32; ROW + PAD * 2];
+    let near = rows.start.saturating_sub(4)..(rows.end + 4).min(HEIGHT);
+    for y in near {
+        let row = pixels[y * WIDTH..][..WIDTH].as_flattened();
+        for (to, from) in padded[PAD..].iter_mut().zip(row) {
+            *to = f32::from(*from);
+        }
+        for pad in 0..PAD {
+            padded[pad] = f32::from(row[pad % 4]);
+            padded[PAD + ROW + pad] = f32::from(row[ROW - 4 + pad % 4]);
+        }
+        let taps = std::array::from_fn(|tap| &padded[tap * 4..]);
+        let sums = &mut across[y * ROW..][..ROW];
+        nine_taps(taps, sums);
+        // The first pass goes through a buffer of whole bytes.
+        for sum in sums {
+            *sum = round_up_from_half(*sum) as f32;
+        }
+    }
     let mut output = vec![[0u8; 4]; WIDTH * HEIGHT];
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let mut sum = [0.0f32; 4];
-            for (index, weight) in BLUR_WEIGHTS.iter().enumerate() {
-                let offset = index as i32 - 4;
-                let (sx, sy) = if horizontal {
-                    ((x as i32 + offset).clamp(0, WIDTH as i32 - 1) as usize, y)
-                } else {
-                    (x, (y as i32 + offset).clamp(0, HEIGHT as i32 - 1) as usize)
-                };
-                let sample = source[sy * WIDTH + sx];
-                for channel in 0..4 {
-                    sum[channel] += f32::from(sample[channel]) * *weight;
-                }
-            }
-            output[y * WIDTH + x] = [
-                sum[0].round().clamp(0.0, 255.0) as u8,
-                sum[1].round().clamp(0.0, 255.0) as u8,
-                sum[2].round().clamp(0.0, 255.0) as u8,
-                sum[3].round().clamp(0.0, 255.0) as u8,
-            ];
+    let mut sums = [0.0f32; ROW];
+    for y in rows {
+        let taps = std::array::from_fn(|tap: usize| {
+            let from = (y + tap).saturating_sub(4).min(HEIGHT - 1);
+            &across[from * ROW..][..ROW]
+        });
+        nine_taps(taps, &mut sums);
+        let row = output[y * WIDTH..][..WIDTH].as_flattened_mut();
+        for (to, sum) in row.iter_mut().zip(sums) {
+            *to = round_up_from_half(sum) as u8;
         }
     }
     output

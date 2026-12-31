@@ -39,6 +39,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::dialog::{
     self, Color, Host, Language, Layout, Metrics, Node, Portrait, SaveField, Text, Textbox,
 };
@@ -46,7 +47,7 @@ use crate::entities::Effect;
 use crate::maps::{self, Entity, Point, Room};
 use crate::player::{self, Facing, Player, State, Vec2, vec2};
 use crate::prologue::{Portraits, VignetteAction, VignetteChoice, Zoom};
-use crate::runtime::{DELTA, calc};
+use crate::runtime::{Routine, DELTA, calc};
 use crate::save::{CoreMode, SaveData, Session};
 use crate::solids::{Axis, PlatformId, Rect, World};
 use crate::triggers::Prompt;
@@ -271,7 +272,7 @@ pub enum Action {
 // Coroutines
 // ---------------------------------------------------------------------------
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 /// Runs a script up to its next [`frame`]. Returns true once it has ended.
 /// Nothing ever wakes a script; being stepped each tick is all it waits for.
@@ -405,6 +406,7 @@ fn closest_on_line(from: Point, to: Point, at: Point) -> Point {
 
 /// Looks left to chance, which the original draws from a generator seeded by
 /// the clock. A fixed seed keeps replays exact. This is xorshift.
+#[derive(Clone)]
 struct Random(u32);
 
 impl Random {
@@ -496,6 +498,7 @@ clips! {
 pub type Image = (&'static str, usize);
 
 /// A [`Clip`] being played.
+#[derive(Clone)]
 struct Animation {
     clip: &'static Clip,
     frame: usize,
@@ -582,6 +585,7 @@ struct Body {
 // ---------------------------------------------------------------------------
 
 /// Turns the core hot or cold.
+#[derive(Clone)]
 pub struct Switch {
     /// Its middle, which the image is centred on.
     pub position: Point,
@@ -650,6 +654,7 @@ impl Switch {
 // ---------------------------------------------------------------------------
 
 /// The way that some fireballs share.
+#[derive(Clone)]
 struct Track {
     nodes: Vec<Point>,
     /// How far each node is from the first, along the way.
@@ -718,6 +723,7 @@ impl Track {
 }
 
 /// Fire that kills, or ice that breaks when the player jumps on it.
+#[derive(Clone)]
 pub struct FireBall {
     pub position: Point,
     /// Index of its [`Track`].
@@ -803,7 +809,7 @@ impl FireBall {
 }
 
 /// How a fireball sways after it hits the player.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Recoil {
     direction: Vec2,
     value: f32,
@@ -856,6 +862,7 @@ pub struct Mote {
 ///
 /// Farewell's hides at first. It is solid even so, until the player comes near.
 /// Then it drops from above and smashes the dash block that fills its way.
+#[derive(Clone)]
 pub struct Gate {
     /// The left end of the line where it splits.
     pub position: Point,
@@ -1072,6 +1079,7 @@ fn opened_flag(requires: i32) -> String {
 }
 
 /// The white line across the screen as the door unlocks.
+#[derive(Clone)]
 pub struct Slash {
     pub y: f32,
     /// From 1 down to 0. The line is four times as many pixels thick, and
@@ -1086,6 +1094,7 @@ pub struct Slash {
 // ---------------------------------------------------------------------------
 
 /// A line of the ending, which shows as the player comes near.
+#[derive(Clone)]
 pub struct Message {
     position: Point,
     pub text: String,
@@ -1119,6 +1128,7 @@ impl Message {
 // Granny
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct Granny {
     /// The middle of her feet.
     pub position: Point,
@@ -1166,6 +1176,7 @@ impl Granny {
 }
 
 /// Granny's laughter, floating up as letters.
+#[derive(Clone)]
 pub struct Laughter {
     origin: Point,
     enabled: bool,
@@ -1218,6 +1229,7 @@ impl Laughter {
 }
 
 /// Lets the player talk to Granny inside.
+#[derive(Clone)]
 struct Talker {
     enabled: bool,
     /// How long it has been off.
@@ -1297,6 +1309,7 @@ enum Contact {
 }
 
 /// Everything the scripts share.
+#[derive(Clone)]
 struct Stage {
     texts: Option<Rc<Texts>>,
     bounds: maps::Rect,
@@ -1347,6 +1360,11 @@ struct Stage {
 struct Shared(Rc<RefCell<Stage>>);
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn get(&self) -> RefMut<'_, Stage> {
         self.0.borrow_mut()
     }
@@ -2075,6 +2093,27 @@ pub struct Core {
 }
 
 impl Core {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        tour.all("fire ball", stage.balls.iter_mut().map(|it| &mut it.position));
+        tour.all("core granny", stage.granny.iter_mut().map(|it| &mut it.position));
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> Core {
+        Core {
+            launch: self.launch.as_ref().map(crate::farewell::Farewell::copy),
+            stage: self.stage.copy(),
+            arrival: self.arrival.clone(),
+            gate_script: self.gate_script.clone(),
+            granny_scripts: self.granny_scripts.clone(),
+            cue: self.cue.clone(),
+            skip: self.skip.clone(),
+        }
+    }
+
     /// Sets up a room of any side. `before` is the last room's
     /// [`Core::climate`], or the default when the level starts. Adds the door
     /// to `world`, so call this before listing the room's platforms. Do what
@@ -2591,6 +2630,7 @@ impl Stage {
 /// The lines on black before the chapter. Show it when the A-Side starts from
 /// the beginning, but not for a continued save. The overworld's snow goes on
 /// behind it, and there is no sound but the menu's.
+#[derive(Clone)]
 pub struct Vignette {
     page: Rc<RefCell<Page>>,
     script: Option<Script>,
@@ -2608,6 +2648,7 @@ struct Page {
     opacity: f32,
 }
 
+#[derive(Clone)]
 struct Leaving {
     wipe: Wipe,
     /// Ticks from full black until it leaves.

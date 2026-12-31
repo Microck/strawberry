@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use crate::motion::Tour;
 use crate::atlas::{Atlas, Image, Sprite};
 use crate::player::{Event, Facing, Player, Rect, State, Vec2, World, vec2};
 use crate::runtime::{Frame, HEIGHT, Random, WIDTH};
@@ -501,6 +502,14 @@ struct DeathView {
 }
 
 impl PlayerRenderer {
+    /// Shows what moves: see [`crate::motion`]. `id` tells bodies apart.
+    pub(crate) fn moves(&mut self, tour: &mut Tour, id: usize) {
+        tour.with_id("body", id, &mut self.position);
+        for (index, strand) in self.hair.iter_mut().enumerate() {
+            tour.with_id("hair", id * 100 + index, strand);
+        }
+    }
+
     pub fn new(player: &Player, state: &RenderState) -> Self {
         Self::with_seed(player, state, 0)
     }
@@ -1582,6 +1591,10 @@ fn draw_sprite(
     let texture = textures
         .get(sprite.source)
         .ok_or_else(|| format!("atlas source {} is not loaded", sprite.source))?;
+    // An afterimage takes its shape during a tick, even in a run without art.
+    if texture.rgba.is_empty() {
+        return Ok(());
+    }
     let exact = |value: f32| if value.abs() < 1e-6 { 0.0 } else { value };
     let (sin, cos) = (exact(rotation.sin()), exact(rotation.cos()));
     let transform = |x: f32, y: f32| {

@@ -24,6 +24,7 @@ pub mod lighting;
 pub mod lightning;
 pub mod maps;
 pub mod menu;
+mod motion;
 pub mod mountain;
 pub mod movers;
 pub mod music;

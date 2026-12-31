@@ -7,6 +7,7 @@
 //! gameplay layer. This module keeps that order and its fixed-point
 //! boundaries so a frame can be composed without a GPU.
 
+use crate::color_grade::nine_taps;
 use crate::maps::{Map, Room};
 use crate::runtime::ease;
 use crate::runtime::{Frame, HEIGHT, WIDTH};
@@ -50,9 +51,6 @@ const DITHER: [f32; 16] = [
     -0.3125, 0.4375, -0.375, 0.375,
     0.1875, -0.0625, 0.125, -0.125,
 ];
-
-/// The `GaussianBlur9` weights, centre to each side.
-const BLUR_WEIGHTS: [f32; 9] = [0.05, 0.09, 0.12, 0.15, 0.18, 0.15, 0.12, 0.09, 0.05];
 
 /// One `VertexLight` as the renderer needs it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -517,64 +515,92 @@ fn color_byte(value: f32) -> f32 {
 
 /// Rounds a 0..1 value to a UNORM byte.
 fn quantize(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u8
+    // The cast drops the fraction, as the value is not negative.
+    (value.clamp(0.0, 1.0) * 255.0 + 0.5) as i32 as u8
 }
 
-fn sample(buf: &[[u8; 3]], x: i32, y: i32, channel: usize) -> f32 {
-    let x = x.clamp(0, WIDTH as i32 - 1) as usize;
-    let y = y.clamp(0, HEIGHT as i32 - 1) as usize;
-    f32::from(buf[y * WIDTH + x][channel]) / 255.0
-}
-
-fn blur_bounds(
+/// One pass of the blur over whole rows. The rest of `output` stays as it is.
+fn blur_rows(
     input: &[[u8; 3]],
     output: &mut [[u8; 3]],
     horizontal: bool,
-    x0: usize,
-    x1: usize,
-    y0: usize,
-    y1: usize,
+    rows: std::ops::Range<usize>,
 ) {
-    for y in y0..y1 {
-        for x in x0..x1 {
-            for channel in 0..3 {
-                let at = |offset: i32| {
-                    if horizontal {
-                        sample(input, x as i32 + offset, y as i32, channel)
-                    } else {
-                        sample(input, x as i32, y as i32 + offset, channel)
-                    }
-                };
-                let mut left = at(-4) * BLUR_WEIGHTS[0];
-                left += at(-3) * BLUR_WEIGHTS[1];
-                left += at(-2) * BLUR_WEIGHTS[2];
-                left += at(-1) * BLUR_WEIGHTS[3];
-                let mut total = left + at(0) * BLUR_WEIGHTS[4];
-                total += at(1) * BLUR_WEIGHTS[5];
-                total += at(2) * BLUR_WEIGHTS[6];
-                total += at(3) * BLUR_WEIGHTS[7];
-                total += at(4) * BLUR_WEIGHTS[8];
-                output[y * WIDTH + x][channel] = quantize(total);
-            }
+    const ROW: usize = WIDTH * 3;
+    // Four pixels more on each side, which repeat the one at the edge.
+    const PAD: usize = 4 * 3;
+    let load = |to: &mut [f32], y: usize| {
+        let row = input[y * WIDTH..][..WIDTH].as_flattened();
+        for (to, from) in to.iter_mut().zip(row) {
+            *to = f32::from(*from) / 255.0;
         }
+    };
+    let mut store = |y: usize, sums: &[f32; ROW]| {
+        let row = output[y * WIDTH..][..WIDTH].as_flattened_mut();
+        for (to, sum) in row.iter_mut().zip(sums) {
+            *to = quantize(*sum);
+        }
+    };
+    let mut sums = [0.0_f32; ROW];
+    if horizontal {
+        let mut padded = [0.0_f32; ROW + PAD * 2];
+        for y in rows {
+            load(&mut padded[PAD..][..ROW], y);
+            for pad in 0..PAD {
+                padded[pad] = padded[PAD + pad % 3];
+                padded[PAD + ROW + pad] = padded[PAD + ROW - 3 + pad % 3];
+            }
+            nine_taps(std::array::from_fn(|tap| &padded[tap * 3..]), &mut sums);
+            store(y, &sums);
+        }
+        return;
+    }
+    let first = rows.start.saturating_sub(4);
+    let last = (rows.end + 4).min(HEIGHT);
+    let mut loaded = vec![0.0_f32; ROW * (last - first)];
+    for y in first..last {
+        load(&mut loaded[(y - first) * ROW..][..ROW], y);
+    }
+    for y in rows {
+        let taps = std::array::from_fn(|tap: usize| {
+            let from = (y + tap).saturating_sub(4).min(HEIGHT - 1);
+            &loaded[(from - first) * ROW..][..ROW]
+        });
+        nine_taps(taps, &mut sums);
+        store(y, &sums);
     }
 }
 
 #[cfg(test)]
-fn blur_pass(input: &[[u8; 3]], output: &mut [[u8; 3]], horizontal: bool) {
-    blur_bounds(input, output, horizontal, 0, WIDTH, 0, HEIGHT);
+fn dither_subtract(pixel: &mut [u8; 4], light: [u8; 3], alpha: f32, x: usize, y: usize) {
+    let mut row = [*pixel; 8];
+    dither_subtract_row(&mut row, &[light; 8], alpha, y);
+    *pixel = row[x];
 }
 
-/// `DestinationTransparencySubtract` with `InvertDither`, on one pixel.
-pub fn dither_subtract(pixel: &mut [u8; 4], light: [u8; 3], alpha: f32, x: usize, y: usize) {
+#[cfg(test)]
+fn blur_pass(input: &[[u8; 3]], output: &mut [[u8; 3]], horizontal: bool) {
+    blur_rows(input, output, horizontal, 0..HEIGHT);
+}
+
+/// `DestinationTransparencySubtract` with `InvertDither`, on row `y`.
+fn dither_subtract_row(pixels: &mut [[u8; 4]], light: &[[u8; 3]], alpha: f32, y: usize) {
     let alpha_byte = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
     let alpha = alpha_byte as f32 / 255.0;
-    let offset = DITHER[(y % 4) * 4 + (x % 4)] / 256.0;
-    for (channel, &lit) in light.iter().enumerate() {
-        let lit = f32::from(lit) / 255.0;
-        let source = ((1.0 - lit) * alpha + offset).clamp(0.0, 1.0);
-        let destination = f32::from(pixel[channel]) / 255.0;
-        pixel[channel] = quantize((destination - source).clamp(0.0, 1.0));
+    let offsets: [f32; 4] = std::array::from_fn(|x| DITHER[(y % 4) * 4 + x] / 256.0);
+    for (pixels, light) in pixels.chunks_mut(4).zip(light.chunks(4)) {
+        for ((pixel, light), offset) in pixels.iter_mut().zip(light).zip(offsets) {
+            let [r, g, b] = light.map(f32::from);
+            let [to_r, to_g, to_b, _] = pixel.map(f32::from);
+            // Four channels at a time, of which the last is not used.
+            let lit = [r, g, b, 0.0];
+            let to = [to_r, to_g, to_b, 0.0];
+            let kept: [i32; 4] = std::array::from_fn(|i| {
+                let source = ((1.0 - lit[i] / 255.0) * alpha + offset).clamp(0.0, 1.0);
+                ((to[i] / 255.0 - source).clamp(0.0, 1.0) * 255.0 + 0.5) as i32
+            });
+            *pixel = [kept[0] as u8, kept[1] as u8, kept[2] as u8, pixel[3]];
+        }
     }
 }
 
@@ -588,7 +614,7 @@ pub fn render(
 ) {
     let mut buffer = vec![[0_u8; 3]; WIDTH * HEIGHT];
     let mut any = false;
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (WIDTH, HEIGHT, 0_usize, 0_usize);
+    let (mut min_y, mut max_y) = (HEIGHT, 0_usize);
 
     // BeforeRender fills the 64 slots in tracker order and keeps only what
     // can touch the view. The draw loop then skips lights that are too small.
@@ -795,9 +821,7 @@ pub fn render(
                 let index = uy * WIDTH + ux;
                 if amount > 0.0 && (v1[0] > 0.0 || v1[1] > 0.0 || v1[2] > 0.0) {
                     any = true;
-                    min_x = min_x.min(ux);
                     min_y = min_y.min(uy);
-                    max_x = max_x.max(ux);
                     max_y = max_y.max(uy);
                 }
                 for channel in 0..3 {
@@ -811,21 +835,14 @@ pub fn render(
 
     let mut temp = vec![[0_u8; 3]; WIDTH * HEIGHT];
     if any {
-        let x0 = min_x.saturating_sub(4);
-        let x1 = (max_x + 4).min(WIDTH - 1);
-        let y0 = min_y.saturating_sub(4);
-        let y1 = (max_y + 4).min(HEIGHT - 1);
-        blur_bounds(&buffer, &mut temp, true, x0, x1 + 1, min_y, max_y + 1);
-        blur_bounds(&temp, &mut buffer, false, x0, x1 + 1, y0, y1 + 1);
+        blur_rows(&buffer, &mut temp, true, min_y..max_y + 1);
+        let near = min_y.saturating_sub(4)..(max_y + 5).min(HEIGHT);
+        blur_rows(&temp, &mut buffer, false, near);
     }
 
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let index = y * WIDTH + x;
-            let mut pixel = frame.pixels[index];
-            dither_subtract(&mut pixel, buffer[index], alpha, x, y);
-            frame.pixels[index] = pixel;
-        }
+    let rows = frame.pixels.chunks_exact_mut(WIDTH);
+    for (y, (pixels, light)) in rows.zip(buffer.chunks_exact(WIDTH)).enumerate() {
+        dither_subtract_row(pixels, light, alpha, y);
     }
 }
 
@@ -1106,7 +1123,7 @@ mod tests {
 
     #[test]
     fn blur_is_two_clamped_nine_tap_passes() {
-        assert!((BLUR_WEIGHTS.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+        assert!((crate::color_grade::BLUR_WEIGHTS.iter().sum::<f32>() - 1.0).abs() < 1e-6);
         let mut input = vec![[0_u8; 3]; WIDTH * HEIGHT];
         input[90 * WIDTH + 100] = [255; 3];
         let mut temp = vec![[0_u8; 3]; WIDTH * HEIGHT];

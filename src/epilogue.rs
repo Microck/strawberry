@@ -37,6 +37,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::dialog::{
     self, Color, Host, Language, Layout, Metrics, Portrait, SaveField, Text, Textbox,
 };
@@ -44,7 +45,7 @@ use crate::entities::Effect;
 use crate::maps::{Point, Room};
 use crate::player::{Facing, Player, State};
 use crate::prologue::{Portraits, Zoom};
-use crate::runtime::{DELTA, calc};
+use crate::runtime::{Routine, DELTA, calc};
 use crate::save::SaveData;
 use crate::solids::{Rect, World};
 use crate::triggers::Event;
@@ -182,7 +183,7 @@ pub enum Cutscene {
 // Coroutines
 // ---------------------------------------------------------------------------
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 /// Runs a script up to its next [`frame`]. Returns true once it has ended.
 /// Nothing ever wakes a script; being stepped each tick is all it waits for.
@@ -335,6 +336,7 @@ static OSHIRO_IDLE: Clip = clip("characters/oshiro/oshiro", 0.08, 31, 11, true);
 static OSHIRO_SIDE: Clip = clip("characters/oshiro/oshiro", 0.1, 87, 7, true);
 
 /// A [`Clip`] being played.
+#[derive(Clone)]
 struct Animation {
     clip: &'static Clip,
     frame: usize,
@@ -408,6 +410,7 @@ impl Body {
 // ---------------------------------------------------------------------------
 
 /// Granny, Theo and the sleeping bird, who have one animation each.
+#[derive(Clone)]
 pub struct Guest {
     pub position: Point,
     /// Whether to mirror the image: the guest then faces left.
@@ -432,6 +435,7 @@ impl Guest {
 }
 
 /// Badeline, floating.
+#[derive(Clone)]
 pub struct Badeline {
     /// The middle of her feet, before `offset`.
     pub position: Point,
@@ -498,6 +502,7 @@ fn shows(speaker: Option<&Portrait>, sprite: &str, mood: impl Fn(&str) -> bool) 
     })
 }
 
+#[derive(Clone)]
 pub struct Oshiro {
     pub position: Point,
     /// He squashes for a moment when he turns. A negative width mirrors him.
@@ -721,6 +726,7 @@ enum Cue {
 }
 
 /// Everything the scripts share.
+#[derive(Clone)]
 struct Stage {
     texts: Rc<Texts>,
     /// What the file has counted so far.
@@ -778,6 +784,11 @@ impl Stage {
 struct Shared(Rc<RefCell<Stage>>);
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn get(&self) -> RefMut<'_, Stage> {
         self.0.borrow_mut()
     }
@@ -1250,13 +1261,14 @@ impl Host for Talk<'_> {
 ///
 /// They stand before everyone. Those that have taken off go before the
 /// foreground terrain too, though not before the foreground decals.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Flutterbirds {
     /// In the order in which they move and are drawn, back to front.
     birds: Vec<Flutterbird>,
     effects: Vec<FlutterEffect>,
 }
 
+#[derive(Clone)]
 pub struct Flutterbird {
     /// Its place among the room's birds. [`FlutterEffect`] names birds by it.
     pub id: usize,
@@ -1332,6 +1344,11 @@ pub struct Surroundings {
 }
 
 impl Flutterbirds {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.all("flutterbird", self.birds.iter_mut().map(|bird| &mut bird.position));
+    }
+
     /// Finds the room's birds. `random` gives numbers from 0 up to 1. To colour
     /// them as the original does, it must be the generator that the room's
     /// other entities were made with.
@@ -1585,6 +1602,7 @@ fn curve(from: Point, top: Point, to: Point, t: f32) -> Point {
 // ---------------------------------------------------------------------------
 
 #[derive(PartialEq, Eq)]
+#[derive(Clone)]
 enum Party {
     Absent,
     Queued,
@@ -1601,6 +1619,28 @@ pub struct Epilogue {
 }
 
 impl Epilogue {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        tour.all("guest granny", stage.granny.iter_mut().map(|it| &mut it.position));
+        tour.all("guest theo", stage.theo.iter_mut().map(|it| &mut it.position));
+        tour.all("guest bird", stage.bird.iter_mut().map(|it| &mut it.position));
+        tour.all("guest badeline", stage.badeline.iter_mut().map(|it| &mut it.position));
+        tour.all("guest oshiro", stage.oshiro.iter_mut().map(|it| &mut it.position));
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> Epilogue {
+        Epilogue {
+            stage: self.stage.copy(),
+            party: self.party.clone(),
+            scripts: self.scripts.clone(),
+            cue: self.cue.clone(),
+            skip: self.skip.clone(),
+        }
+    }
+
     /// Sets up a room, with its guests and story.
     pub fn load(room: &Room, save: &SaveData, texts: Rc<Texts>) -> Epilogue {
         let shared = Shared(Rc::new(RefCell::new(Stage {

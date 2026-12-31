@@ -46,6 +46,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::dialog::{
     self, Color, Host, Language, Layout, Metrics, Portrait, SaveField, Text, Textbox,
 };
@@ -55,7 +56,7 @@ use crate::maps::{self, Entity, Point, Room};
 use crate::platforms::{Object, Platforms};
 use crate::player::{Facing, Player, State, Vec2, vec2};
 use crate::prologue::{Portraits, Pose, Zoom};
-use crate::runtime::{DELTA, calc};
+use crate::runtime::{Routine, DELTA, calc};
 use crate::save::{AreaMode, EntityId, SaveData};
 use crate::solids::{Actor, Axis, PlatformId, Rect, Surface, World};
 use crate::triggers::Event;
@@ -401,7 +402,7 @@ pub enum Cutscene {
 // Coroutines
 // ---------------------------------------------------------------------------
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 /// Runs a script up to its next [`frame`]. Returns true once it has ended.
 /// Nothing ever wakes a script; being stepped each tick is all it waits for.
@@ -542,6 +543,7 @@ fn eight_ways(aim: Point) -> Point {
 
 /// Everything left to chance, which the original draws from generators seeded
 /// by the clock. A fixed seed keeps replays exact. This is xorshift.
+#[derive(Clone)]
 struct Random(u32);
 
 impl Random {
@@ -680,6 +682,7 @@ clips! {
 const BURST_FRAMES: usize = 9;
 
 /// A [`Clip`] being played.
+#[derive(Clone)]
 struct Animation {
     clip: &'static Clip,
     frame: usize,
@@ -745,6 +748,7 @@ pub type Image = (&'static str, usize);
 
 /// The player while a scene moves them: the original's `Dummy` state and the
 /// few others in which they have no say.
+#[derive(Clone)]
 struct Puppet {
     actor: Actor,
     /// The part of a pixel that a scene has put them past `actor`.
@@ -976,6 +980,7 @@ impl Captive {
 
 /// Badeline as she leads the player down. She faces left and gives off a pale
 /// violet red light 8 pixels above her feet, which fades from 20 to 60.
+#[derive(Clone)]
 pub struct Double {
     /// The middle of her feet.
     pub position: Point,
@@ -1056,6 +1061,7 @@ impl Double {
     }
 }
 
+#[derive(Clone)]
 pub struct Theo {
     /// The middle of his feet.
     pub position: Point,
@@ -1099,6 +1105,7 @@ pub struct Phone {
 
 /// The great mirror, `objects/temple/portal/portalframe`, with its torches and
 /// its curtain.
+#[derive(Clone)]
 pub struct Portal {
     /// The middle of all its images.
     pub position: Point,
@@ -1127,6 +1134,7 @@ pub struct Spark {
     seconds: f32,
 }
 
+#[derive(Clone)]
 pub struct Torch {
     /// The image's origin, 32 pixels in and 64 down.
     pub position: Point,
@@ -1167,6 +1175,7 @@ impl Torch {
 }
 
 /// The curtain before the mirror. Its fallen heap is a step to stand on.
+#[derive(Clone)]
 pub struct Curtain {
     platform: PlatformId,
     area: Rect,
@@ -1189,6 +1198,7 @@ impl Curtain {
 }
 
 /// The seeker that the player steers.
+#[derive(Clone)]
 pub struct Seeker {
     /// Which way it looks. Mirror the image when it is left.
     pub facing: Facing,
@@ -1289,6 +1299,7 @@ impl Barrier {
 }
 
 /// The eye at the end of the temple.
+#[derive(Clone)]
 pub struct Eyeball {
     /// The middle of its images.
     pub position: Point,
@@ -1361,6 +1372,7 @@ pub struct Wave {
 }
 
 /// One of the small eyes in the walls, which watch Theo.
+#[derive(Clone)]
 pub struct Eye {
     pub position: Point,
     /// In the back wall, so behind everything. Its images start with
@@ -1508,6 +1520,7 @@ enum Cue {
     GetUp,
 }
 
+#[derive(Clone)]
 struct Stage {
     texts: Rc<Texts>,
     room: String,
@@ -1613,6 +1626,11 @@ fn shake(direction: (f32, f32), seconds: f32) -> Action {
 struct Shared(Rc<RefCell<Stage>>);
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn get(&self) -> RefMut<'_, Stage> {
         self.0.borrow_mut()
     }
@@ -3711,6 +3729,27 @@ pub struct Temple {
 }
 
 impl Temple {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        tour.all("temple theo", stage.theo.iter_mut().map(|it| &mut it.position));
+        tour.all("temple badeline", stage.badeline.iter_mut().map(|it| &mut it.position));
+        tour.all("captive", stage.captive.iter_mut().map(|it| &mut it.position));
+        tour.all("staged crystal", stage.crystal.iter_mut().map(|it| &mut it.position));
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> Temple {
+        Temple {
+            stage: self.stage.copy(),
+            early: self.early.clone(),
+            late: self.late.clone(),
+            cue: self.cue.clone(),
+            skip: self.skip.clone(),
+        }
+    }
+
     /// Sets up a room. `player` is the hitbox of a player who walks in from
     /// another room, and none when the level loads or they respawn: the walls
     /// that they stand in are gone.

@@ -24,6 +24,7 @@
 //! [`Traversal::is_waking`] is false, and ends with
 //! [`Traversal::learn_dream_dash`]. If skipped, it goes straight to the last.
 
+use crate::motion::Tour;
 use crate::entities::{SWAY_FREQUENCY, SWAY_HEIGHT};
 use crate::maps::{self, Room};
 use crate::player::{
@@ -1307,6 +1308,15 @@ pub struct Setup<'a> {
 }
 
 impl Traversal {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let boosters = self.objects.iter_mut().filter_map(|placed| match &mut placed.object {
+            Object::Booster(booster) => Some(&mut booster.offset),
+            _ => None,
+        });
+        tour.all("booster", boosters);
+    }
+
     /// Loads `room` and adds its platforms to `world`. Pass the hitbox of the
     /// player who appears or walks in, as no dash block forms around them.
     /// `ride` comes from [`Traversal::into_ride`] of the room they left. Pass

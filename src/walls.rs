@@ -86,6 +86,7 @@ enum Kind {
     },
 }
 
+#[derive(Clone)]
 struct Wall {
     kind: Kind,
     id: EntityId,
@@ -130,7 +131,7 @@ fn reaches(reach: &Reach, x: f32) -> bool {
 }
 
 /// Cracks in the scenery that nobody sees before the quake that makes them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Cracks {
     /// The room's name.
     room: String,
@@ -146,6 +147,7 @@ impl Cracks {
 }
 
 /// What a quake does next, once its wait is over.
+#[derive(Clone)]
 enum Step {
     /// Wait for this long.
     Delay(f32),
@@ -154,6 +156,7 @@ enum Step {
     Break(usize),
 }
 
+#[derive(Clone)]
 struct Quake {
     position: Vec2,
     reach: Reach,
@@ -168,6 +171,7 @@ struct Quake {
 
 /// The walls of a room that the player leaves. The game draws them until the
 /// player has arrived in the next.
+#[derive(Clone)]
 pub struct Leaving {
     bounds: Rect,
     walls: Vec<Wall>,
@@ -175,6 +179,7 @@ pub struct Leaving {
 }
 
 /// The walls of one room, and the quakes in it.
+#[derive(Clone)]
 pub struct Walls {
     bounds: Rect,
     walls: Vec<Wall>,

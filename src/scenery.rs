@@ -258,6 +258,7 @@ struct Fixtures {
     wires: Vec<Wire>,
 }
 
+#[derive(Clone)]
 pub struct Scenery {
     /// The working lamp and the broken one.
     lamp_images: [Stencil; 2],

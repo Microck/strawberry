@@ -86,6 +86,41 @@ The headless build omits SDL2. Playback runs without a window or sound and
 exits after the replay. Each tick goes to standard output unless you specify
 `--trace`. The optional `--screenshot` saves the final frame as a PPM image.
 
+## Optional extras
+
+By default, strawberry plays as Celeste 1.4 does: one picture for each of 60
+ticks a second. The options below are off unless you ask for them, and none of
+them changes the physics.
+
+| Option | Effect |
+| --- | --- |
+| `--no-draw` | With `--headless`, skips drawing and leaves the art's pixels on disk, so a replay starts and runs much faster. The trace has zeros for the frame hash and is otherwise the same. Cannot go with `--screenshot`. |
+| `--interpolate` | Draws as often as your display shows a picture, moving things smoothly between two ticks. Rooms, respawns and teleports still cut. What you see is up to one tick later. |
+| `--fps <n>` | As `--interpolate`, but `n` times a second, from 61 to 1000, or `uncapped`. Turns vsync off. |
+| `--gpu` | Puts the interface over the picture and scales both on the graphics card. The processor still draws the picture itself. Without a usable card, strawberry says so and goes on without it. |
+
+```sh
+cargo run --no-default-features --release -- <content> --map <name> --headless run.txt --no-draw --trace ticks.txt
+cargo run --release -- <content> --save <dir> --gpu --fps 144
+```
+
+### Snapshots
+
+Code that uses strawberry as a library can put a running level aside and go back
+to it, for searches or practice tools:
+
+```rust
+let before = level.snapshot();
+level.tick(&input);
+level.restore(&before);
+```
+
+The same input then gives the same ticks and pictures. A snapshot is a copy that
+shares the art, and usually takes well under a millisecond. While a scene or boss
+fight runs a script, restoring replays the ticks since the level's last copy
+instead, which can take tens of milliseconds, or more in long scenes. Save files, settings and sound are not taken
+back.
+
 ## Tests
 
 ```sh

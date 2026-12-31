@@ -458,6 +458,7 @@ pub enum Area {
     LookoutBlocker,
 }
 
+#[derive(Clone)]
 enum AreaKind {
     Plain(Area),
     RespawnTarget(Point),
@@ -532,6 +533,7 @@ enum TextboxStart {
     TheoEnters,
 }
 
+#[derive(Clone)]
 enum Kind {
     CameraOffset(Point),
     /// `cameraTargetTrigger` and `cameraAdvanceTargetTrigger`. The second only
@@ -623,6 +625,7 @@ impl Kind {
     }
 }
 
+#[derive(Clone)]
 struct Trigger {
     /// The ID in the map.
     id: i32,
@@ -666,6 +669,7 @@ const TALK_COOLDOWN: f32 = 0.1;
 const TALKED_OUT_SECONDS: f32 = 0.25;
 
 /// An `interactTrigger`.
+#[derive(Clone)]
 struct TalkSpot {
     /// The ID in the map.
     id: i32,
@@ -734,6 +738,7 @@ impl TalkSpot {
 }
 
 /// The triggers of one loaded room. Load them again on every respawn.
+#[derive(Clone)]
 pub struct Triggers {
     room: String,
     /// In map order, which is the order they act in.

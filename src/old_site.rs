@@ -34,6 +34,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::atlas::{Atlas, Image, Sprite};
 use crate::dialog::{
     self, Color, Host, Language, Layout, Metrics, Portrait, SaveField, Text, Textbox,
@@ -42,7 +43,7 @@ use crate::entities::Effect;
 use crate::maps::{self, Point, Room};
 use crate::player::{Facing, Player, State, Vec2, vec2};
 use crate::prologue::{Portraits, Zoom};
-use crate::runtime::{DELTA, Frame, HEIGHT, WIDTH, calc};
+use crate::runtime::{Routine, DELTA, Frame, HEIGHT, WIDTH, calc};
 use crate::save::{AreaMode, SaveData};
 use crate::solids::{Rect, World};
 use crate::traversal::Traversal;
@@ -310,7 +311,7 @@ pub enum Cutscene {
 // Coroutines
 // ---------------------------------------------------------------------------
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 /// Runs a script up to its next [`frame`]. Returns true once it has ended.
 /// Nothing ever wakes a script; being stepped each tick is all it waits for.
@@ -423,6 +424,7 @@ fn facing(side: i32) -> Facing {
 
 /// Flicker and jitter, which the original draws from a generator seeded by the
 /// clock. A fixed seed keeps replays exact. This is xorshift.
+#[derive(Clone)]
 struct Random(u32);
 
 impl Random {
@@ -441,6 +443,7 @@ impl Random {
 
 /// A one-shot tween. The original starts one from a coroutine of the same
 /// entity, so it first moves on the tick after.
+#[derive(Clone)]
 struct Tween {
     seconds: f32,
     left: f32,
@@ -605,6 +608,7 @@ clip!(
 );
 
 /// A [`Clip`] being played.
+#[derive(Clone)]
 struct Animation {
     clip: &'static Clip,
     frame: usize,
@@ -1028,6 +1032,7 @@ impl Body {
 }
 
 /// Where the player was, for Badeline to follow.
+#[derive(Clone)]
 struct Footprint {
     position: Point,
     clock: f32,
@@ -1056,6 +1061,7 @@ pub struct Reflection {
 /// The dream mirror. Its foot stands on `position`.
 ///
 /// [`OldSite::draw_mirror`] draws it.
+#[derive(Clone)]
 pub struct Mirror {
     pub position: Point,
     pub reflection: Option<Reflection>,
@@ -1526,6 +1532,7 @@ impl Shard {
 }
 
 /// Badeline where a scene places her.
+#[derive(Clone)]
 pub struct Double {
     /// The middle of her feet.
     pub position: Point,
@@ -1615,6 +1622,7 @@ impl Double {
 }
 
 /// A Badeline that follows the player's path and kills on contact.
+#[derive(Clone)]
 pub struct Chaser {
     /// The middle of her feet.
     pub position: Point,
@@ -1734,6 +1742,7 @@ impl Chaser {
     }
 }
 
+#[derive(Clone)]
 pub struct Payphone {
     pub position: Point,
     animation: Animation,
@@ -1754,6 +1763,7 @@ pub struct Payphone {
     last_frame: usize,
 }
 
+#[derive(Clone)]
 pub(crate) struct IdlePhone {
     pub(crate) phone: Payphone,
     random: Random,
@@ -1859,6 +1869,7 @@ impl Payphone {
 }
 
 /// Where the player can talk to Theo.
+#[derive(Clone)]
 struct Talker {
     hover_time: f32,
     cooldown: f32,
@@ -1866,6 +1877,7 @@ struct Talker {
     lit: bool,
 }
 
+#[derive(Clone)]
 pub struct Theo {
     pub position: Point,
     /// Whether to mirror him: he then faces left.
@@ -1885,7 +1897,7 @@ impl Theo {
 }
 
 /// A photo on the 1920x1080 screen that text is laid out on.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Selfie {
     /// Middle of the photo, `selfie` of the portraits' atlas.
     pub position: Point,
@@ -1915,7 +1927,7 @@ impl Selfie {
 }
 
 /// The page with the poem, on the same screen as [`Selfie`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Page {
     pub position: Point,
     pub rotation: f32,
@@ -2038,6 +2050,7 @@ enum Cue {
 }
 
 /// Everything the scripts share.
+#[derive(Clone)]
 struct Stage {
     texts: Rc<Texts>,
     room: String,
@@ -2098,7 +2111,7 @@ struct Stage {
 }
 
 /// The screen warps while Badeline shows herself.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Anxiety {
     level: f32,
     target: f32,
@@ -2112,6 +2125,11 @@ struct Anxiety {
 struct Shared(Rc<RefCell<Stage>>);
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn get(&self) -> RefMut<'_, Stage> {
         self.0.borrow_mut()
     }
@@ -3292,6 +3310,27 @@ pub struct OldSite {
 }
 
 impl OldSite {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        tour.all("site badeline", stage.double.iter_mut().map(|it| &mut it.position));
+        tour.all("chaser", stage.chasers.iter_mut().map(|it| &mut it.position));
+        tour.all("site theo", stage.theo.iter_mut().map(|it| &mut it.position));
+        tour.all("shard", stage.shards.iter_mut().map(|it| &mut it.position));
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> OldSite {
+        OldSite {
+            stage: self.stage.copy(),
+            early: self.early.clone(),
+            late: self.late.clone(),
+            cue: self.cue.clone(),
+            skip: self.skip.clone(),
+        }
+    }
+
     /// Sets up a room. The save's session must already count it as visited.
     pub fn load(room: &Room, save: &SaveData, texts: Rc<Texts>) -> OldSite {
         let session = save.session();

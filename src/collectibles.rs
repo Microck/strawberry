@@ -41,6 +41,7 @@
 
 use std::f32::consts::PI;
 
+use crate::motion::Tour;
 use crate::maps::{self, Point, Room};
 use crate::player::{self, DELTA, Player, PlayerInput, SolidId, State, Vec2, vec2};
 use crate::save::{AreaKey, AreaMode, CHAPTERS, SaveData, Session};
@@ -1782,6 +1783,13 @@ pub struct Collectibles {
 }
 
 impl Collectibles {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.all("cassette", self.cassette.iter_mut().map(|it| &mut it.position));
+        tour.all("heart", self.heart.iter_mut().map(|it| &mut it.position));
+        tour.all("site bird", self.bird.iter_mut().map(|it| &mut it.position));
+    }
+
     /// Creates what the map puts in the room and adds the platforms to `world`.
     /// Everything that can be fixed to a block has to load after this and
     /// before [`Collectibles::begin`].

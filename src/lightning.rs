@@ -981,6 +981,7 @@ enum Ending {
 // The level
 
 /// The lightning of a level, and the breaker boxes of its current room.
+#[derive(Clone)]
 pub struct Lightning {
     pub options: Options,
     fields: Vec<Field>,

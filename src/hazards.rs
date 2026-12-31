@@ -14,6 +14,7 @@
 //! Rendering, dust-edge shaders, holdables and audio-loop ownership are not
 //! implemented. Sandwich lava persistence between rooms belongs to the caller.
 
+use crate::motion::Tour;
 use crate::geometry::Hitbox;
 use crate::maps::{Point, Room};
 use crate::movers::{Making, pass_over};
@@ -687,6 +688,16 @@ impl std::fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 impl Hazards {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let moving = self.hazards.iter_mut().filter_map(|hazard| match hazard {
+            Hazard::Rotate(spinner) => Some(&mut spinner.position),
+            Hazard::Track(spinner) => Some(&mut spinner.position),
+            _ => None,
+        });
+        tour.all("spinner", moving);
+    }
+
     pub fn load(
         room: &Room,
         area_id: usize,

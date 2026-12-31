@@ -32,6 +32,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use crate::motion::Tour;
 use crate::geometry::solid_between;
 use crate::holdables::{Machinery, SolidKind, Touchable};
 use crate::maps::Room;
@@ -765,6 +766,7 @@ enum Contact {
     Stomp { top: f32 },
 }
 
+#[derive(Clone)]
 pub struct Seeker {
     /// Names it for as long as the room lasts.
     pub id: u32,
@@ -1759,6 +1761,7 @@ impl Seeker {
 // ---------------------------------------------------------------------------
 
 /// One room's seekers.
+#[derive(Clone)]
 pub struct Seekers {
     seekers: Vec<Seeker>,
     statues: Vec<Statue>,
@@ -1775,6 +1778,11 @@ pub struct Seekers {
 }
 
 impl Seekers {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.all("seeker", self.seekers.iter_mut().map(|seeker| &mut seeker.body));
+    }
+
     /// `prey` is the player as the room appears: at the spawn point, or still
     /// in the room they come from.
     pub fn load(room: &Room, world: &World, prey: Option<Prey>, dread: Dread) -> Seekers {

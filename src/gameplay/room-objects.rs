@@ -2,6 +2,7 @@
 use super::*;
 use crate::runtime::calc;
 
+#[derive(Clone)]
 pub(super) struct WhiteBlock {
     platform: PlatformId,
     at: Point,
@@ -128,6 +129,7 @@ impl Level {
 
 const ROLL: &str = "event:/new_content/game/10_farewell/bird_flyuproll";
 
+#[derive(Clone)]
 struct Curve {
     start: Vec2,
     anchor: Vec2,
@@ -159,6 +161,7 @@ struct BirdImage {
     frame: usize,
 }
 
+#[derive(Clone)]
 pub(super) struct PathBird {
     pub(super) waiting: bool,
     curves: std::vec::IntoIter<Curve>,
@@ -347,6 +350,7 @@ impl Level {
 
 const FLAG: &str = "decals/10-farewell/finalflag";
 
+#[derive(Clone)]
 struct Confetti {
     at: Vec2,
     speed: Vec2,
@@ -356,6 +360,7 @@ struct Confetti {
     sway: f32,
 }
 
+#[derive(Clone)]
 pub(super) struct FinalFlag {
     at: Point,
     elapsed: f32,

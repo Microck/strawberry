@@ -27,6 +27,7 @@ const BLACK: [u8; 4] = [0, 0, 0, 255];
 type Corner = (f32, f32);
 
 /// The one wipe of a level or the map. Starting another replaces it.
+#[derive(Clone)]
 pub(crate) struct LevelWipe {
     random: Random,
     current: Option<Wipe>,
@@ -41,6 +42,7 @@ impl Default for LevelWipe {
     }
 }
 
+#[derive(Clone)]
 struct Wipe {
     shape: Shape,
     /// From black to the room, not the other way.
@@ -51,6 +53,7 @@ struct Wipe {
     percent: f32,
 }
 
+#[derive(Clone)]
 enum Shape {
     /// A circle around this point of the 320x180 screen.
     Spotlight(Point),
@@ -67,12 +70,14 @@ enum Shape {
     Starfield(Box<[Star; 64]>),
 }
 
+#[derive(Clone)]
 struct Circle {
     at: Corner,
     /// Seconds until it grows, or by which it is ahead as it shrinks.
     delay: f32,
 }
 
+#[derive(Clone)]
 struct Star {
     x: f32,
     y: f32,

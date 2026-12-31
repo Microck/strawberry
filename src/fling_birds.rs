@@ -19,6 +19,7 @@
 
 use std::f32::consts::PI;
 
+use crate::motion::Tour;
 use crate::maps::{Entity, Point, Room};
 use crate::player::{Player, Rect, State as PlayerState, Vec2, World, vec2};
 
@@ -552,6 +553,11 @@ pub struct FlingBirds {
 }
 
 impl FlingBirds {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.all("fling bird", self.bird.iter_mut().map(|bird| &mut bird.position));
+    }
+
     /// Makes the room's bird. `player_x` is where the player is at that moment:
     /// at their spawn, or on the edge that they walk in through. If that is to
     /// the right of the first stop, no bird comes at all, wherever its other

@@ -4,7 +4,7 @@ use crate::save::format_chapter_time;
 
 const INCREMENT: &str = "event:/ui/game/increment_strawberry";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Berries {
     amount: i32,
     slide: f32,
@@ -113,6 +113,7 @@ fn file_times(file: i64, chapter: i64) -> (String, String) {
     (total, part)
 }
 
+#[derive(Clone)]
 pub(crate) struct LiveHud {
     digits: Rc<MenuArt>,
     berries: Berries,

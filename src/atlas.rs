@@ -14,6 +14,7 @@
 //! ```
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
@@ -119,7 +120,7 @@ pub struct Sprite {
     pub height: u32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Atlas {
     /// Holds the `.meta` file; source paths are relative to it.
     directory: PathBuf,
@@ -129,6 +130,8 @@ pub struct Atlas {
     by_name: HashMap<String, usize>,
     /// Alias to sprite name. Unlike sprite names, aliases are case-sensitive.
     links: HashMap<String, String>,
+    /// Whether [`Atlas::load_texture`] decodes pixels, or only reads sizes.
+    has_pixels: bool,
 }
 
 impl Atlas {
@@ -155,6 +158,7 @@ impl Atlas {
             sprites: Vec::new(),
             by_name: HashMap::new(),
             links: HashMap::new(),
+            has_pixels: true,
         };
 
         // A group is a texture page when packed and a folder when loose.
@@ -205,6 +209,16 @@ impl Atlas {
         Ok(atlas)
     }
 
+    /// The same sprites, whose textures load whole or with their sizes only. A
+    /// run that never draws needs no more: play goes by names, frames and sizes.
+    pub fn with_pixels(self, has_pixels: bool) -> Self {
+        Self { has_pixels, ..self }
+    }
+
+    pub fn has_pixels(&self) -> bool {
+        self.has_pixels
+    }
+
     /// Texture paths relative to the `.meta` file, indexed by [`Sprite::source`].
     pub fn sources(&self) -> &[String] {
         &self.sources
@@ -245,7 +259,12 @@ impl Atlas {
 
     /// Decodes one texture. `source` is a [`Sprite::source`] from this atlas.
     pub fn load_texture(&self, source: usize) -> Result<Image> {
-        Image::load(&self.directory.join(&self.sources[source]))
+        let path = self.directory.join(&self.sources[source]);
+        if self.has_pixels {
+            Image::load(&path)
+        } else {
+            Image::load_size(&path)
+        }
     }
 
     /// Decodes every texture, indexed by [`Sprite::source`]. A page can take
@@ -259,7 +278,8 @@ impl Atlas {
 
 /// Tightly packed RGBA pixels, four bytes each, rows from top to bottom. The
 /// game files store colour premultiplied by alpha, so blend with source factor
-/// one, not source alpha.
+/// one, not source alpha. An image without pixels has its size and no `rgba`:
+/// see [`Atlas::with_pixels`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     pub width: u32,
@@ -270,6 +290,24 @@ pub struct Image {
 impl Image {
     pub fn load(path: &Path) -> Result<Self> {
         Self::decode(&read_file(path)?).map_err(|error| error.in_file(path))
+    }
+
+    /// Reads only the size from the header of a `.data` file.
+    fn load_size(path: &Path) -> Result<Self> {
+        let io_error = |source| AtlasError::Io {
+            path: path.to_owned(),
+            source,
+        };
+        let mut size = [0; 8];
+        fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut size))
+            .map_err(io_error)?;
+        let [a, b, c, d, e, f, g, h] = size;
+        Ok(Self {
+            width: u32::from_le_bytes([a, b, c, d]),
+            height: u32::from_le_bytes([e, f, g, h]),
+            rgba: Vec::new(),
+        })
     }
 
     /// Decodes a `.data` file. After the header come runs that may cross rows:
@@ -342,6 +380,13 @@ impl Image {
             )));
         }
 
+        if self.rgba.is_empty() {
+            return Ok(Self {
+                width,
+                height,
+                rgba: Vec::new(),
+            });
+        }
         let stride = self.width as usize * 4;
         let row_bytes = width as usize * 4;
         let mut rgba = Vec::with_capacity(row_bytes * height as usize);

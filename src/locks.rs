@@ -20,6 +20,7 @@
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, TAU};
 
+use crate::motion::Tour;
 use crate::maps::{AIR, Entity, Room, TILE_SIZE};
 use crate::player::{DELTA, Vec2, vec2};
 use crate::save::{EntityId, Session};
@@ -830,6 +831,11 @@ pub struct Keys {
 }
 
 impl Keys {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.all("key", self.keys.iter_mut().map(|key| &mut key.position));
+    }
+
     /// Creates a room's keys and adds its doors to `world`, except those that
     /// the session has done with.
     pub fn load(room: &Room, session: &Session, world: &mut World, arrival: Arrival) -> Keys {

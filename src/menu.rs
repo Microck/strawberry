@@ -245,6 +245,8 @@ pub struct Console {
     changes: RefCell<Vec<Change>>,
     /// Whether anyone answers to the changes.
     has_host: bool,
+    /// See [`Console::rehearse`].
+    rehearses: std::cell::Cell<bool>,
 }
 
 #[derive(Default)]
@@ -278,6 +280,7 @@ impl Console {
             devices: RefCell::default(),
             changes: RefCell::default(),
             has_host: true,
+            rehearses: std::cell::Cell::new(false),
         }
     }
 
@@ -293,13 +296,38 @@ impl Console {
         }
     }
 
+    /// Runs ticks of the past a second time, with the settings of then. Neither
+    /// the settings, their file, the devices nor the host notice.
+    pub(crate) fn rehearse(&self, settings: Settings, ticks: impl FnOnce()) {
+        let settings = self.settings.replace(settings);
+        let devices = self.devices.take();
+        self.rehearses.set(true);
+        ticks();
+        self.rehearses.set(false);
+        self.devices.replace(devices);
+        self.settings.replace(settings);
+    }
+
+    /// The key and the button that went down since the last tick.
+    pub(crate) fn presses(&self) -> (Option<Key>, Option<PadButton>) {
+        let devices = self.devices.borrow();
+        (devices.key, devices.button)
+    }
+
+    pub(crate) fn press_again(&self, (key, button): (Option<Key>, Option<PadButton>)) {
+        let devices = &mut *self.devices.borrow_mut();
+        (devices.key, devices.button) = (key, button);
+    }
+
     /// What to do since the last call, oldest first.
     pub fn take_changes(&self) -> Vec<Change> {
         self.changes.take()
     }
 
     fn push(&self, change: Change) {
-        self.changes.borrow_mut().push(change);
+        if !self.rehearses.get() {
+            self.changes.borrow_mut().push(change);
+        }
     }
 
     /// A key went down, not counting repeats, or up.
@@ -343,7 +371,9 @@ impl Console {
 
     /// Writes the settings to their file.
     fn save(&self) {
-        let Some(store) = &self.store else { return };
+        let Some(store) = self.store.as_ref().filter(|_| !self.rehearses.get()) else {
+            return;
+        };
         if let Err(error) = store.save(&self.settings.borrow()) {
             let path = store.path();
             let error = format!("cannot write {}: {error}", path.display());
@@ -488,7 +518,7 @@ const UP: usize = 2;
 const DOWN: usize = 3;
 
 /// Turns raw input into menu presses. A held direction repeats.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Keys {
     /// Seconds until each held direction repeats, or `None` when it is up.
     held: [Option<f32>; 4],
@@ -610,6 +640,13 @@ enum Use {
 fn halve(image: &Image) -> Image {
     let (width, height) = (image.width as usize, image.height as usize);
     let (across, down) = (width.div_ceil(2), height.div_ceil(2));
+    if image.rgba.is_empty() {
+        return Image {
+            width: across as u32,
+            height: down as u32,
+            rgba: Vec::new(),
+        };
+    }
     let (pixels, _) = image.rgba.as_chunks::<4>();
     let mut rgba = Vec::with_capacity(across * down * 4);
     for y in 0..down {
@@ -633,8 +670,9 @@ fn halve(image: &Image) -> Image {
     }
 }
 
-/// Reads an icon that is a file of its own, as those of the languages are.
-fn load_png(path: &Path) -> Result<Image, String> {
+/// Reads an icon that is a file of its own, as those of the languages are, or
+/// only its size.
+fn load_png(path: &Path, has_pixels: bool) -> Result<Image, String> {
     let fail = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let file = std::fs::File::open(path).map_err(|e| fail(&e))?;
     let mut reader = png::Decoder::new(std::io::BufReader::new(file))
@@ -642,6 +680,14 @@ fn load_png(path: &Path) -> Result<Image, String> {
         .map_err(|e| fail(&e))?;
     if reader.output_color_type() != (png::ColorType::Rgba, png::BitDepth::Eight) {
         return Err(fail(&"icons must be 8-bit RGBA"));
+    }
+    let (width, height) = reader.info().size();
+    if !has_pixels {
+        return Ok(Image {
+            width,
+            height,
+            rgba: Vec::new(),
+        });
     }
     let size = reader.output_buffer_size();
     let mut rgba = vec![0; size.ok_or_else(|| fail(&"the image is too large"))?];
@@ -652,7 +698,6 @@ fn load_png(path: &Path) -> Result<Image, String> {
             *channel = (u16::from(*channel) * u16::from(*a) / 255) as u8;
         }
     }
-    let (width, height) = reader.info().size();
     Ok(Image {
         width,
         height,
@@ -856,7 +901,8 @@ impl MenuArt {
         let dialog = content.root().join("Dialog");
         let languages = Languages::load(&dialog).map_err(|e| e.to_string())?;
         for language in languages.ordered() {
-            let icon = Picture::whole(load_png(&dialog.join(&language.icon))?);
+            let icon = load_png(&dialog.join(&language.icon), gui.has_pixels())?;
+            let icon = Picture::whole(icon);
             pictures.insert(language_icon(language), icon);
         }
 
@@ -882,6 +928,10 @@ impl MenuArt {
     /// Lets the menus drawn with this read and change the host's settings.
     pub fn with_console(self, console: Rc<Console>) -> Self {
         Self { console, ..self }
+    }
+
+    pub(crate) fn console(&self) -> &Console {
+        &self.console
     }
 
     /// The same pictures with English letters, as the credits' names use. Most
@@ -1118,8 +1168,7 @@ fn language_icon(language: &Language) -> String {
 }
 
 pub(crate) fn open_atlas(content: &Content, name: &str, format: AtlasFormat) -> Result<Atlas, String> {
-    let path = content.atlases().join(format!("{name}.meta"));
-    Atlas::load(&path, format).map_err(|e| e.to_string())
+    content.atlas(name, format)
 }
 
 pub(crate) fn blank() -> Image {
@@ -1587,6 +1636,7 @@ const AROUND: [(f32, f32); 8] = [
 // ---------------------------------------------------------------------------
 
 /// What a row of a [`List`] looks like, besides its text.
+#[derive(Clone)]
 enum Look {
     Title,
     /// Small words over the rows below, or just a gap if it has none.
@@ -1638,6 +1688,7 @@ impl Look {
     }
 }
 
+#[derive(Clone)]
 struct Row<T> {
     text: String,
     look: Look,
@@ -1662,6 +1713,7 @@ enum Event<T> {
 }
 
 /// Rows from top to bottom, of which one is selected.
+#[derive(Clone)]
 struct List<T> {
     rows: Vec<Row<T>>,
     selected: usize,
@@ -2637,6 +2689,18 @@ impl Menu {
     }
 
     /// Draws the whole frame.
+    /// See [`crate::runtime::Game::mark_motion`]. Only the mountain's camera
+    /// moves between ticks.
+    pub fn mark_motion(&mut self) {
+        self.mountain.mark_motion();
+    }
+
+    pub fn draw_interpolated(&mut self, alpha: f32, frame: &mut Frame) {
+        let now = self.mountain.go_between(alpha);
+        self.draw(frame);
+        self.mountain.put_back(now);
+    }
+
     pub fn draw(&self, frame: &mut Frame) {
         frame.clear([0, 0, 0, 255]);
         if self.away {
@@ -6918,6 +6982,7 @@ const POLAROIDS: [(&str, f32, f32, bool); 4] = [
     ("portraits:credits/d", 0.0, 0.05, true),
 ];
 
+#[derive(Clone)]
 pub(crate) enum RollItem {
     Text(String, Ink),
     /// A picture, its tilt, and whether the screen centres it.
@@ -6937,6 +7002,7 @@ pub(crate) enum RollItem {
 
 /// The long sheet that the credits are on. Both the title menu and the
 /// Summit's credits scroll this same roster, laid out at the requested scale.
+#[derive(Clone)]
 pub(crate) struct Roll {
     /// The top and height of each item, from the top of the sheet.
     items: Vec<(f32, f32, RollItem)>,
@@ -7329,6 +7395,7 @@ impl Credits {
 /// A roll of the Summit's credits: no title, four pictures, and the thanks at
 /// the end. The names are drawn with English letters and the thanks in the
 /// player's own language, as the original's `Credits` does.
+#[derive(Clone)]
 pub(crate) struct SummitRoll {
     roll: Roll,
     english: Rc<MenuArt>,
@@ -7536,6 +7603,7 @@ enum Pref {
 }
 
 /// The options, on the main menu and over a paused chapter.
+#[derive(Clone)]
 struct OptionsScreen {
     list: List<Pref>,
     in_game: bool,
@@ -7543,6 +7611,7 @@ struct OptionsScreen {
 }
 
 /// What covers the options while the player changes one of them.
+#[derive(Clone)]
 enum Overlay {
     Languages(LanguageScreen),
     Bindings(BindingScreen),
@@ -7823,6 +7892,7 @@ impl OptionsScreen {
 
 // -- Language --
 
+#[derive(Clone)]
 struct LanguageScreen {
     /// Each stands for its place in [`Languages::ordered`].
     list: List<usize>,
@@ -7885,6 +7955,7 @@ enum Bind {
 }
 
 /// Which keys, or which buttons of the controller, do what.
+#[derive(Clone)]
 struct BindingScreen {
     of_pad: bool,
     list: List<Bind>,
@@ -8132,6 +8203,7 @@ impl BindingScreen {
 
 /// Sets the border for screens that crop the picture. The settings change as
 /// the player goes, so that the host can show it.
+#[derive(Clone)]
 struct ViewportScreen {
     padding: f32,
     /// The border to go back to.
@@ -8307,6 +8379,7 @@ const VARIANTS: [(&str, Switch); 8] = [
 ];
 
 /// What the pause menu shows.
+#[derive(Clone)]
 enum Page {
     Main,
     Question {
@@ -8329,6 +8402,7 @@ const SLOWEST: i32 = 5;
 
 /// The menu over a paused chapter. Make one when pause is pressed; drop it on
 /// [`PauseAction::Resume`]. Tick it instead of the chapter.
+#[derive(Clone)]
 pub struct PauseMenu {
     art: Rc<MenuArt>,
     rules: PauseRules,
@@ -8366,6 +8440,7 @@ enum PauseKind {
 }
 
 /// The way out of the level, over the menu.
+#[derive(Clone)]
 struct Leaving {
     /// How far it is.
     wipe: crate::sides::Wipe,

@@ -19,6 +19,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use crate::motion::Tour;
 use crate::maps::{self, Entity, Room, TILE_SIZE};
 use crate::player::{
     DELTA, Facing, Player, PlayerInput, Rect, Solid, SolidId, State, Vec2, World, vec2,
@@ -935,6 +936,7 @@ struct Rules {
 }
 
 /// One room's bumpers, sinking platforms, cars and wall boosters.
+#[derive(Clone)]
 pub struct Movers {
     area: usize,
     bumpers: Vec<Bumper>,
@@ -973,6 +975,11 @@ impl Default for Movers {
 }
 
 impl Movers {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.all("bumper", self.bumpers.iter_mut().map(|bumper| &mut bumper.position));
+    }
+
     /// Loads `room` and adds its sinking platforms to `world`.
     pub fn load(room: &Room, setup: Setup, world: &mut solids::World) -> Movers {
         let mut movers = Movers {

@@ -27,6 +27,7 @@ use crate::weather::Weather;
 mod effects;
 
 /// The ordered background and foreground lists of one level.
+#[derive(Clone)]
 pub(crate) struct Backdrops {
     background: Vec<Layer>,
     foreground: Vec<Layer>,
@@ -47,6 +48,7 @@ pub(crate) struct Backdrops {
 }
 
 /// One authored map declaration with its inherited attributes applied.
+#[derive(Clone)]
 struct Layer {
     tags: Vec<String>,
     force_visible: bool,
@@ -58,6 +60,7 @@ struct Layer {
 }
 
 /// The visibility rules of `Backdrop.IsVisible`.
+#[derive(Clone)]
 struct Rules {
     only: Option<Vec<String>>,
     exclude: Option<Vec<String>>,
@@ -112,6 +115,7 @@ impl Rules {
 }
 
 /// One backdrop's own state, or a row whose effect belongs to another owner.
+#[derive(Clone)]
 enum Kind {
     Parallax(Parallax),
     Snow(Snow),
@@ -124,6 +128,7 @@ enum Kind {
 }
 
 /// A `parallax` declaration from the map.
+#[derive(Clone)]
 struct Parallax {
     position: Vec2,
     start: Vec2,
@@ -147,21 +152,25 @@ struct Parallax {
     texture: TextureRef,
 }
 
+#[derive(Clone)]
 struct TextureRef {
     sprite: Sprite,
     image: ImageSlot,
 }
 
+#[derive(Clone)]
 enum ImageSlot {
     Game(usize),
     Extra(usize),
 }
 
 /// `Backdrop.Fader`: a product of clamped linear ramps.
+#[derive(Clone)]
 struct Fader {
     segments: Vec<FadeSegment>,
 }
 
+#[derive(Clone)]
 struct FadeSegment {
     from: f32,
     to: f32,
@@ -280,41 +289,47 @@ impl Parallax {
         let top = (y as i32).saturating_add(sprite.draw_offset.1);
         let clip_width = clip.width as i32;
         let clip_height = clip.height as i32;
-        for dy in 0..clip_height {
-            let screen_y = top + dy;
-            if !(0..HEIGHT as i32).contains(&screen_y) {
-                continue;
-            }
+        // What of the clip is on the screen, cut once and not for each pixel.
+        let shown = |start: i32, length: i32, limit: usize| {
+            0.max(0_i32.saturating_sub(start))..length.min((limit as i32).saturating_sub(start))
+        };
+        let columns = shown(left, clip_width, WIDTH);
+        if columns.is_empty() {
+            return;
+        }
+        let texels = image.rgba.as_chunks::<4>().0;
+        let tint = |texel: [u8; 4]| -> [u8; 4] {
+            std::array::from_fn(|i| {
+                ((u16::from(texel[i]) * u16::from(color[i]) + 127) / 255) as u8
+            })
+        };
+        for dy in shown(top, clip_height, HEIGHT) {
             let texel_y = if self.flip_y {
                 clip_height - 1 - dy
             } else {
                 dy
             };
-            let source_y = clip.y as i32 + texel_y;
-            for dx in 0..clip_width {
-                let screen_x = left + dx;
-                if !(0..WIDTH as i32).contains(&screen_x) {
-                    continue;
+            let row = (clip.y as i32 + texel_y) as usize * image.width as usize;
+            let row = &texels[row + clip.x as usize..][..clip_width as usize];
+            let (first, last) = (columns.start as usize, columns.end as usize);
+            if self.additive {
+                for dx in columns.clone() {
+                    let texel_x = if self.flip_x { clip_width - 1 - dx } else { dx };
+                    add_pixel(frame, left + dx, top + dy, tint(row[texel_x as usize]));
                 }
-                let texel_x = if self.flip_x { clip_width - 1 - dx } else { dx };
-                let source_x = clip.x as i32 + texel_x;
-                let index = (source_y as usize * image.width as usize + source_x as usize) * 4;
-                let texel = [
-                    image.rgba[index],
-                    image.rgba[index + 1],
-                    image.rgba[index + 2],
-                    image.rgba[index + 3],
-                ];
-                let mut tinted = [0u8; 4];
-                for channel in 0..4 {
-                    tinted[channel] =
-                        ((u16::from(texel[channel]) * u16::from(color[channel]) + 127) / 255) as u8;
-                }
-                if self.additive {
-                    add_pixel(frame, screen_x, screen_y, tinted);
-                } else {
-                    frame.blend(screen_x, screen_y, tinted);
-                }
+                continue;
+            }
+            let under = (top + dy) as usize * WIDTH + (left + columns.start) as usize;
+            let under = &mut frame.pixels[under..][..last - first];
+            let paint = |(under, texel): (&mut [u8; 4], &[u8; 4])| match tint(*texel) {
+                [0, 0, 0, 0] => {}
+                over @ [_, _, _, 255] => *under = over,
+                over => crate::runtime::blend(under, over),
+            };
+            if self.flip_x {
+                under.iter_mut().zip(row.iter().rev().skip(first)).for_each(paint);
+            } else {
+                under.iter_mut().zip(&row[first..last]).for_each(paint);
             }
         }
     }
@@ -326,6 +341,7 @@ const SNOW_FOREGROUND: [[u8; 4]; 2] = [[255, 255, 255, 255], [100, 149, 237, 255
 const SNOW_BACKGROUND: [[u8; 4]; 2] = [[51, 51, 51, 255], [25, 51, 127, 255]];
 
 /// An ordinary `snowfg` or `snowbg` layer.
+#[derive(Clone)]
 struct Snow {
     foreground: bool,
     colors: [[u8; 4]; 2],
@@ -336,6 +352,7 @@ struct Snow {
     particles: Vec<SnowParticle>,
 }
 
+#[derive(Clone)]
 struct SnowParticle {
     position: Vec2,
     color: usize,
@@ -453,10 +470,13 @@ impl Backdrops {
         game_textures: &[Image],
         atlases: &Path,
     ) -> Result<Backdrops, String> {
-        let gui = Atlas::load(&atlases.join("Gui.meta"), AtlasFormat::Packed)
-            .map_err(|error| error.to_string())?;
-        let misc = Atlas::load(&atlases.join("Misc.meta"), AtlasFormat::Loose)
-            .map_err(|error| error.to_string())?;
+        let open = |name: &str, format| {
+            let atlas =
+                Atlas::load(&atlases.join(name), format).map_err(|error| error.to_string())?;
+            Ok::<_, String>(atlas.with_pixels(game.has_pixels()))
+        };
+        let gui = open("Gui.meta", AtlasFormat::Packed)?;
+        let misc = open("Misc.meta", AtlasFormat::Loose)?;
         let mut assets = Assets {
             game,
             gui,

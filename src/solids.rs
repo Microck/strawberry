@@ -13,6 +13,10 @@
 //! follow in the order they were added. Add them in the order the map lists
 //! them to get the same answers as the original game.
 
+use std::rc::Rc;
+
+use crate::motion::Tour;
+
 /// Side of a terrain tile in pixels.
 pub const TILE_SIZE: i32 = 8;
 /// The tile that is not solid.
@@ -112,7 +116,9 @@ pub struct RoomTiles<'a> {
 pub struct TileMap {
     /// World tiles.
     area: Rect,
-    cells: Vec<char>,
+    /// Shared by copies, as only [`TileMap::new`] changes it and a map can
+    /// have millions.
+    cells: Rc<[char]>,
 }
 
 impl TileMap {
@@ -188,7 +194,7 @@ impl TileMap {
     fn empty(area: Rect) -> TileMap {
         TileMap {
             area,
-            cells: vec![AIR; (area.width * area.height) as usize],
+            cells: std::iter::repeat_n(AIR, (area.width * area.height) as usize).collect(),
         }
     }
 
@@ -212,7 +218,7 @@ impl TileMap {
 
     fn set(&mut self, x: i32, y: i32, tile: char) {
         if let Some(index) = self.index(x, y) {
-            self.cells[index] = tile;
+            Rc::make_mut(&mut self.cells)[index] = tile;
         }
     }
 
@@ -396,6 +402,13 @@ impl World {
 
     pub fn platforms(&self) -> &[Platform] {
         &self.platforms
+    }
+
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        for platform in &mut self.platforms {
+            tour.with_id("platform", platform.id.0 as usize, &mut platform.rect);
+        }
     }
 
     pub fn platform(&self, id: PlatformId) -> Option<&Platform> {

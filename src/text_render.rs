@@ -152,6 +152,10 @@ struct Placement {
 /// Draws as XNA's `SpriteBatch` does with premultiplied blending and linear
 /// sampling: a target pixel is covered when its centre is.
 fn draw_clip(target: &mut Image, clip: &Clip<'_>, placement: &Placement) {
+    // The café draws its titles as a slide begins, even in a run without art.
+    if clip.image.rgba.is_empty() {
+        return;
+    }
     let Rect {
         x: left,
         y: top,
@@ -349,7 +353,7 @@ impl Font {
                 if gui.sprite(name).is_some() {
                     Picture::from_atlas(gui, gui_textures, name)
                 } else {
-                    load_png(&directory.join(file)).map(Picture::whole)
+                    load_png(&directory.join(file), gui.has_pixels()).map(Picture::whole)
                 }
             };
             let parsed = fs::read_to_string(&path)
@@ -474,8 +478,8 @@ fn character(tag: &Tag, key: &str) -> Result<char, String> {
     char::from_u32(code).ok_or_else(|| format!("{code} is not a character"))
 }
 
-/// Loads a glyph page. The game's are all 8-bit RGBA.
-fn load_png(path: &Path) -> Result<Image, String> {
+/// Loads a glyph page, or only its size. The game's are all 8-bit RGBA.
+fn load_png(path: &Path, has_pixels: bool) -> Result<Image, String> {
     let in_file = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let file = File::open(path).map_err(|e| in_file(&e))?;
     let mut reader = png::Decoder::new(BufReader::new(file))
@@ -483,6 +487,14 @@ fn load_png(path: &Path) -> Result<Image, String> {
         .map_err(|e| in_file(&e))?;
     if reader.output_color_type() != (png::ColorType::Rgba, png::BitDepth::Eight) {
         return Err(in_file(&"glyph pages must be 8-bit RGBA"));
+    }
+    let (width, height) = reader.info().size();
+    if !has_pixels {
+        return Ok(Image {
+            width,
+            height,
+            rgba: Vec::new(),
+        });
     }
     let size = reader
         .output_buffer_size()
@@ -497,7 +509,6 @@ fn load_png(path: &Path) -> Result<Image, String> {
             *channel = (f32::from(*channel) * alpha) as u8;
         }
     }
-    let (width, height) = reader.info().size();
     Ok(Image {
         width,
         height,
@@ -678,7 +689,8 @@ impl DialogArt {
         let path = graphics.join("Portraits.xml");
         let xml = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let atlas = Atlas::load(&graphics.join("Atlases/Portraits.meta"), AtlasFormat::Loose)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .with_pixels(gui.has_pixels());
         let mut pictures = PictureLoader {
             atlas: &atlas,
             by_source: HashMap::new(),
@@ -901,6 +913,7 @@ fn parse_choices(text: &str) -> Result<Vec<(String, usize)>, String> {
 /// The scene's [`crate::dialog::Host`] must forward `has_portrait`,
 /// `show_portrait`, `begin_animation_playing` and `animate_portrait` to the
 /// methods of those names.
+#[derive(Clone)]
 pub struct TextboxView {
     art: Rc<DialogArt>,
     font: Rc<Font>,
@@ -930,7 +943,7 @@ pub struct TextboxView {
 }
 
 /// Plays one speaker's animations.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct PortraitSprite {
     /// Lowercase id, or `None` once an animation has run out.
     animation: Option<String>,
@@ -990,7 +1003,7 @@ fn choose<'a>(choices: &'a [(String, usize)], random: &mut Random) -> Option<&'a
 }
 
 /// The bounce of a portrait that pops in.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Wiggle {
     /// Falls from 1 to 0.
     strength: f32,
@@ -1327,6 +1340,7 @@ impl TextboxView {
 /// The scene's [`crate::dialog::Host`] must forward `show_portrait`,
 /// `begin_animation_playing` and `animate_portrait` to the methods of those
 /// names. Nothing else is asked of it.
+#[derive(Clone)]
 pub struct MiniTextboxView {
     art: Rc<DialogArt>,
     font: Rc<Font>,

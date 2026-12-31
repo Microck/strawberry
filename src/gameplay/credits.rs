@@ -211,6 +211,7 @@ struct CameraMove {
 }
 
 /// What `NextLevel` waits for at the end of a frame.
+#[derive(Clone)]
 struct RoomSwitch {
     name: &'static str,
 }
@@ -324,6 +325,7 @@ enum Phase {
 }
 
 /// `CS07_Credits`, owned by the level it runs in.
+#[derive(Clone)]
 pub(crate) struct Credits {
     roll: SummitRoll,
     /// Whether the roll exists yet: `credits` is made after the first 0.5 s.

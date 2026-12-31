@@ -11,6 +11,7 @@ use crate::runtime::Content;
 use crate::save::CHAPTERS;
 use crate::terrain::{Tag, parse_tags};
 
+#[derive(Default)]
 pub(super) struct Mesh {
     pub positions: Vec<V3>,
     pub faces: Vec<[(usize, Vec2); 3]>,
@@ -192,13 +193,18 @@ impl Art {
             if frames.is_empty() { return Err(format!("no mountain frames for {prefix}")); }
             Ok(frames)
         };
+        // Only drawing uses the models. The camera goes by the views.
+        let mesh = |name: &str| match atlas.has_pixels() {
+            true => Mesh::load(&folder, name),
+            false => Ok(Mesh::default()),
+        };
         Ok(Self {
             views: views(&folder)?,
-            terrain: Mesh::load(&folder, "mountain")?,
-            buildings: Mesh::load(&folder, "buildings")?,
-            wall: Mesh::load(&folder, "mountain_wall")?,
-            moon: Mesh::load(&folder, "moon")?,
-            bird: Mesh::load(&folder, "bird")?,
+            terrain: mesh("mountain")?,
+            buildings: mesh("buildings")?,
+            wall: mesh("mountain_wall")?,
+            moon: mesh("moon")?,
+            bird: mesh("bird")?,
             states: [state(0)?, state(1)?, state(2)?],
             fog: texture(&atlas, "fog")?,
             lunar: texture(&atlas, "moon")?,

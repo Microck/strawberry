@@ -19,11 +19,14 @@ mod effects;
 mod obstacles;
 #[path = "gameplay/room-objects.rs"]
 mod room_objects;
+mod snapshot;
+pub use snapshot::LevelSnapshot;
 use room_objects::{FinalFlag, PathBird, WhiteBlock};
 
 pub(crate) mod credits;
 pub(crate) mod footsteps;
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt::Write as _;
@@ -60,6 +63,7 @@ use crate::maps::{self, Decal, Map, Point, Room, TILE_SIZE};
 use crate::menu::{
     MenuArt, PauseAction, PauseMenu, PauseRules, SaveSign, Snowfall, UNPAUSE_DELAY,
 };
+use crate::motion::{self, Motion, Tour};
 use crate::movers::{self, Movers, SinkingPlatform};
 use crate::music::{self, Music};
 use crate::old_site::{self, Echo, EchoKind, OldSite};
@@ -134,6 +138,7 @@ const WIPE_TICKS: u32 = 32;
 
 /// The pictures of Farewell's ending. Each fills the screen, so only those that
 /// show are kept.
+#[derive(Clone)]
 struct EndArt {
     clock_art: Rc<MenuArt>,
     chapter_time: String,
@@ -144,6 +149,7 @@ struct EndArt {
 }
 
 /// A move from one room to the next. The player has no control during it.
+#[derive(Clone)]
 enum Transition {
     /// The player has crossed the edge. The old room still finishes its tick,
     /// and the new one loads on the next. The wind may still move them until then,
@@ -170,6 +176,7 @@ enum Light {
 }
 
 /// The part of a room change in which the camera moves over.
+#[derive(Clone)]
 struct Pan {
     light: Light,
     /// The player has arrived, and only the light is still to come.
@@ -198,7 +205,7 @@ const OPENING_TIME: f32 = 0.5;
 
 /// What the Summit's story leaves with the level, beyond the room it is in.
 /// Farewell's uses the same.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Climb {
     sky: summit::Sky,
     glitch: farewell::glitch::Glitch,
@@ -219,6 +226,7 @@ struct Climb {
 }
 
 /// One pixel of Granny's last frame, as in DisperseImage.
+#[derive(Clone)]
 struct DispersingPixel {
     at: Vec2,
     color: [u8; 4],
@@ -246,12 +254,11 @@ impl EndArt {
     /// The scene captures both clocks when it stops the timer. The textures
     /// themselves still wait for the first frame after the save.
     fn open(content: &Content, art: &Rc<MenuArt>, save: &SaveData) -> Result<Self, String> {
-        let path = content.atlases().join("Farewell.meta");
         Ok(Self {
             clock_art: art.english_art(content)?,
             chapter_time: save::format_chapter_time(save.session().time),
             file_time: save::format_file_time(save.time),
-            atlas: Atlas::load(&path, AtlasFormat::Loose).map_err(|error| error.to_string())?,
+            atlas: content.atlas("Farewell", AtlasFormat::Loose)?,
             images: HashMap::new(),
         })
     }
@@ -371,6 +378,7 @@ pub struct Ending {
 }
 
 /// The chapter menu can show a vignette before loading the first room.
+#[derive(Clone, Copy)]
 enum LevelEntry {
     Map,
     Chapter,
@@ -380,6 +388,7 @@ enum LevelEntry {
 }
 
 /// The words before a chapter. The level behind them stands still.
+#[derive(Clone)]
 struct Intro {
     vignette: Opening,
     /// Falls behind the words, and stands still behind their menu.
@@ -394,6 +403,7 @@ struct Intro {
 }
 
 /// The words before the Prologue, or those before the Core.
+#[derive(Clone)]
 enum Opening {
     Prologue(Vignette),
     Core {
@@ -451,7 +461,7 @@ impl Opening {
 }
 
 /// A buffered press expires in game time or when the button is let go.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Press {
     left: f32,
 }
@@ -575,6 +585,7 @@ impl Portraits for Speech<'_> {
 }
 
 /// A line that someone says while the player goes on, in the small box.
+#[derive(Clone)]
 struct Remark {
     words: MiniTextbox,
     view: MiniTextboxView,
@@ -604,6 +615,7 @@ impl dialog::Host for Speaker<'_> {
 }
 
 /// Moves the whole view about.
+#[derive(Clone)]
 struct Shake {
     setting: ScreenShake,
     /// Seconds left. The view moves less towards the end.
@@ -675,7 +687,7 @@ impl Shake {
 
 /// Debris.Init resets every field except the sine phase and the actor's
 /// movement remainder. Monocle.Pooler returns removed actors in FIFO order.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct DebrisPool {
     spare: VecDeque<(f32, [f32; 2])>,
 }
@@ -699,6 +711,7 @@ impl DebrisPool {
     }
 }
 
+#[derive(Clone)]
 struct Debris {
     tile: char,
     body: Actor,
@@ -815,6 +828,7 @@ impl Debris {
 }
 
 /// A tracked lookout travels between camera centers, rounding the joins.
+#[derive(Clone)]
 struct LookTrack {
     nodes: Vec<Vec2>,
     summit: bool,
@@ -908,7 +922,7 @@ impl LookArrow {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct LookHud {
     ease: f32,
     padding: f32,
@@ -1107,7 +1121,7 @@ impl LookHud {
 }
 
 /// TalkComponentUI keeps animating while the contact that controls Talk changes.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct TalkPrompt {
     age: Option<f32>,
     slide: f32,
@@ -1170,6 +1184,7 @@ impl TalkPrompt {
     }
 }
 
+#[derive(Clone)]
 struct LookSprite {
     path: &'static str,
     frame: usize,
@@ -1231,6 +1246,7 @@ impl LookSprite {
     }
 }
 
+#[derive(Clone)]
 struct Lookout {
     x: i32,
     y: i32,
@@ -1651,6 +1667,7 @@ impl Lookout {
 
 /// A level request hands off to the slot writer before the room updates.
 /// The writer takes its snapshot on the next game update.
+#[derive(Clone)]
 enum AutoSave {
     Requested,
     Writing(save::SlotWrite),
@@ -1664,11 +1681,12 @@ struct PlayedSound {
 }
 
 pub struct Level {
-    map: Map,
-    rooms: rooms::World,
-    atlas: Atlas,
-    textures: Vec<Image>,
-    tile_art: TileArt,
+    // What is read only is behind an `Rc`, so that snapshots share it.
+    map: Rc<Map>,
+    rooms: Rc<rooms::World>,
+    atlas: Rc<Atlas>,
+    textures: Rc<Vec<Image>>,
+    tile_art: Rc<TileArt>,
     terrain: Terrain,
 
     start_level: String,
@@ -1692,7 +1710,7 @@ pub struct Level {
     #[cfg(test)]
     played_sounds: Vec<PlayedSound>,
 
-    interface: Interface,
+    interface: Rc<Interface>,
     /// The chapter's words, if its story is told here.
     script: Option<Script>,
     /// Shown before anything else happens.
@@ -1700,7 +1718,7 @@ pub struct Level {
     /// There while the story has a textbox.
     speech: Option<TextboxView>,
     /// The lines that the map's triggers can show, by name.
-    lines: HashMap<String, Text>,
+    lines: Rc<HashMap<String, Text>>,
     remarks: Vec<Remark>,
     /// Whether the player died of "retry", which hides the remarks.
     is_retrying: bool,
@@ -1730,7 +1748,7 @@ pub struct Level {
     /// Offset to apply when the player rejoins after an end-of-frame room swap.
     pending_player: Option<Vec2>,
     input: PlayerInput,
-    player_art: PlayerArt,
+    player_art: Rc<PlayerArt>,
     tutorials: playback::Tutorials,
     player_visual: PlayerRenderer,
     player_render_state: RenderState,
@@ -1768,13 +1786,13 @@ pub struct Level {
     /// Opacity of the dark. It is not drawn yet, but scenes fade it.
     lighting: f32,
     /// Hand-placed foreground scenery tiles that cut light, by world tile.
-    light_fg: lighting::ForegroundTiles,
+    light_fg: Rc<lighting::ForegroundTiles>,
     /// Whether `cancel_ch5_see_theo` is still bringing the light to its base.
     brightening: bool,
     /// Color grade transition, lookup tables and the live Core temperature.
     color_grade: color_grade::GradeState,
     /// Software bloom pass with the map's gradient.
-    bloom: color_grade::BloomRenderer,
+    bloom: Rc<color_grade::BloomRenderer>,
     /// A cutscene can set the room's bloom without changing the session.
     bloom_override: Option<f32>,
     /// The map's foreground `heatwave`, if it has one.
@@ -1879,8 +1897,19 @@ pub struct Level {
     star_art: Option<star_jump::Art>,
     /// What shows inside them in Reflection's dream.
     star_sky: Option<star_jump::Sky>,
+    /// How to get back here if a scene's script runs. See [`snapshot`].
+    history: snapshot::History,
+    /// Whether this was drawn since the last tick.
+    is_drawn: Cell<bool>,
+    /// Where things were before the last tick, if someone draws between ticks.
+    motion: Option<(Motion, Setting)>,
 }
 
+/// What a picture between two ticks must not go across: the room, how often the
+/// player has died, whether they are there, and whose show it is.
+type Setting = (RoomId, i32, bool, bool, bool);
+
+#[derive(Clone)]
 struct BlockArt {
     platform: PlatformId,
     /// Higher is further back. The player is at 0 and the ground at -10000.
@@ -1939,7 +1968,11 @@ impl Level {
     /// taking the request. A windowed `Application` plays it before the level
     /// goes on; headless play and direct `Level` tests never ask.
     pub fn take_reflection_fall(&mut self) -> bool {
-        std::mem::take(&mut self.reflection_fall)
+        let asked = self.reflection_fall;
+        if asked {
+            self.change(Rc::new(|level| level.reflection_fall = false));
+        }
+        asked
     }
 
     fn open(
@@ -2003,6 +2036,82 @@ impl Level {
             })
             .collect::<Result<_, String>>()?;
         let script = interface.script(host.language, &save, &atlas)?;
+        let opening = snapshot::Opening {
+            is_opening,
+            entry,
+            settings: host.settings.clone(),
+            poem: CHAPTERS[area.id]
+                .mode(area.mode)
+                .and_then(|mode| mode.poem_id)
+                .map(|id| host.language.clean(&format!("poem_{id}")).to_owned()),
+            side_notice: host.language.clean("UI_REMIX_UNLOCKED").to_owned(),
+            art: host.art,
+            content: content.clone(),
+            store: host.store,
+            map: Rc::new(map),
+            rooms: Rc::new(rooms),
+            atlas: Rc::new(atlas),
+            textures: Rc::new(textures),
+            tile_art: Rc::new(tile_art),
+            player_art: Rc::new(player_art),
+            interface: Rc::new(interface),
+            lines: Rc::new(lines),
+            terrain,
+            scenery,
+            tutorials,
+            script,
+            credits,
+            start_level,
+            strawberries,
+            save,
+            timer,
+            room,
+            spawn,
+        };
+        let mut level = Level::assemble(&opening)?;
+        // Only now can nothing fail any more and take the sound down with it.
+        level.sound = host
+            .audio
+            .take()
+            .map(|audio| (audio, Music::new(&level.map, area)));
+        level.history = snapshot::History::begin(opening);
+        level.raise_curtain();
+        Ok(level)
+    }
+
+    /// Sets a level up from what [`Level::open`] has loaded.
+    fn assemble(from: &snapshot::Opening) -> Result<Level, String> {
+        let snapshot::Opening {
+            is_opening,
+            entry,
+            settings,
+            poem,
+            side_notice,
+            art,
+            content,
+            store,
+            map,
+            rooms,
+            atlas,
+            textures,
+            tile_art,
+            player_art,
+            interface,
+            lines,
+            terrain,
+            scenery,
+            tutorials,
+            script,
+            credits,
+            start_level,
+            strawberries,
+            save,
+            timer,
+            room,
+            spawn,
+        } = from.clone();
+        let area = save.session().area;
+        let credits_entry = matches!(entry, LevelEntry::Credits);
         let opening = match &script {
             Some(Script::Prologue(texts)) if is_opening => {
                 Some(Opening::Prologue(Vignette::new(texts)))
@@ -2071,11 +2180,11 @@ impl Level {
             save.session().color_grade.as_deref(),
             save.session().core_mode,
         );
-        let bloom = color_grade::BloomRenderer::new(&atlas, &textures);
+        let bloom = Rc::new(color_grade::BloomRenderer::new(&atlas, &textures));
         let heatwave = color_grade::Heatwave::from_foregrounds(&map.foregrounds);
-        let light_fg = lighting::ForegroundTiles::from_map(&map);
-        let atlases = graphics.join("Atlases");
-        let backdrops = Backdrops::new(&map, &atlas, &textures, &atlases)?;
+        let light_fg = Rc::new(lighting::ForegroundTiles::from_map(&map));
+        let backdrops = Backdrops::new(&map, &atlas, &textures, &content.atlases())?;
+        let live_hud = crate::menu::LiveHud::new(&art, &content, &save)?;
         let mut level = Level {
             player,
             weather,
@@ -2084,9 +2193,9 @@ impl Level {
             weather_entry: None,
             camera: spawn,
             camera_offset: Point { x: 0.0, y: 0.0 },
-            shake: Shake::new(host.settings.screen_shake),
-            grab_mode: host.settings.grab_mode,
-            crouch_dash_mode: host.settings.crouch_dash_mode,
+            shake: Shake::new(settings.screen_shake),
+            grab_mode: settings.grab_mode,
+            crouch_dash_mode: settings.crouch_dash_mode,
             is_crouch_dash: false,
             grab_toggle: false,
             assists,
@@ -2108,13 +2217,10 @@ impl Level {
             figures: Vec::new(),
             badelines: HashMap::new(),
             climb: Climb::default(),
-            content: content.clone(),
+            content,
             end_art: None,
-            poem: CHAPTERS[area.id]
-                .mode(area.mode)
-                .and_then(|mode| mode.poem_id)
-                .map(|id| host.language.clean(&format!("poem_{id}")).to_owned()),
-            side_notice: host.language.clean("UI_REMIX_UNLOCKED").to_owned(),
+            poem,
+            side_notice,
             fade_out: None,
             flash: 0.0,
             flash_opacity: 1.0,
@@ -2124,7 +2230,7 @@ impl Level {
             closing: None,
             starfield: 1.0,
             northern_lights: 1.0,
-            disable_flashes: host.settings.disable_flashes,
+            disable_flashes: settings.disable_flashes,
             gathering: (false, false),
             triggers: Triggers::load(&map.rooms[room], save.session())?,
             sound: None,
@@ -2138,11 +2244,11 @@ impl Level {
             lines,
             remarks: Vec::new(),
             is_retrying: false,
-            live_hud: crate::menu::LiveHud::new(&host.art, content, &save)?,
+            live_hud,
             unlock: None,
             screen_wipe: LevelWipe::default(),
             vibration: Default::default(),
-            art: host.art,
+            art,
             pause: None,
             resuming: None,
             exit: None,
@@ -2155,7 +2261,7 @@ impl Level {
             start_level,
             strawberries,
             save,
-            store: host.store,
+            store,
             auto_save: None,
             timer,
             room,
@@ -2199,6 +2305,9 @@ impl Level {
             floating_art: Vec::new(),
             star_art: None,
             star_sky: None,
+            history: snapshot::History::default(),
+            is_drawn: Cell::new(false),
+            motion: None,
         };
         level.scenery.enter_room(
             &level.map.rooms[level.room],
@@ -2208,20 +2317,20 @@ impl Level {
         );
         level.settle_floating();
         level.dress_blocks()?;
-        // Only now can nothing fail any more and take the sound down with it.
-        level.sound = host
-            .audio
-            .take()
-            .map(|audio| (audio, Music::new(&level.map, area)));
-        level.begin_room();
-        if !is_opening && !credits_entry {
-            level.play_player_play("revive", None);
+        Ok(level)
+    }
+
+    /// Begins play, which [`Level::assemble`] has set up.
+    fn raise_curtain(&mut self) {
+        let revives = self.just_respawned;
+        self.begin_room();
+        if revives {
+            self.play_player_play("revive", None);
         }
         // The words before the level have a sound of their own.
-        if level.intro.is_none() {
-            level.appear(music::Entry::Start);
+        if self.intro.is_none() {
+            self.appear(music::Entry::Start);
         }
-        Ok(level)
     }
 
     pub fn area(&self) -> AreaKey {
@@ -2237,7 +2346,8 @@ impl Level {
     /// Move block debris is pooled across chapters. Only newly allocated tiles
     /// draw a random image and facing. Transfer the pool on entry and exit.
     pub fn swap_move_block_pool(&mut self, tiles: &mut u32) {
-        std::mem::swap(&mut self.climb.sky.made_pieces, tiles);
+        let theirs = std::mem::replace(tiles, self.climb.sky.made_pieces);
+        self.change(Rc::new(move |level| level.climb.sky.made_pieces = theirs));
     }
 
     /// Confirmation counts the death before the wipe. Closing the application
@@ -2388,24 +2498,37 @@ impl Level {
 
     /// Takes on what the player changed in the options.
     pub fn apply_settings(&mut self, settings: &Settings) {
-        self.shake.setting = settings.screen_shake;
-        self.disable_flashes = settings.disable_flashes;
-        self.grab_mode = settings.grab_mode;
-        self.crouch_dash_mode = settings.crouch_dash_mode;
-        self.grab_toggle = false;
+        let (screen_shake, disable_flashes) = (settings.screen_shake, settings.disable_flashes);
+        let (grab_mode, crouch_dash_mode) = (settings.grab_mode, settings.crouch_dash_mode);
+        self.change(Rc::new(move |level| {
+            level.shake.setting = screen_shake;
+            level.disable_flashes = disable_flashes;
+            level.grab_mode = grab_mode;
+            level.crouch_dash_mode = crouch_dash_mode;
+            level.grab_toggle = false;
+        }));
     }
 
     /// Takes on other assists or variants, and keeps them in the save.
     pub fn set_assists(&mut self, assists: save::Assists) {
-        self.save.assists = assists;
-        self.update_assists();
+        self.change(Rc::new(move |level| {
+            level.save.assists = assists;
+            level.update_assists();
+        }));
     }
 
     pub fn take_pico8(&mut self) -> bool {
-        match &mut self.place.story {
+        let take = |level: &mut Level| match &mut level.place.story {
             Some(Story::Resort(story)) => story.take_pico8(),
             _ => false,
+        };
+        let asked = take(self);
+        if asked {
+            self.change(Rc::new(move |level| {
+                take(level);
+            }));
         }
+        asked
     }
 
     pub fn return_from_pico8(&mut self) {
@@ -3037,10 +3160,12 @@ impl Level {
 
     /// Goes on with the map's snow behind the words before the chapter.
     pub fn follow_snow(&mut self, snow: Snowfall) {
-        if let Some(intro) = &mut self.intro {
-            intro.snow = snow;
-            intro.cover = 0.0;
-        }
+        self.change(Rc::new(move |level| {
+            if let Some(intro) = &mut level.intro {
+                intro.snow = snow.clone();
+                intro.cover = 0.0;
+            }
+        }));
     }
 
     /// The words before the chapter and their menu. The words come last, and so
@@ -9449,15 +9574,15 @@ impl Level {
             return;
         }
         let mut effects = std::mem::take(&mut self.effects);
-        effects.catch_trails(|caster, at| self.snapshot(caster, at));
+        effects.catch_trails(|caster, at| self.silhouette(caster, at));
         self.effects = effects;
     }
 
     /// The shape of `caster` around `at`, where they were as the tick went by.
-    fn snapshot(&self, caster: Caster, at: Vec2) -> Option<Snapshot> {
+    fn silhouette(&self, caster: Caster, at: Vec2) -> Option<Snapshot> {
         let middle = (0.5, 0.5);
         let pose = |body: &PlayerRenderer| {
-            let art = (&self.atlas, self.textures.as_slice());
+            let art = (&*self.atlas, self.textures.as_slice());
             Snapshot::of_pose(body, &self.player_art, art, at)
                 .inspect_err(|error| eprintln!("strawberry: afterimage: {error}"))
                 .ok()
@@ -10335,6 +10460,60 @@ impl Level {
     }
 
     // Drawing
+
+    /// Shows everything that moves between two ticks: see [`crate::motion`].
+    fn moves(&mut self, tour: &mut Tour) {
+        tour.one("camera", &mut self.camera);
+        self.player.moves(tour);
+        self.player_visual.moves(tour, 0);
+        let mut figures: Vec<_> = self.badelines.iter_mut().collect();
+        figures.sort_unstable_by_key(|(figure, _)| **figure);
+        for (figure, body) in figures {
+            body.moves(tour, 1 + figure);
+        }
+        tour.all("debris", self.debris.iter_mut().map(|piece| &mut piece.body));
+        self.effects.moves(tour);
+        self.weather.moves(tour);
+        let place = &mut self.place;
+        place.solids.moves(tour);
+        place.entities.moves(tour);
+        place.keys.moves(tour);
+        place.collectibles.moves(tour);
+        place.hazards.moves(tour);
+        place.movers.moves(tour);
+        place.traversal.moves(tour);
+        place.holdables.moves(tour);
+        place.puffers.moves(tour);
+        place.birds.moves(tour);
+        place.flock.moves(tour);
+        if let Some(seekers) = &mut place.seekers {
+            seekers.moves(tour);
+        }
+        if let Some(core) = &mut place.shared_core {
+            core.moves(tour);
+        }
+        match &mut place.story {
+            Some(Story::Prologue(story)) => story.moves(tour),
+            Some(Story::City(story)) => story.moves(tour),
+            Some(Story::Site(story)) => story.moves(tour),
+            Some(Story::Resort(story)) => story.moves(tour),
+            Some(Story::Temple(story)) => story.moves(tour),
+            Some(Story::Core(story)) => story.moves(tour),
+            Some(Story::Summit(story)) => story.moves(tour),
+            Some(Story::Reflection(story)) => story.moves(tour),
+            Some(Story::Ridge(story)) => story.moves(tour),
+            Some(Story::Epilogue(story)) => story.moves(tour),
+            Some(Story::Farewell(story)) => story.moves(tour),
+            None => {}
+        }
+    }
+
+    fn setting(&self) -> Setting {
+        let is_there = self.pending_player.is_none() && self.player.state() != State::Dead;
+        let deaths = self.save.session().deaths;
+        let (has_words, has_credits) = (self.intro.is_some(), self.credits.is_some());
+        (self.room, deaths, is_there, has_words, has_credits)
+    }
 
     /// The corner of the world that the picture starts from.
     fn view(&self) -> (i32, i32) {
@@ -14907,7 +15086,8 @@ impl Brush {
     /// Draws on an image `width` pixels wide.
     fn paint(&self, target: &mut [[u8; 4]], width: usize, texture: &Image, sprite: &Sprite) {
         let (origin, scale) = (self.origin, self.scale);
-        if scale.0 == 0.0 || scale.1 == 0.0 {
+        // Without art there is nothing to paint, but afterimages still ask.
+        if scale.0 == 0.0 || scale.1 == 0.0 || texture.rgba.is_empty() {
             return;
         }
         let pixels = texture.rgba.as_chunks::<4>().0;
@@ -14990,19 +15170,19 @@ impl Interface {
         };
         let photos = match chapter {
             2 => load_photos(
-                &root.join("Graphics/Atlases/Portraits.meta"),
+                host.content,
                 &["selfie", "selfieFilter"],
             )?,
             4 => load_photos(
-                &root.join("Graphics/Atlases/Portraits.meta"),
+                host.content,
                 &["selfieGondola"],
             )?,
             6 => load_photos(
-                &root.join("Graphics/Atlases/Portraits.meta"),
+                host.content,
                 &REFLECTION_PHOTOS,
             )?,
             8 => load_photos(
-                &root.join("Graphics/Atlases/Portraits.meta"),
+                host.content,
                 &EPILOGUE_PHOTOS,
             )?,
             _ => Vec::new(),
@@ -15968,6 +16148,7 @@ impl Game for Level {
     }
 
     fn tick(&mut self, input: &Input) -> Flow {
+        self.note_tick(input);
         self.vibration = Default::default();
         // Nothing at all moves while the engine is frozen.
         if self.freeze <= 0.0 {
@@ -16015,7 +16196,46 @@ impl Game for Level {
         }
     }
 
+    fn mark_motion(&mut self) {
+        let (mut motion, _) = self.motion.take().unwrap_or_default();
+        motion.mark(|tour| self.moves(tour));
+        self.motion = Some((motion, self.setting()));
+    }
+
+    fn draw_interpolated(&mut self, alpha: f32, frame: &mut Frame) {
+        let marked = self.motion.take();
+        match &marked {
+            Some((motion, setting)) if alpha < 1.0 && *setting == self.setting() => {
+                let now = motion.go_between(alpha, |tour| self.moves(tour));
+                self.draw(frame);
+                motion::put_back(now, |tour| self.moves(tour));
+            }
+            _ => self.draw(frame),
+        }
+        self.motion = marked;
+    }
+
+    /// Aside from the picture, a draw leaves behind the scale of the final boss,
+    /// whose next shot starts from it, and the slides that the café waits for.
+    fn skip_draw(&self) {
+        self.is_drawn.set(true);
+        if self.intro.is_some() {
+            return;
+        }
+        if let Some(Story::Reflection(story)) = &self.place.story {
+            story.draw_with(|cast| {
+                if let Some(boss) = cast.boss
+                    && let reflection::Look::Fighting(image) = &boss.look
+                {
+                    image.record_draw(boss.facing, boss.swell);
+                }
+            });
+        }
+        self.load_slides();
+    }
+
     fn draw(&self, frame: &mut Frame) {
+        self.is_drawn.set(true);
         let view = self.view();
         frame.clear([0, 0, 0, 255]);
         if let Some(intro) = &self.intro {
@@ -16220,7 +16440,7 @@ impl Game for Level {
             let seconds = self.clock as f32 * DELTA;
             self.place.walls.distort(frame, view, seconds);
         }
-        let art = (&self.atlas, self.textures.as_slice());
+        let art = (&*self.atlas, self.textures.as_slice());
         self.effects
             .displace(frame, view, art, self.place.walls.fakes());
         for (pixel, under) in frame.pixels.iter_mut().zip(background) {
@@ -16535,6 +16755,7 @@ impl Arrival {
 }
 
 /// A chapter's words, laid out once.
+#[derive(Clone)]
 enum Script {
     Prologue(Rc<prologue::Texts>),
     City(Rc<forsaken_city::Texts>),
@@ -17716,8 +17937,7 @@ fn body(rect: player::Rect) -> Body {
 }
 
 fn load_atlas(content: &Content, name: &str) -> Result<(Atlas, Vec<Image>), String> {
-    let path = content.root().join(format!("Graphics/Atlases/{name}.meta"));
-    let atlas = Atlas::load(&path, AtlasFormat::Packed).map_err(|e| e.to_string())?;
+    let atlas = content.atlas(name, AtlasFormat::Packed)?;
     let textures = atlas.load_textures().map_err(|e| e.to_string())?;
     Ok((atlas, textures))
 }
@@ -17735,8 +17955,8 @@ const REFLECTION_PHOTOS: [&str; 6] = [
 /// The table that the Epilogue's pie stands on, and the five pies.
 const EPILOGUE_PHOTOS: [&str; 6] = ["finalbg", "final1", "final2", "final3", "final4", "final5"];
 
-fn load_photos(path: &std::path::Path, names: &[&str]) -> Result<Vec<(Sprite, Image)>, String> {
-    let atlas = Atlas::load(path, AtlasFormat::Loose).map_err(|e| e.to_string())?;
+fn load_photos(content: &Content, names: &[&str]) -> Result<Vec<(Sprite, Image)>, String> {
+    let atlas = content.atlas("Portraits", AtlasFormat::Loose)?;
     names
         .iter()
         .map(|&name| {
@@ -18065,7 +18285,7 @@ mod tests {
     }
 
     /// Opens a chapter through the same entry as the menu.
-    fn open(map: &str, room: Option<&str>, audio: Option<Audio>) -> Level {
+    pub(super) fn open(map: &str, room: Option<&str>, audio: Option<Audio>) -> Level {
         let area = area_for_map(map).unwrap();
         enter_with(audio, |host, save| Level::start_chapter(host, save, area, room))
     }
@@ -27956,7 +28176,7 @@ mod tests {
     fn a_burst_moves_pixels_and_adds_no_colour() {
         let mut level = start("1-ForsakenCity", Some("7z"), None);
         level.effects = effects::Effects::default();
-        let (at, art) = (level.camera, (&level.atlas, level.textures.as_slice()));
+        let (at, art) = (level.camera, (&*level.atlas, level.textures.as_slice()));
         level
             .effects
             .burst(vec2(at.x + 160.0, at.y + 90.0), 0.4, (8.0, 64.0), 1.0);
@@ -28027,7 +28247,7 @@ mod tests {
         let trail = shown(&trail.pixels);
         assert!(trail > body + 20, "{trail} pixels, of which {body} are her body");
         // Nobody of that number is there.
-        assert!(level.snapshot(Caster::Badeline(9), Vec2::ZERO).is_none());
+        assert!(level.silhouette(Caster::Badeline(9), Vec2::ZERO).is_none());
     }
 
     #[test]

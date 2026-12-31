@@ -46,6 +46,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::dialog::{
     self, Color, Host, Language, Layout, Metrics, Portrait, SaveField, Text, Textbox,
 };
@@ -53,7 +54,7 @@ use crate::entities::Effect;
 use crate::maps::{self, Point, Room};
 use crate::player::{Facing, Player, State, Vec2, vec2};
 use crate::prologue::{Portraits, Pose, Zoom};
-use crate::runtime::{DELTA, calc};
+use crate::runtime::{Once, Routine, DELTA, calc};
 use crate::save::SaveData;
 use crate::solids::{Actor, Axis, PlatformId, PlatformKind, Rect, World};
 use crate::triggers::{Event, GlitchLength, Prompt};
@@ -504,7 +505,7 @@ pub enum Cutscene {
 // Coroutines
 // ---------------------------------------------------------------------------
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 /// Runs a script up to its next [`frame`]. Returns true once it has ended.
 /// Nothing ever wakes a script; being stepped each tick is all it waits for.
@@ -659,6 +660,7 @@ fn passed(value: f32, before: f32, interval: f32) -> bool {
 
 /// Everything left to chance, which the original draws from generators seeded
 /// by the clock. A fixed seed keeps replays exact. This is xorshift.
+#[derive(Clone)]
 struct Random(u32);
 
 impl Random {
@@ -764,6 +766,7 @@ clips! {
 pub type Image = (&'static str, usize);
 
 /// Something that plays a [`Clip`].
+#[derive(Clone)]
 struct Sprite {
     clip: &'static Clip,
     frame: usize,
@@ -882,6 +885,7 @@ impl Body {
 }
 
 /// The player while a scene moves them.
+#[derive(Clone)]
 struct Puppet {
     actor: Actor,
     /// Where the last pose put them. What moves them from there carries them.
@@ -1123,6 +1127,7 @@ impl Moves {
 }
 
 /// Badeline where a scene places her.
+#[derive(Clone)]
 struct Double {
     facing: Facing,
     moves: Moves,
@@ -1213,6 +1218,7 @@ fn mood(speaker: &Portrait) -> Option<&'static str> {
 }
 
 /// Lets the player talk to whoever stands here.
+#[derive(Clone)]
 struct Talker {
     /// From the listener's feet.
     area: Rect,
@@ -1256,6 +1262,7 @@ impl Talker {
 }
 
 /// The bird that waits for the player, to carry them off.
+#[derive(Clone)]
 struct Fling {
     sprite: Sprite,
     nodes: Vec<Point>,
@@ -1272,6 +1279,7 @@ struct Fling {
 }
 
 /// Badeline's orb, which throws the player up and goes on ahead.
+#[derive(Clone)]
 struct Boost {
     sprite: Sprite,
     /// Where it stops, itself first.
@@ -1299,6 +1307,7 @@ pub struct Stretch {
 }
 
 /// A bolt, which grows down from its place.
+#[derive(Clone)]
 struct Strike {
     /// Each with its parent and width. Parents come first.
     nodes: Vec<(usize, Point, f32)>,
@@ -1379,6 +1388,7 @@ impl Boost {
     }
 }
 
+#[derive(Clone)]
 struct Speech {
     textbox: Textbox,
     cues: &'static [Cue],
@@ -1390,6 +1400,7 @@ type Id = u32;
 type Key = u32;
 const PLAYER: Id = 0;
 
+#[derive(Clone)]
 enum Part {
     Player,
     /// Only runs scripts.
@@ -1410,6 +1421,7 @@ enum Part {
     Speech(Box<Speech>),
 }
 
+#[derive(Clone)]
 struct Entity {
     depth: i32,
     /// Among those of its depth, the lower goes first.
@@ -1426,7 +1438,7 @@ struct Entity {
     /// It goes at the start of the next tick.
     is_leaving: bool,
     /// Runs as it joins.
-    start: Option<Box<dyn FnOnce(&Shared)>>,
+    start: Once<Box<dyn FnOnce(&Shared)>>,
 }
 
 impl Entity {
@@ -1494,6 +1506,7 @@ pub struct Shade {
 }
 
 /// Fades the screen in or out.
+#[derive(Clone)]
 struct Wipe {
     percent: f32,
     seconds: f32,
@@ -1608,6 +1621,7 @@ impl EndScreen {
 // ---------------------------------------------------------------------------
 
 /// The locks and the booster that the hub's scene hides at first.
+#[derive(Clone)]
 struct Hub {
     /// The trigger keeps reading the player's Y even after death.
     bright: Option<Rect>,
@@ -1616,6 +1630,7 @@ struct Hub {
     booster: Option<bool>,
 }
 
+#[derive(Clone)]
 struct Stage {
     texts: Option<Rc<Texts>>,
     room: String,
@@ -1882,6 +1897,11 @@ impl Stage {
 struct Shared(Rc<RefCell<Stage>>);
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn get(&self) -> RefMut<'_, Stage> {
         self.0.borrow_mut()
     }
@@ -2033,7 +2053,7 @@ impl Shared {
             first_key: 0,
             is_new: true,
             is_leaving: false,
-            start: None,
+            start: Once(None),
         };
         stage.entities.insert(id, entity);
         id
@@ -2725,7 +2745,7 @@ impl Shared {
     }
 
     fn on_join(&self, id: Id, start: impl FnOnce(&Shared) + 'static) {
-        self.entity(id, |entity| entity.start = Some(Box::new(start)));
+        self.entity(id, |entity| entity.start = Once(Some(Box::new(start))));
     }
 
     fn enter_scene(&self, cutscene: Cutscene, id: Id) {
@@ -5085,7 +5105,7 @@ impl Shared {
             }
             for (&id, entity) in &mut stage.entities {
                 if std::mem::take(&mut entity.is_new) {
-                    starts.extend(entity.start.take());
+                    starts.extend(entity.start.0.take());
                 }
                 let barrier = match &entity.part {
                     Part::Barrier(solid) if entity.is_leaving => *solid,
@@ -5504,6 +5524,26 @@ fn in_world(place: Point, room: &Room) -> Point {
 }
 
 impl Farewell {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        for (id, entity) in &mut stage.entities {
+            tour.with_id("farewell", *id as usize, &mut entity.position);
+        }
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> Farewell {
+        Farewell {
+            heart_text: self.heart_text.clone(),
+            stage: self.stage.copy(),
+            skip: self.skip.clone(),
+            is_settled: self.is_settled.clone(),
+            stops_player: self.stops_player.clone(),
+        }
+    }
+
     /// Sets up a room. `player` is as they come into it, already in their
     /// place.
     pub fn load(
@@ -6193,7 +6233,7 @@ impl Shared {
             first_key: 0,
             is_new: true,
             is_leaving: false,
-            start: None,
+            start: Once(None),
         };
         stage.entities.insert(PLAYER, entity);
     }

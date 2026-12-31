@@ -1,6 +1,7 @@
 //! Shared room actors. The chapter stages still own their scripted instances.
 use super::*;
 
+#[derive(Clone)]
 pub(crate) struct Actors {
     pub(crate) doors: resort::Doors,
     pub(crate) camp: forsaken_city::Campsite,

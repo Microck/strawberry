@@ -9,6 +9,7 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
 use std::ops::RangeBounds;
 
+use crate::motion::Tour;
 use crate::atlas::{Atlas, Image, Sprite};
 use crate::player::{Player, State, Vec2, vec2};
 use crate::player_render::{PlayerArt, PlayerRenderer};
@@ -1196,6 +1197,8 @@ struct Slash {
 
 #[derive(Clone, Copy, Debug)]
 struct Particle {
+    /// Tells it apart from the others: see [`crate::motion`].
+    id: u32,
     position: Vec2,
     velocity: Vec2,
     accel: Vec2,
@@ -1345,6 +1348,7 @@ pub struct Effects {
     bursts: Vec<Burst>,
     slashes: Vec<Slash>,
     particles: Vec<Particle>,
+    next_particle: u32,
     trails: Vec<Trail>,
     death: Vec<DeathEffect>,
     opening: Option<OpeningWipe>,
@@ -1373,6 +1377,7 @@ impl Default for Effects {
             bursts: Vec::new(),
             slashes: Vec::new(),
             particles: Vec::new(),
+            next_particle: 0,
             trails: Vec::new(),
             death: Vec::new(),
             opening: None,
@@ -1962,7 +1967,9 @@ impl Effects {
         if spec.spin_flip && self.random.chance(0.5) {
             spin = -spin;
         }
+        self.next_particle = self.next_particle.wrapping_add(1);
         self.particles.push(Particle {
+            id: self.next_particle,
             position,
             velocity,
             accel: spec.accel,
@@ -1981,6 +1988,12 @@ impl Effects {
             rotation,
             spin,
         });
+    }
+
+    pub(super) fn moves(&mut self, tour: &mut Tour) {
+        for particle in &mut self.particles {
+            tour.with_id("particle", particle.id as usize, &mut particle.position);
+        }
     }
 
     pub fn draw_back(&self, frame: &mut Frame, view: (i32, i32)) {

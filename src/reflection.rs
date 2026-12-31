@@ -40,6 +40,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::motion::Tour;
 use crate::dialog::{
     self, Color, Host, Language, Layout, Metrics, Portrait, SaveField, Text, Textbox,
 };
@@ -47,7 +48,7 @@ use crate::entities::Effect;
 use crate::maps::{self, Entity, Map, Point, Room};
 use crate::player::{Facing, Player, State, Vec2, vec2};
 use crate::prologue::{Portraits, Pose, Zoom};
-use crate::runtime::{DELTA, calc};
+use crate::runtime::{Routine, DELTA, calc};
 use crate::save::{AreaMode, SaveData};
 use crate::solids::{Actor, Axis, PlatformId, Rect, World};
 use crate::triggers::{Event, Prompt};
@@ -483,7 +484,7 @@ pub enum Cutscene {
 // Coroutines
 // ---------------------------------------------------------------------------
 
-type Script = Pin<Box<dyn Future<Output = ()>>>;
+type Script = Pin<Box<dyn Routine>>;
 
 /// Runs a script up to its next [`frame`]. Returns true once it has ended.
 /// Nothing ever wakes a script; being stepped each tick is all it waits for.
@@ -634,6 +635,7 @@ fn facing(side: i32) -> Facing {
 
 /// Jitter that the original draws from a generator seeded by the clock. A
 /// fixed seed keeps replays exact. This is xorshift.
+#[derive(Clone)]
 struct Random(u32);
 
 impl Random {
@@ -891,6 +893,7 @@ impl Moves {
 // ---------------------------------------------------------------------------
 
 /// The player while a scene moves them.
+#[derive(Clone)]
 struct Puppet {
     actor: Actor,
     /// Part of a pixel that a scene places the player at, on top of the whole
@@ -1063,6 +1066,7 @@ impl Body {
 // ---------------------------------------------------------------------------
 
 /// Badeline where a scene places her.
+#[derive(Clone)]
 pub struct Double {
     /// The middle of her feet.
     pub position: Point,
@@ -1120,7 +1124,7 @@ impl Double {
 }
 
 /// Her face follows the textbox's strong moods, and then goes back.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Mood {
     before: Option<&'static str>,
     swell: Option<Wiggle>,
@@ -1169,6 +1173,7 @@ impl Mood {
 }
 
 /// Theo or Granny.
+#[derive(Clone)]
 pub struct Npc {
     pub position: Point,
     /// Negative widths mirror them: they then face left.
@@ -1258,6 +1263,7 @@ impl Npc {
 }
 
 /// Where the player can talk to Granny.
+#[derive(Clone)]
 struct Talker {
     hover_time: f32,
     cooldown: f32,
@@ -1266,6 +1272,7 @@ struct Talker {
 }
 
 /// "Ha", rising from Granny as she laughs.
+#[derive(Clone)]
 pub struct Ha {
     age: f32,
     animation: Animation,
@@ -1290,6 +1297,7 @@ impl Ha {
     }
 }
 
+#[derive(Clone)]
 struct Granny {
     npc: Npc,
     /// How many talks she has had.
@@ -1303,6 +1311,7 @@ struct Granny {
 }
 
 /// The campfire by the plateau.
+#[derive(Clone)]
 pub struct Fire {
     pub position: Point,
     /// Brightness of its light and bloom, 6 pixels up.
@@ -1344,12 +1353,14 @@ impl Fire {
 }
 
 /// The rock that Theo and the player camp on, until it breaks off.
+#[derive(Clone)]
 struct Plateau {
     position: Point,
     platform: PlatformId,
 }
 
 /// `starJumpBlock`, which shows the sky's light inside.
+#[derive(Clone)]
 pub struct StarBlock {
     pub area: Rect,
     platform: PlatformId,
@@ -1362,7 +1373,7 @@ pub struct StarBlock {
 }
 
 /// A photo on the 1920x1080 screen that text is laid out on.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Selfie {
     /// Middle of the photo, `selfieCampfire` of the portraits' atlas.
     pub position: Point,
@@ -1372,7 +1383,7 @@ pub struct Selfie {
 }
 
 /// The campfire's choice of words, on the same screen as [`Selfie`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Chat {
     /// What the player can say now, and how far each is lit, from 0 to 1.
     pub options: Vec<(Question, f32)>,
@@ -1382,7 +1393,7 @@ pub struct Chat {
 }
 
 /// The picture of the hug, on the same screen as [`Selfie`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Embrace {
     /// How far the world has gone dark, to 0.8 black at most.
     pub fade: f32,
@@ -1395,6 +1406,7 @@ pub struct Embrace {
 }
 
 /// Badeline after her defeat.
+#[derive(Clone)]
 pub struct Crying {
     pub position: Point,
     /// Her sprite shows until she has turned white.
@@ -1421,6 +1433,7 @@ impl Crying {
 }
 
 /// One of the eight lights that she becomes.
+#[derive(Clone)]
 pub struct Orb {
     pub position: Point,
     /// Size of `characters/badeline/orb`, and opacity of its bloom.
@@ -1432,6 +1445,7 @@ pub struct Orb {
     fresh: bool,
 }
 
+#[derive(Clone)]
 enum OrbPhase {
     Floats {
         speed: Point,
@@ -1451,6 +1465,7 @@ enum OrbPhase {
 }
 
 /// "Level up", over the player who has two dashes.
+#[derive(Clone)]
 pub struct LevelUp {
     pub position: Point,
     animation: Animation,
@@ -1464,6 +1479,7 @@ impl LevelUp {
 }
 
 /// Badeline's orb that throws the player up into the last room.
+#[derive(Clone)]
 pub struct Boost {
     pub position: Point,
     /// How far to draw it from there: it leans to the player.
@@ -1476,6 +1492,7 @@ pub struct Boost {
 }
 
 /// Badeline as the chapter's boss.
+#[derive(Clone)]
 pub struct Boss {
     /// Between her feet and her middle: her circle is centred 6 pixels higher.
     pub position: Point,
@@ -1509,6 +1526,7 @@ pub struct Boss {
 }
 
 /// How Badeline looks in a fight.
+#[derive(Clone)]
 pub enum Look {
     /// Like the player, before the first hit. `mirrored` faces left.
     Normal { moves: Moves, mirrored: bool },
@@ -1516,6 +1534,7 @@ pub enum Look {
     Fighting(BossImage),
 }
 
+#[derive(Clone)]
 pub struct BossImage {
     animation: Animation,
     /// The scale assigned by the last actual fighting-boss draw. A fresh sprite
@@ -1606,6 +1625,7 @@ impl Boss {
 }
 
 /// A bullet of hers.
+#[derive(Clone)]
 pub struct Shot {
     pub position: Point,
     animation: Animation,
@@ -1627,6 +1647,7 @@ impl Shot {
 }
 
 /// A beam of hers, which first aims and then burns for a moment.
+#[derive(Clone)]
 pub struct Beam {
     /// Where it starts, and its angle.
     pub from: Point,
@@ -1656,6 +1677,7 @@ impl Beam {
 }
 
 /// A solid that takes part in a fight.
+#[derive(Clone)]
 pub struct Block {
     pub area: Rect,
     /// How far it glows, from 0 to 1: tileset `G` over `g`.
@@ -1678,6 +1700,7 @@ impl Block {
     }
 }
 
+#[derive(Clone)]
 enum BlockKind {
     /// Falls once Badeline is hit to the right of it.
     Falls {
@@ -1694,6 +1717,7 @@ enum BlockKind {
 }
 
 /// The hair that fills the way back. Four of these lie over one another.
+#[derive(Clone)]
 pub struct Tentacles {
     /// 0 is in front of everything, and 3 far behind.
     pub layer: usize,
@@ -1709,6 +1733,7 @@ pub struct Tentacles {
     fresh: bool,
 }
 
+#[derive(Clone)]
 struct Arm {
     position: Point,
     width: f32,
@@ -1865,6 +1890,7 @@ enum Cue {
 }
 
 /// The climb through the dream, from the campfire to the plateau's end.
+#[derive(Clone)]
 struct StarEnd {
     waiting: bool,
     /// Where the player slept, and where the camera was.
@@ -1885,6 +1911,7 @@ struct StarEnd {
 }
 
 /// The feather that the player keeps in the air with their breath.
+#[derive(Clone)]
 pub struct Breathing {
     /// Opacity of the black behind everything.
     pub darkness: f32,
@@ -1925,6 +1952,7 @@ pub struct Breathing {
 }
 
 /// Everything the scripts share.
+#[derive(Clone)]
 struct Stage {
     texts: Rc<Texts>,
     room: String,
@@ -2036,6 +2064,11 @@ enum Turn {
 }
 
 impl Shared {
+    /// Another stage like this one, not another way to it as a clone is.
+    fn copy(&self) -> Shared {
+        Shared(Rc::new(RefCell::new(Stage::clone(&self.0.borrow()))))
+    }
+
     fn get(&self) -> RefMut<'_, Stage> {
         self.0.borrow_mut()
     }
@@ -6547,6 +6580,34 @@ pub struct Reflection {
 }
 
 impl Reflection {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        let stage = &mut *self.stage.get();
+        tour.all("boss", stage.boss.iter_mut().map(|it| &mut it.position));
+        tour.all("shot", stage.shots.iter_mut().map(|it| &mut it.position));
+        tour.all("reflection badeline", stage.double.iter_mut().map(|it| &mut it.position));
+        tour.all("reflection theo", stage.theo.iter_mut().map(|it| &mut it.position));
+        tour.all("reflection granny", stage.granny.iter_mut().map(|it| &mut it.npc.position));
+        tour.all("crying", stage.crying.iter_mut().map(|it| &mut it.position));
+        tour.all("reflection boost", stage.boost.iter_mut().map(|it| &mut it.position));
+        tour.all("plateau", stage.plateau.iter_mut().map(|it| &mut it.position));
+    }
+
+    /// A copy with a stage of its own. Scripts do not come along: see
+    /// [`crate::runtime::copy_whole`].
+    pub(crate) fn copy(&self) -> Reflection {
+        Reflection {
+            stage: self.stage.copy(),
+            early: self.early.clone(),
+            late: self.late.clone(),
+            cue: self.cue.clone(),
+            skip: self.skip.clone(),
+            boss_first: self.boss_first.clone(),
+            lake_x: self.lake_x.clone(),
+            intro_x: self.intro_x.clone(),
+        }
+    }
+
     /// Sets up a room of `map`, and adds its solids to `world`. The save's
     /// session must already count the room as visited, and `world` must hold the
     /// room's other solids: someone may stand on them at once.

@@ -40,6 +40,7 @@
 //! effects. The assists that are not in [`Assists`] are for the level, which
 //! also sets the speed of the game, with [`Player::set_step`].
 
+use crate::motion::Tour;
 use crate::geometry::Hitbox;
 
 /// Seconds per tick at full speed. FNA's 60 Hz step is 166,667 ticks of 100 ns.
@@ -1554,6 +1555,11 @@ pub struct Player {
 }
 
 impl Player {
+    /// Shows what moves: see [`crate::motion`].
+    pub(crate) fn moves(&mut self, tour: &mut Tour) {
+        tour.one("player", &mut self.position);
+    }
+
     /// A player standing at `position`, which is the middle of the feet.
     pub fn new(position: (i32, i32), inventory: Inventory) -> Player {
         Player {
